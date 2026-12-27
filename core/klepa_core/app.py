@@ -20,11 +20,12 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db, filing, periods, restore, retention, upgrade_job
+from . import botapi, db, filing, keeping, periods, restore, retention, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
 from .config import NO_HOST, Config, ConfigError, SameBot, read_service_token, read_token, set_model
+from .daynotes import DAY_AT, DayNotes
 from .documents import DocumentsFolder
 from .events import EventLog, utc_now_iso
 from .evidence import EvidenceStore
@@ -83,6 +84,7 @@ from .modules.builtin import LINKS
 from .modules.desk import ModuleDesk, forbidden_hosts
 from .modules.hub import ModuleHub
 from .modules.link import Linking
+from .modules.opener import Opener
 from .modules.process import end_leftovers
 from .modules.store import RUNNING, ModuleStore
 from .notices import Notices
@@ -235,6 +237,11 @@ class Backups:
         self._takes = 0  # of today's snapshot, while it fails
         self._failed = False
 
+    async def at_start(self) -> None:
+        """#1131: one more than the daily one, when a restore would lose what somebody had forgotten."""
+        if await asyncio.to_thread(self.snapshots.owed):
+            await self._take()
+
     async def daily(self, day: str) -> None:
         self._takes = 0
         await self._take()
@@ -288,6 +295,7 @@ class Backups:
 
     async def copy_forever(self, stop: asyncio.Event) -> None:
         """A copy that failed while the folder was unavailable is retried every few minutes."""
+        await until_stopped(stop, self.at_start())
         while not stop.is_set():
             await until_stopped(stop, self.retry())
             await until_stopped(stop, self.copy())
@@ -647,7 +655,10 @@ def _host(
     tools.put_back = cfg.locale.text("fact_back_button")  # #1039
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
     knowledge.members = list(names.values())
-    knowledge.journal = PrivacyJournal(conn, key)  # a person's hides are journalled (stage 4c part 4A)
+    # a person's hides are journalled (stage 4c part 4A), signed with the key a restore checks them by (#1131)
+    knowledge.journal = PrivacyJournal(conn, load_or_create_key(cfg.signing_key_path))
+    with db.transaction(conn):
+        keeping.journalled(conn, knowledge.journal)  # #1120: what a migration found kept
     tools.knowledge, tools.messages, queue.knowledge = knowledge, OwnMessages(conn, journal), knowledge
     chats = {member.person_id: member.telegram_id for member in cfg.members}
     forgetting = Forgetting(  # #627: a forgotten thing leaves the notes of every member it concerns
@@ -671,6 +682,11 @@ def _host(
         ),
     )
     knowledge.forgetting = tools.forgetting = forgetting
+    days = DayNotes(  # #1031: a member's own sentences of a day become their note
+        conn, tools.messages, layout.host_dir, ZoneInfo(cfg.timezone), chats, cfg.day_notes, forgetting, events
+    )
+    tools.days, queue.day_text = days, days.prompt
+    forgetting.journal = days.journal = knowledge.journal
     queue.forget_text = forgetting.prompt
     queue.replies = ReplyChain(conn, journal, cfg.members_by_telegram_id())  # a reply's chain (the owner, 2026-12-02)
     # send_original answers once Core has queued the file: a send that then fails is told to the person.
@@ -688,6 +704,7 @@ def _host(
         alerts=alerts,
     )
     forgetting.busy = adapter.notes_busy
+    adapter.day_phase, adapter.morning = days.phase, days.morning
     adapter.notes_search_off = forgetting.search_off
     running = lambda: supervisor.state is GatewayState.RUNNING  # noqa: E731
     notes_search = ForgetSearch(forgetting, _notes_search(cfg), running, alerts.raise_, events)
@@ -723,6 +740,7 @@ def _modules(
     *,
     attachments: Attachments | None = None,
     session: aiohttp.ClientSession | None = None,
+    readers: Readers | None = None,
 ) -> list[tuple[str, Loop]]:
     """#635: the modules the owner installed, for the people who have them; and the desk where the owner allows one."""
     store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
@@ -734,6 +752,7 @@ def _modules(
         masks=lambda: None if masks is None else masks.table(),
         forbidden_hosts=forbidden_hosts(cfg),
     )
+    hub.opener = None if readers is None else Opener(readers, cfg.jobs_dir)  # #986
     host.tools.modules = host.adapter.modules = hub
     if outbox.api is not None and host.adapter.intake is not None:
         hub.linking = Linking(
@@ -762,6 +781,9 @@ def _modules(
     if bot is not None:
         desk = ModuleDesk(cfg, store, bot, events)
         desk.on_drop, bot.on_module = hub.drop, desk.pressed
+        if f"{LINKS.id}_look" in hub.builtins:  # Core reads links here: there is something to give (#1112)
+            bot.on_own = desk.own_pressed
+            desk.offer_by_word(hub)
         loops.append(("module_desk", desk.run))
     return loops
 
@@ -1378,7 +1400,7 @@ def _drafts(
         archive_per_hour=cfg.archive_per_hour,  # #419
     )
     host.reader.failing = adapter.failing
-    host.reader.forgetting = host.tools.forgetting
+    host.reader.forgetting, host.reader.days = host.tools.forgetting, host.tools.days
     host.reader.knowledge = host.tools.knowledge  # stage 3b: a new text version retires older extracted facts
     drafts = Drafts(
         conn,
@@ -1654,6 +1676,13 @@ async def run_service(
                         cfg, conn, journal, store, api, outbox, service_api, service_outbox, documents, alerts, events,
                         held, stop, copy_interval=copy_interval, retry_seconds=retry_seconds,
                     )  # fmt: skip
+                keeping.tell_lost(  # #1120: once by the outbox's key; not in the hold
+                    conn,
+                    outbox,
+                    {member.person_id: member.telegram_id for member in cfg.members},
+                    cfg.locale,
+                    ZoneInfo(cfg.timezone),
+                )
                 processing = _processing(cfg, conn, alerts, events)  # first: the host's tools learn what is read
                 readable = frozenset if processing is None else processing.readable
                 try:
@@ -1808,6 +1837,9 @@ async def run_service(
                 scheduler.jobs.append(DailyJob("periods", periods.ENSURE_AT, keeper.daily))
                 scheduler.jobs.append(DailyJob("bill_nudges", NUDGE_AT, nudges.on_day))  # after the week's, at 09:00
                 if host is not None:
+                    if host.reader is not None and host.tools.days is not None:  # #1031: a reader names the sentences
+                        host.tools.days.begin()
+                        scheduler.jobs.append(DailyJob("day_notes", DAY_AT, host.tools.days.on_day))
                     host.queue.week_text, host.tools.week = week.turn_text, week
                     host.queue.nudge_text, host.tools.nudges = nudges.turn_text, nudges
                     if host.reader is not None:  # a reader writes it; without one Core's template goes at once
@@ -1895,7 +1927,16 @@ async def run_service(
                 if host is not None:
                     side_loops += host.loops + loops_of_workflows
                     side_loops += _modules(
-                        cfg, conn, host, outbox, service_bot, alerts, events, attachments=attachments, session=session
+                        cfg,
+                        conn,
+                        host,
+                        outbox,
+                        service_bot,
+                        alerts,
+                        events,
+                        attachments=attachments,
+                        session=session,
+                        readers=None if processing is None else processing.readers,
                     )
                     assert forget_reset is not None
                     restore_forget = _restore_forget(cfg, host, conn, events, forget_reset)

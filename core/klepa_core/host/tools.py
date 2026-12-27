@@ -22,18 +22,31 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .. import held, own_voice, payments
+from .. import held, keeping, own_voice, payments
 from ..called import bent, called, says_for_all, speaks_for
+from ..daynotes import REFUSED_WISH, DayNotes
 from ..db import transaction
 from ..events import EventLog
 from ..forgetting import Forgetting
 from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
-from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, Remembered, Said, normalize
+from ..knowledge import (
+    ENTITY_TYPES,
+    HABIT_KINDS,
+    KeptOf,
+    MessageSource,
+    RecordSource,
+    Refused,
+    Remembered,
+    Said,
+    normalize,
+    quoted_in,
+)
 from ..locale import birth_words, common_words, day_parts, weekday_words
 from ..matters import day_of, item_visible
 from ..merge import reindex, resolve
 from ..modules.schema import is_typed, wanted, yes_or_no
+from ..not_told import NOT_TOLD
 from ..nudges import NudgeRefused, Nudges
 from ..originals import READABLE, SENDABLE, original_document, stems
 from ..periods import expected, settled_between, settled_of_fact, settled_of_record
@@ -41,10 +54,9 @@ from ..processing.jobs import KINDS, job_kind
 from ..recurrence import KINDS as REPEAT_KINDS
 from ..recurrence import WEEKDAY_NAMES, next_date
 from ..reminders import Reminders
-from ..search import find, reindex_page
+from ..search import Hit, find, reindex_page
 from ..signing import canonical_json
 from ..still_says import (
-    another_part,
     gives_away,
     is_asked,
     keeps_it_to_themselves,
@@ -52,7 +64,6 @@ from ..still_says import (
     of_a_present,
     says_more,
     still_says,
-    tells,
     theirs_word_for_word,
     where_it_is,
 )
@@ -94,6 +105,7 @@ FILING_TOOLS = ("matters", "matter", "plan", "done", "ask_payment", "say_filed")
 WEEK_TOOLS = ("write_week",)  # what a Monday summary's turn may call (stage 4b part 3)
 NUDGE_TOOLS = ("write_nudge",)  # what a morning's bill nudge's turn may call (bills PR 2b)
 FORGET_TOOLS = ("drop_note_lines",)  # what a look through a member's notes may call (#627)
+DAY_TOOLS = ("name_sentences",)  # what a member's day may call (#1031)
 REMINDER_TOOLS = ("say_reminder",)  # what a reminder message's turn may call (2026-12-18)
 LINK_TOOLS = ("link_text",)  # what a run that reads a page may call (#737)
 SAY_CHARS = 1000
@@ -204,6 +216,7 @@ class Caller:
     week: int | None = None  # a Monday summary's turn (stage 4b part 3): its id
     nudge: int | None = None  # a morning's bill nudge's turn (bills PR 2b): its id
     look: int | None = None  # a look through a member's notes for forgotten things (#627): its id
+    day: int | None = None  # a member's own sentences of a day (#1031): its id
     reminder: int | None = None  # a reminder message's turn (2026-12-18): its reminder_words row
     arrange: tuple[int, tuple[str, ...]] | None = None  # an imported group's turn (#412): its id and its photos
     filing: tuple[int, str, str, bool] | None = (
@@ -218,7 +231,7 @@ class Caller:
     def background(self) -> bool:
         """The turn answers no words of a person's: Core started it."""
         jobs = (self.reading, self.extraction, self.week, self.nudge, self.look, self.reminder, self.arrange)
-        return any(job is not None for job in (*jobs, self.filing, self.link))
+        return any(job is not None for job in (*jobs, self.filing, self.link, self.day))
 
 
 class Named(NamedTuple):
@@ -304,6 +317,7 @@ class ToolBox:
         self.week: Week | None = None  # stage 4b part 3: what's on this week
         self.nudges: Nudges | None = None  # bills PR 2b: the morning's bill nudges
         self.forgetting: Forgetting | None = None  # #627: a forgotten thing's lines in the members' notes
+        self.days: DayNotes | None = None  # #1031: a member's own sentences of a day
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.put_back = "Put it back"  # #1039: Core's own button under an answer, in the locale's words
         self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
@@ -329,6 +343,34 @@ class ToolBox:
         params = dict(arguments)
         klepa = params.pop("_klepa", None)
         caller = self._authorize(name, klepa, params)
+        try:
+            return self._called(tool, name, caller, params)
+        except ToolRefused:
+            if name == "forget":
+                self._refused_wish(caller, params)
+            raise
+
+    def _refused_wish(self, caller: Caller, params: dict[str, Any]) -> None:
+        """#1031: what the person asked to forget and Core did not take: their note of the day must not hold it
+        (daynotes.py). Kept as long as the answers of the calls."""
+        named = "item" in params or "words" in params  # a call with neither says nothing: it is made again
+        if caller.row_id is None or caller.background or params.get("undo") or not named:
+            return
+        wish = json.dumps({key: str(params[key])[:500] for key in ("item", "words") if key in params}, sort_keys=True)
+        self.conn.execute(
+            "INSERT INTO host_tool_effect(host_message_id, tool, arguments_sha256, result, run_id, done_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET done_at = excluded.done_at",
+            (
+                caller.row_id,
+                REFUSED_WISH,
+                hashlib.sha256(wish.encode()).hexdigest(),
+                wish,
+                caller.attempt,
+                self.clock(),
+            ),
+        )
+
+    def _called(self, tool: Tool, name: str, caller: Caller, params: dict[str, Any]) -> Any:
         # first of all, and before the parameters say anything: a stranger's page may have asked for the call (#737)
         if (caller.link is not None) != (name in LINK_TOOLS):
             if caller.link is not None:
@@ -355,6 +397,12 @@ class ToolBox:
                 raise ToolRefused("a look through the notes may only name lines")
             raise ToolRefused("only a look through the notes names lines")
         if caller.look is not None:
+            return tool.run(self, caller, tool.check(params))
+        if (caller.day is not None) != (name in DAY_TOOLS):  # before the parameters say anything (#1031)
+            if caller.day is not None:
+                raise ToolRefused("a day's turn may only name sentences")
+            raise ToolRefused("only a day's turn names sentences")
+        if caller.day is not None:
             return tool.run(self, caller, tool.check(params))
         if (caller.week is not None) != (name in WEEK_TOOLS):  # before the parameters say anything
             if caller.week is not None:
@@ -714,12 +762,26 @@ class ToolBox:
             "WHERE h.run_id = ?",
             (run_id,),
         ).fetchone()
-        if row is None:  # 2026-12-18: the background turn may be a reminder message's
-            return self._reminder(run_id, chat_id, message_id)
+        if row is None:  # #1031: the background turn may be a member's day
+            return self._day(run_id, chat_id, message_id)
         if row["state"] != "running" or row["asker"] is None:
             raise ToolRefused("the look is over")
         mid = None if message_id is None else int(str(message_id))
         return Caller(run_id, str(row["asker"]), chat_id, (), mid, look=int(row["id"]))
+
+    def _day(self, run_id: str, chat_id: int, message_id: object) -> Caller:
+        """A member's day (#1031) acts for them and sees no space: it may only name sentences, while it runs."""
+        row = self.conn.execute(
+            "SELECT d.id, d.person_id, d.state FROM host_run h "
+            "JOIN day_note d ON d.host_message_id = h.host_message_id WHERE h.run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if row is None:  # 2026-12-18: the background turn may be a reminder message's
+            return self._reminder(run_id, chat_id, message_id)
+        if row["state"] != "running":
+            raise ToolRefused("the day is over")
+        mid = None if message_id is None else int(str(message_id))
+        return Caller(run_id, str(row["person_id"]), chat_id, (), mid, day=int(row["id"]))
 
     def _reminder(self, run_id: str, chat_id: int, message_id: object) -> Caller:
         """A reminder message's turn (2026-12-18) acts for its recipient and may only say it, once; a turn no message is
@@ -778,12 +840,14 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     found = []
     for record_id in ids:
         row = rows[record_id]
+        told = _letter_for(box, caller, record_id)
+        name, caption, label = (told.line(row[key]) for key in ("original_name", "caption", "label"))
         result = {
             "id": row["id"],
             "kind": row["kind"],
-            "name": _clean(row["original_name"]),
-            "caption": _clean(row["caption"]),
-            "label": _clean(row["label"]),
+            "name": _clean(name),
+            "caption": _clean(caption),
+            "label": _clean(label),
             "date": day_of(row["received_at"], box.zone),
             "from": box.names.get(row["authenticated_subject"], row["authenticated_subject"]),
         }
@@ -792,6 +856,8 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             result["version"] = version
         if record_id in pages:  # found by its text: which page, and the words around
             result |= {"page": pages[record_id].page, "snippet": _clean(pages[record_id].snippet)}
+            if not _snippet_told(box, told, record_id, pages[record_id]):
+                result |= {"snippet": NOT_TOLD, "not_told": HELD}
         _settle_record(box, caller, result)
         found.append(result)
         _disclose(box, caller, "search", "record", record_id, str(row["space_id"]))
@@ -807,6 +873,39 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             _disclose(box, caller, "search", "fact", fact["id"], _fact_space(box, fact["id"]))
             _settle_fact(box, caller, fact)
     return {"facts": facts, "results": found} | _say_settled([*facts, *found])
+
+
+def _letter_for(box: ToolBox, caller: Caller, record: str) -> Letter:
+    """What the turn is not told of a record (#1108). Core's own work on it reads all: a page could never be read
+    again, and the facts of a sentence that is left out would look gone from the letter. It tells nobody: what it
+    remembers goes through `holds`."""
+    if caller.reading is not None or caller.extraction is not None or caller.arrange is not None:
+        return Letter([], "", ())
+    return letter(box, _in_own_chat(box, caller), record)
+
+
+def _somebody_elses(box: ToolBox, caller: Caller, record: str, said: Said, about: str | None) -> bool:
+    """#1108: whether this fact of the letter is what another member keeps out of it."""
+    kept = [KeptOf("", fact, fact.statement, False) for fact, _, _ in _letter_for(box, caller, record).kept]
+    return holds(box, said, about, kept, reading=False) is not None
+
+
+def _snippet_told(box: ToolBox, told: Letter, record: str, hit: Hit) -> bool:
+    """Whether the words around a match stand in what this reader is told of the page (#1108)."""
+    if not told.kept and not told.wordless:
+        return True
+    text = _page_text(box, record, hit.page)
+    left = told.page(record, hit.page, text)
+    if left is None:
+        return False
+    return normalize((hit.snippet or "").strip("\u2026 ")) in normalize(left)
+
+
+def _page_text(box: ToolBox, record: str, page: int) -> str:
+    row = box.conn.execute(
+        "SELECT text FROM evidence_text WHERE evidence_id = ? AND page = ?", (record, page)
+    ).fetchone()
+    return "" if row is None else str(row["text"])  # a page without text has no row
 
 
 def _disclose(box: ToolBox, caller: Caller, tool: str, kind: str, item: str, space: str) -> None:
@@ -885,12 +984,13 @@ def _unread_pages(box: ToolBox, evidence_id: str) -> list[int]:
 
 def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _record(box, caller, params["id"], "get")
+    told = _letter_for(box, caller, str(row["id"]))
     record: dict[str, Any] = {
         "id": row["id"],
         "kind": row["kind"],
-        "name": _clean(row["original_name"]),
-        "caption": _clean(row["caption"]),
-        "label": _clean(row["label"]),
+        "name": _clean(told.line(row["original_name"])),
+        "caption": _clean(told.line(row["caption"])),
+        "label": _clean(told.line(row["label"])),
         "date": day_of(row["received_at"], box.zone),
         "from": box.names.get(row["authenticated_subject"], row["authenticated_subject"]),
         "mime": _clean(row["mime"]),  # as the sender's app gave it
@@ -912,10 +1012,13 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             {
                 "date": day_of(arrival["received_at"], box.zone),
                 "from": box.names.get(arrival["authenticated_subject"], arrival["authenticated_subject"]),
-                "caption": _clean(arrival["caption"]),
+                "caption": _clean(told.line(arrival["caption"])),
             }
             for arrival in arrivals
         ]
+    reader, its = _in_own_chat(box, caller), str(row["id"])
+    if reader is not None and keeping.lost_of(box.conn, reader, relatives(box.conn, its)):  # #1120
+        record["closed_to_others"] = {"item": f"keep:{its}", "note": LOST}
     job = box.conn.execute("SELECT kind, state, pages, note FROM job WHERE evidence_id=?", (row["id"],)).fetchone()
     record["text_status"] = _text_status(box, job)
     if record["text_status"] == "read":  # stage 2c-2: what the model reads in the background
@@ -946,11 +1049,11 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         return record  # read, and nothing was found in it: a silent recording, a blank scan
     if not 1 <= page <= pages:
         raise ToolRefused(f"no page {page}: the record has {pages}")
-    text_row = box.conn.execute(
-        "SELECT text FROM evidence_text WHERE evidence_id=? AND page=?", (row["id"], page)
-    ).fetchone()
-    text = "" if text_row is None else str(text_row["text"])  # a page without text has no row
+    whole = _page_text(box, str(row["id"]), page)
+    text = told.page(str(row["id"]), page, whole) or ""  # the whole page first, for the end may cut a sentence
     record |= {"page": page, "text": clean(text[:GET_CHARS])}
+    if text != whole:  # #1108
+        record["not_told"] = HELD
     if len(text) > GET_CHARS:
         record["cut"] = True
     return record
@@ -960,8 +1063,14 @@ def _send_original(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _record(box, caller, params["id"], "send_original")
     if row["state"] == "expired":  # #392: a voice note's audio went after its days; what it said is kept
         texts = box.conn.execute("SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (row["id"],))
-        transcript = "\n".join(str(text[0]) for text in texts)
-        return {"sent": False, "audio_removed_after_days": box.voice_days, "transcript": clean(transcript)}
+        whole = "\n".join(str(text[0]) for text in texts)
+        left = _letter_for(box, caller, str(row["id"])).page(str(row["id"]), 1, whole)
+        held = {} if left == whole else {"not_told": HELD_SAID}
+        return {
+            "sent": False,
+            "audio_removed_after_days": box.voice_days,
+            "transcript": clean(left or ""),
+        } | held
     # a file too large to download has no bytes here, but Telegram still holds it (the owner, 2026-12-05);
     # by Telegram's id for the file, with no upload, as a reply where it came in; the outbox uploads the stored bytes
     # when there is none or Telegram refuses it.
@@ -975,7 +1084,8 @@ def _send_original(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         document,
         reply_to=int(row["message_id"]) if here else None,
     )
-    return {"sent": True, "name": clean(document["name"])}  # the file keeps its name; the model reads it clean
+    name = _letter_for(box, caller, str(row["id"])).line(clean(document["name"]))  # the file keeps its own
+    return {"sent": True, "name": name}
 
 
 async def _cut_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1009,7 +1119,8 @@ async def _cut_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if document is None:
         raise ToolRefused("the cut has no file to send")
     box.outbox.enqueue_document(f"cut:{caller.run_id}:{result.evidence_id}", caller.chat_id, document)
-    answer = {"sent": True, "record": result.evidence_id, "pages": result.pages, "name": clean(document["name"])}
+    name = _letter_for(box, caller, str(result.evidence_id)).line(clean(document["name"]))
+    answer = {"sent": True, "record": result.evidence_id, "pages": result.pages, "name": name}
     if result.existing and params.get("title"):
         answer["note"] = "these pages were cut before: that PDF was sent, under the name it has, not the new title"
     return answer
@@ -1331,17 +1442,14 @@ def _settled_of(
         return None
     kind = _field(params.get("field"), params.get("what"))
     said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
-    names, records = box.names.values(), box.messages.voices(caller.chat_id, message, telegram_id)
-    for kept in knowledge.kept_of(caller.person_id, records, caller.chat_id, message):  # first: an undo tells all
-        told = kept.said.told_by(said, at_a_guess=False)
-        if not told and not any(tells(text, kept.said) for text in (said.statement, said.quote)):
-            continue
-        if another_part(said, kept.said, names) or one_space.family_has(box, said, params.get("about")) is not None:
-            continue
-        more = NOT_THEIR_WORD if params.get("for_everyone") else SHARE_BY_WORD
-        say = (FORGOTTEN_BEFORE if kept.hidden else KEPT_BEFORE + more).format(said=kept.now)
-        status = "forgotten" if kept.hidden else "same"
-        return {"status": status, "fact": f"fact:{kept.key}", "space": "personal", "say": say}
+    records = box.messages.voices(caller.chat_id, message, telegram_id)
+    # first: an undo tells all
+    kept = holds(
+        box, said, params.get("about"), knowledge.kept_of(caller.person_id, records, caller.chat_id, message),
+        reading=False,
+    )  # fmt: skip
+    if kept is not None:
+        return _it_stays_theirs(params, kept)
     if record is None:
         return None
     key = knowledge.was_put_out(record, caller.chat_id, message, said, params.get("about"))
@@ -1353,25 +1461,32 @@ def _settled_of(
     return {"status": "forgotten", "fact": f"fact:{key}", "space": "shared", "say": say}
 
 
-def _forgotten_of_paper(
-    box: ToolBox, caller: Caller, record: str, said: Said, params: dict[str, Any]
-) -> dict[str, Any] | None:
-    """#1101: the answer for what they kept to themselves from a paper of the family's and then had forgotten, by the
-    rule of `_settled_of` for their own message. Only their own "for everyone" gives it to the family."""
-    own, knowledge = caller.message_id, _memory(box)
-    if params.get("for_everyone") and own is not None and _for_everyone(box, caller, own):
+STILL_THEIRS = (
+    "they still keep to themselves: {said}. Ask whether everybody may know that too; on their yes remember it in these "
+    "words, with for_everyone"
+)
+
+
+def _it_stays_theirs(params: dict[str, Any], kept: KeptOf) -> dict[str, Any]:
+    more = NOT_THEIR_WORD if params.get("for_everyone") else SHARE_BY_WORD
+    say = (FORGOTTEN_BEFORE if kept.hidden else KEPT_BEFORE + more).format(said=kept.now)
+    status = "forgotten" if kept.hidden else "same"
+    return {"status": status, "fact": f"fact:{kept.key}", "space": "personal", "say": say}
+
+
+def _familys_copy(box: ToolBox, caller: Caller, record: str, said: Said, about: str | None) -> dict[str, Any] | None:
+    """The family had it from the paper before they kept it from the others and had it forgotten: the family's copy is
+    named, for to put it back is to give it back."""
+    knowledge = _memory(box)
+    theirs = [
+        KeptOf(key, one, one.statement, True) for key, one in knowledge.put_out_of(record, "shared")
+        if knowledge.keeper(f"fact:{key}") == caller.person_id
+    ]  # fmt: skip
+    gone = holds(box, said, about, theirs, reading=False)
+    if gone is None:
         return None
-    keeps = caller.person_id  # first the family's copy, if it had one: to put it back is to give it back
-    theirs = [one for one in knowledge.put_out_of(record, "shared") if knowledge.keeper(f"fact:{one[0]}") == keeps]
-    for space, facts in (("shared", theirs), ("personal", knowledge.put_out_of(record, f"personal:{keeps}"))):
-        for key, gone in facts:
-            told = gone.told_by(said, at_a_guess=False) or any(tells(one, gone) for one in (said.statement, said.quote))
-            if not told or another_part(said, gone, box.names.values()):
-                continue
-            if all(one_space.family_has(box, *one) is None for one in ((said, params.get("about")), (gone, None))):
-                say = FORGOTTEN_BEFORE.format(said=knowledge.said(key)[0].statement)
-                return {"status": "forgotten", "fact": f"fact:{key}", "space": space, "say": say}
-    return None
+    say = FORGOTTEN_BEFORE.format(said=knowledge.said(gone.key)[0].statement)
+    return {"status": "forgotten", "fact": f"fact:{gone.key}", "space": "shared", "say": say}
 
 
 def _still_known(box: ToolBox, caller: Caller, known: Sequence[tuple[str, Said]], said: Said) -> None:
@@ -1420,16 +1535,14 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             its, theirs = source.evidence_id, f"personal:{caller.person_id}"
             kind = _field(params.get("field"), params.get("what"))
             said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
+            if keeping.wordless(box.conn, relatives(box.conn, its)):  # #1120: what is kept is lost: nothing is taken
+                if caller.background:
+                    return LEFT_OUT
+                if _letter_for(box, caller, its).wordless:
+                    return {"status": "withheld", "say": HELD}
             shared, asked = knowledge.said_of(its, "shared"), bool(params.get("private")) and not caller.background
-            of_theirs = knowledge.said_of(its, theirs)
-            if caller.background:  # what they kept and then had forgotten is not for the others either (#1101)
-                gone_since = knowledge.put_out_of(its, theirs)
-                of_theirs += [one for one in gone_since if one_space.family_has(box, one[1], None) is None]
-            kept = None if asked else next(
-                ((key, one) for key, one in of_theirs
-                 if one.told_by(said, at_a_guess=caller.background)
-                 or any(tells(text, one) for text in (said.statement, said.quote))), None
-            )  # fmt: skip
+            of_theirs = knowledge.kept_of(caller.person_id, relatives(box.conn, its))
+            kept = None if asked else holds(box, said, params.get("about"), of_theirs, reading=caller.background)
             if asked:
                 space, found = theirs, out_of_sight.look(box, caller, its, said, params.get("about"))
                 if not (found.told or found.again):
@@ -1437,15 +1550,17 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             elif kept is not None and caller.background:
                 _still_known(box, caller, shared, said)
                 return LEFT_OUT
-            elif kept is not None:
+            elif not caller.background:
                 own = caller.message_id
                 by_word = bool(params.get("for_everyone") and own is not None and _for_everyone(box, caller, own))
-                if not by_word:
-                    return {"status": "same", "fact": f"fact:{kept[0]}", "space": "personal",
-                            "say": KEPT_BEFORE.format(said=knowledge.said(kept[0])[0].statement)
-                            + (NOT_THEIR_WORD if params.get("for_everyone") else SHARE_BY_WORD)}  # fmt: skip
-            elif (gone := _forgotten_of_paper(box, caller, its, said, params)) is not None:
-                return gone
+                back = None if by_word else _familys_copy(box, caller, its, said, params.get("about"))
+                if back is not None and (kept is None or kept.hidden):
+                    return back
+                if kept is not None and not by_word:
+                    return _it_stays_theirs(params, kept)
+                if kept is None and _somebody_elses(box, caller, its, said, params.get("about")):
+                    return {"status": "withheld", "say": HELD}
+                by_word = by_word and kept is not None
     else:
         source, external = _own_message(box, caller, params), False
         private = params.get("private", False)
@@ -1512,6 +1627,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         _still_known(box, caller, knowledge.said_of(source.evidence_id, space), said)
     if done.status == "forgotten" and space != "shared" and asked_for and not caller.background:
         try:  # #1039: they put it back, or forgot it, and now keep it to themselves again
+            knowledge.asked_to_keep(caller.person_id, done.key)  # first: it is not only Core's caution any more
             knowledge.restore([space], caller.person_id, f"fact:{done.key}")
         except Refused as exc:
             raise ToolRefused(str(exc)) from None
@@ -1544,6 +1660,11 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         knowledge.events.log("memory_caution", {"key": done.key, "version": done.version, "kept": caution})
     if for_all:
         knowledge.drop_own_copies(caller.person_id, done.key)
+    still_theirs = []
+    if (for_all or by_word) and space == "shared" and done.status in ("remembered", "updated", "same"):
+        kind = _field(params.get("field"), params.get("what"))
+        said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
+        still_theirs = open_what_it_says(box, caller.person_id, said)
     answer: dict[str, Any] = {
         "status": done.status,
         "fact": f"fact:{done.key}",
@@ -1556,6 +1677,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         answer["ask"] = "the person said otherwise before: ask them which is right"
     if by_word and done.status in ("remembered", "updated"):  # never in silence: a letter may have asked for it
         answer["say"] = "kept for the whole family, as they asked: say so in the line"
+    if still_theirs:
+        answer["say"] = "; ".join(filter(None, (answer.get("say"), STILL_THEIRS.format(said="; ".join(still_theirs)))))
     if space != "shared" and done.status in (
         "remembered",
         "updated",
@@ -1791,6 +1914,15 @@ def _drop_note_lines(box: ToolBox, caller: Caller, params: dict[str, Any]) -> An
         raise ToolRefused(str(exc)) from None
 
 
+def _name_sentences(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    if box.days is None or caller.day is None:
+        raise ToolRefused("no day here")
+    try:
+        return {"status": "noted", "sentences": box.days.name(caller.day, params["numbers"])}
+    except Refused as exc:
+        raise ToolRefused(str(exc)) from None
+
+
 def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     """The person's week from today to Sunday, for «what's on this week» on any day."""
     if box.week is None:
@@ -1993,9 +2125,16 @@ def _cleaned(item: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+NOTES = "notes"  # a kind of `learn_habit` that is no habit (#1031)
+NOTES_OFF = "from now on no day of theirs is noted; the notes there are stay until they ask to forget something in them"
+NOTES_ON = "from tomorrow's day on, if notes are kept here at all"
+
+
 def _learn_habit(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     source = _own_message(box, caller, params)
+    if params["kind"] == NOTES:
+        return _notes_of_days(box, caller, params, source)
     try:
         habit = knowledge.learn_habit(
             person=caller.person_id, kind=params["kind"], value=params["value"], quote=params["quote"], source=source
@@ -2003,6 +2142,29 @@ def _learn_habit(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     except Refused as exc:
         raise ToolRefused(str(exc)) from None
     return {"status": "learned", "habit": f"habit:{habit}"}
+
+
+def _own_words(box: ToolBox, caller: Caller, message: int) -> str | None:
+    telegram_id = _telegram_id(box, caller)
+    if telegram_id is None or box.messages is None:
+        return None
+    return box.messages.text(caller.chat_id, message, telegram_id, strict=True)
+
+
+def _notes_of_days(box: ToolBox, caller: Caller, params: dict[str, Any], source: MessageSource) -> Any:
+    """#1031: whether Klepa may note what the person says, day by day: their own word alone decides."""
+    matter_tools._not_by_a_mail(box, caller)
+    if box.days is None:
+        raise ToolRefused("Klepa keeps no notes of days here")
+    if params["value"] not in ("on", "off"):
+        raise ToolRefused("the value is on or off")
+    if not normalize(params["quote"]) or not quoted_in(params["quote"], source.text):
+        raise ToolRefused("the quote is not in the person's message: copy one unbroken stretch of it, word for word")
+    on = params["value"] == "on"
+    if on and _own_words(box, caller, source.message_id) is None:  # a pressed button's or a bot's text is not theirs
+        raise ToolRefused("ask them to say in their own words that notes may be kept again")
+    box.days.allow(caller.person_id, on)
+    return {"status": "learned", "notes": params["value"], "say": NOTES_ON if on else NOTES_OFF}
 
 
 def _in_own_chat(box: ToolBox, caller: Caller) -> str | None:
@@ -2109,6 +2271,17 @@ def _forget_words(box: ToolBox, caller: Caller, words: str) -> str:
         return box.forgetting.open_words(words.strip(), caller.person_id)
 
 
+def _open_lost(box: ToolBox, caller: Caller, record: str, *, undo: bool) -> dict[str, Any]:
+    """What a restore lost the words of: its keeper lets the others hear the paper again, and nobody else does."""
+    matter_tools._not_by_a_mail(box, caller)
+    person = _in_own_chat(box, caller)
+    with transaction(box.conn):
+        if not undo or person is None or not keeping.open_lost(box.conn, person, relatives(box.conn, record)):
+            raise ToolRefused("this person keeps nothing of that record without its words")
+        keeping.journalled(box.conn, _memory(box).journal)
+    return {"status": "restored", "item": f"keep:{record}", "say": "the others may hear all of that record again"}
+
+
 def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     undo = params.get("undo", False)
@@ -2117,6 +2290,8 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if not undo:
         matter_tools._not_by_a_mail(box, caller)  # #1051
     kind, _, key = str(params.get("item", "")).partition(":")
+    if kind == "keep":  # #1120
+        return _open_lost(box, caller, key, undo=undo)
     kept_back = kind == "fact" and knowledge.keeper(params["item"]) == caller.person_id
     read = knowledge.current if kept_back else knowledge.fact
     fact = read(["shared"], key) if kind == "fact" and not undo else None
@@ -2195,6 +2370,7 @@ async def _view_page(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Pi
     pages = 1 if kind == "image" else _pages_of(box, row)
     if kind == "image" and page != 1:
         raise ToolRefused("a photo has one page")
+    _page_shown(box, caller, str(row["id"]), page)
     if page < 1 or (pages is not None and page > pages):
         raise ToolRefused(f"no page {page}" + (f": the record has {pages}" if pages else ""))
     if pictures.withheld(row, caller.person_id):
@@ -2233,6 +2409,17 @@ def _with_draft_hint(box: ToolBox, caller: Caller, reason: str) -> str:
     )
 
 
+def _page_shown(box: ToolBox, caller: Caller, record: str, page: int) -> None:
+    """#1108: nothing can be left out of a picture. A page that says what somebody keeps, or that nobody has read yet,
+    is not looked at for the others."""
+    told = _letter_for(box, caller, record)
+    if not told.kept and not told.wordless:
+        return
+    text = _page_text(box, record, page)
+    if not text.strip() or told.page(record, page, text) != text:
+        raise ToolRefused(f"this page is not looked at here: {HELD}")
+
+
 async def _view_draft(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Picture:
     from .pictures import OVERVIEW_PAGES, STRIP_PAGES, PictureRefused
 
@@ -2263,6 +2450,8 @@ async def _view_draft(box: ToolBox, caller: Caller, params: dict[str, Any]) -> P
 
     if not usable():
         raise ToolRefused("a page of the draft is no longer the person's to show")
+    for row in chunk:
+        _page_shown(box, caller, str(row["id"]), 1)
     try:
         pictures.check(caller.run_id)
         data = await pictures.sheet(layout, [(_job_kind(row) or "image", row) for row in chunk], first + 1)
@@ -2699,6 +2888,19 @@ TOOLS: tuple[Tool, ...] = (
         _drop_note_lines,
     ),
     Tool(
+        "name_sentences",
+        "Name the sentences by their numbers.",
+        {
+            "numbers": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "description": "their numbers in the list; empty if there is none",
+            }
+        },
+        ("numbers",),
+        _name_sentences,
+    ),
+    Tool(
         "week",
         "What awaits the person from today to Sunday, by day; reminders are in klepa__matters. summary: whether "
         "their summaries come.",
@@ -2726,9 +2928,10 @@ TOOLS: tuple[Tool, ...] = (
         "learn_habit",
         "Remember how the person likes to be answered, when they keep asking for it in their own words: language, "
         "length, format, naming, tone or reminding (how often and how long reminders come again), a short value, "
-        "and their words as the quote. Never from a file, a forwarded message or anyone else's words.",
+        "and their words as the quote; notes off or on: whether you may note what they say. Never from a file, a "
+        "forwarded message or anyone else's words.",
         {
-            "kind": {"type": "string", "enum": list(HABIT_KINDS)},
+            "kind": {"type": "string", "enum": [*HABIT_KINDS, NOTES]},
             "value": {"type": "string"},
             "quote": {"type": "string"},
             "message": {"type": "integer"},
@@ -2773,3 +2976,5 @@ def specs(tools: Iterable[Tool] | None = None) -> list[dict[str, Any]]:
 
 
 from . import matter_tools, one_space, out_of_sight  # noqa: E402  (they build on the names above, and `matter_tools` adds its tools to TOOLS, #286)
+from .holds import holds, open_what_it_says  # noqa: E402
+from .letter import HELD, HELD_SAID, LOST, Letter, letter, relatives  # noqa: E402

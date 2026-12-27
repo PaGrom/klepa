@@ -10,6 +10,7 @@ import unicodedata
 from collections.abc import Collection, Sequence
 from datetime import date
 
+from . import keeping
 from .called import called, is_name_of
 from .kept import names_day
 from .knowledge import (
@@ -131,7 +132,7 @@ def gives_away(
         word for word in now
         if any(_one_word(word, one) for one in its) and not any(_one_word(word, one) for one in old)
     ]  # fmt: skip
-    (kept, years), (had, years_had), (long, years_now) = (_long_numbers(one) for one in (own, before, text))
+    (kept, years), (had, years_had), (long, years_now) = (long_numbers(one) for one in (own, before, text))
     kept, years = ([one for one in some if not (dated and len(one) == 4)] for some in (kept, years))
     numbers = [
         one for one in long
@@ -533,7 +534,7 @@ _A_RUN = re.compile(
 _A_YEAR = re.compile(r"20[2-4]\d")  # "Taxes 2027"; one long gone may as well be a code, or tell when somebody was born
 
 
-def _long_numbers(text: str) -> tuple[list[str], list[str]]:
+def long_numbers(text: str) -> tuple[list[str], list[str]]:
     """The numbers of four digits or more, each group of them and all that stand together, without the days and the
     hours; and those that may be a year of now, which are many things'."""
     months, long, years = month_words().keys(), list[str](), list[str]()
@@ -721,10 +722,11 @@ def only_without_it(conn: sqlite3.Connection, person: str, before: str, after: s
     """Whether a new text is the old one with nothing but a fact taken out that this person keeps to themselves from a
     family record."""
     kept = conn.execute(
-        f"{_FACT} JOIN evidence v ON v.id = f.source_evidence_id AND v.space_id = 'shared' "
-        "JOIN fact now ON now.key = f.key AND now.space_id = f.space_id AND now.superseded_by IS NULL "
-        "AND now.status != 'hidden' WHERE f.space_id = ? AND f.source_kind = 'record'",
-        (f"personal:{person}",),
+        f"SELECT {keeping.WORDS}, COALESCE(n.name, '') AS about {keeping.FROM} "
+        "JOIN evidence v ON v.id = s.evidence_id AND v.space_id = 'shared' "
+        "JOIN fact now ON now.key = k.fact_key AND now.superseded_by IS NULL AND now.status != 'hidden' "
+        "LEFT JOIN entity n ON n.id = now.entity_id WHERE k.person_id = ?",
+        (person,),
     )
     return _only_one_gone(kept.fetchall(), before, after)
 

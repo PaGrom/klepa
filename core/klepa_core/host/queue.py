@@ -152,6 +152,7 @@ class HostQueue:
         self.week_text: Callable[[int], str] | None = None  # stage 4b part 3: a Monday summary's message
         self.nudge_text: Callable[[int], str] | None = None  # bills PR 2b: a morning's bill nudge's message
         self.forget_text: Callable[[int], str] | None = None  # #627: a look through a member's notes
+        self.day_text: Callable[[int], str] | None = None  # #1031: a member's own sentences of a day
         self.filing_text: Callable[[int], str] | None = None  # bills PR 2a: a record's filing's message
         self.link_text: Callable[[int], str | None] | None = None  # a page's reader's (#737)
         self.reminder_text: Callable[[int], str | None] | None = None  # a reminder message's turn (2026-12-18)
@@ -284,6 +285,12 @@ class HostQueue:
         """The message of a look through a member's notes (#627): a background turn of the shared reader peer."""
         message = self._background(peer)
         self.conn.execute("UPDATE note_look SET host_message_id=? WHERE id=?", (message, look_id))
+        return message
+
+    def add_day(self, day_id: int, peer: int) -> int:
+        """The message of a member's day (#1031): a background turn of their own reader peer."""
+        message = self._background(peer)
+        self.conn.execute("UPDATE day_note SET host_message_id=? WHERE id=?", (message, day_id))
         return message
 
     def add_reminder(self, words_id: int, peer: int) -> int:
@@ -682,6 +689,11 @@ class HostQueue:
         ).fetchone()
         if look is not None and self.forget_text is not None:
             return self.forget_text(int(look["id"]))
+        day = self.conn.execute(  # #1031: or a member's own sentences of a day
+            "SELECT id FROM day_note WHERE host_message_id=?", (host_message_id,)
+        ).fetchone()
+        if day is not None and self.day_text is not None:
+            return self.day_text(int(day["id"]))
         return None
 
     def _message(self, row: sqlite3.Row) -> dict[str, Any] | None:

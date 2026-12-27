@@ -12,9 +12,11 @@ from __future__ import annotations
 import contextlib
 import errno
 import hashlib
+import hmac
 import json
 import os
 import sqlite3
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +34,14 @@ _ENTRY = ("seq", "at", "action", "item", "space_id", "person_id", "source", "pre
 # not know never verifies: a newer journal is not applied as if it were understood.
 FORMAT = 1
 _FORMAT_FIELDS = ("v", "detail")
+
+
+LINE = "line:"  # an item: a line of an agent's notes, by its print
+DAY_NOTES = "day_notes:"  # an item: that a person wants no notes of their days (daynotes.py)
+
+
+def line_print(key: bytes, agent: str, line: str) -> str:
+    return hmac.new(key, f"klepa-note-line-v1\n{agent}\n{line}".encode(), hashlib.sha256).hexdigest()
 
 
 class PrivacyJournalError(Exception):
@@ -62,6 +72,17 @@ def privacy_head(conn: sqlite3.Connection) -> dict[str, Any]:
     """The chain's head, `{"seq": 0, "hash": ZERO}` while it is empty; reading it needs no key."""
     last = conn.execute("SELECT seq, hash FROM privacy_journal ORDER BY seq DESC LIMIT 1").fetchone()
     return {"seq": 0, "hash": ZERO} if last is None else {"seq": int(last["seq"]), "hash": str(last["hash"])}
+
+
+def holds(key: bytes, entry: dict[str, Any]) -> bool:
+    """Whether its signature is of this key, wherever it stands in the chain."""
+    return verify(key, {k: v for k, v in entry.items() if k != "signature"}, str(entry["signature"]))
+
+
+def refused_after(conn: sqlite3.Connection, key: bytes, seq: int) -> int:
+    """How many entries after this one a restore would not take."""
+    rows = conn.execute("SELECT * FROM privacy_journal WHERE seq > ?", (seq,))
+    return sum(not holds(key, _row_entry(row)) for row in rows)
 
 
 def mirror_pending(db_path: Path, key: bytes, documents_dir: Path) -> int:
@@ -151,6 +172,12 @@ class PrivacyJournal:
             ),
         )
         return seq
+
+    def lines(self, action: str, agent: str, lines: Collection[str], person_id: str) -> None:
+        """#1031: lines that left an agent's notes, or came back: each by its print, which tells neither its words nor
+        whose notes they are. A restore of an older snapshot takes them out again."""
+        for line in dict.fromkeys(lines):
+            self.record(action, f"{LINE}{line_print(self.key, agent, line)}", "shared", person_id)
 
     def head(self) -> dict[str, Any]:
         return privacy_head(self.conn)

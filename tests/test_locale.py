@@ -133,6 +133,7 @@ month_head = "month_head"
 month_head_late = "ml"
 month_empty = "month_empty"
 fact_moved = "{text} {date}"
+kept_lost = "{papers}"
 fact_back_button = "back"
 fact_moved_back = "{date}"
 fact_reminder_dropped = "dropped"
@@ -444,6 +445,7 @@ module_card_provider = "card provider {provider}"
 module_card_same = "card same"
 module_card_new_hosts = "card new hosts {hosts}"
 module_card_new_tools = "card new tools {tools}"
+module_card_new_mail_file = "new mail file"
 module_card_first_account = "module_card_first_account"
 module_card_new_account = "card new account"
 module_card_new_words = "card new words"
@@ -472,6 +474,10 @@ module_declined = "declined"
 module_kept = "kept"
 module_tool_read = "tool read"
 module_tool_query = "tool query"
+module_tool_mail_search = "mail search"
+module_tool_mail_read = "mail read"
+module_tool_mail_file = "mail file"
+module_tool_weather_forecast = "weather forecast"
 module_card_over = "card over {limit}"
 module_over_line = "over line {person} {over}"
 module_updated = "updated {title} {version}"
@@ -490,7 +496,15 @@ module_full = "full {title}"
 module_on = "on {title} {person}"
 module_off = "off {title} {person}"
 module_links_title = "links title"
-module_links_on = "links on"
+module_links_button = "links"
+module_links_card = "links card {people}"
+module_links_provider = "links to {provider}"
+module_own_has = "has {person}"
+module_own_has_not = "has not {person}"
+module_own_on_button = "on {person}"
+module_own_off_button = "off {person}"
+module_links_on = "links on {person}"
+module_links_off = "links off {person}"
 module_removed = "removed {title}"
 module_unknown = "unknown"
 module_failed = "failed"
@@ -711,3 +725,9 @@ def test_a_locales_months_must_be_twelve_lists_of_plain_words(tmp_path, months, 
     (tmp_path / "xx.toml").write_text(COMPLETE + "\n" + months, encoding="utf-8")
     with pytest.raises(LocaleError, match=message):
         load_locale("xx", directory=tmp_path)
+
+
+@pytest.mark.parametrize("code", available_locales())
+def test_every_locale_has_words_of_secrets_and_of_units(code):  # #1031
+    assert len(load_locale(code).secrets) >= 4
+    assert len(load_locale(code).units) >= 4

@@ -358,7 +358,7 @@ def test_forgetting_a_fact_opens_its_looks_and_undo_closes_them(fbox):
     assert (done["status"], done["item"]) == ("hidden", item["id"])
     assert "in the background" in done["note"]
     assert open_items(fbox.conn) == {(item["id"], "m1", "waiting"), (item["id"], "m2", "waiting")}
-    assert "the gate's code is 4711" in fbox.forgetting._said({"item": item["id"], "words": None})[0]
+    assert "the gate's code is 4711" in fbox.forgetting.said({"item": item["id"], "words": None})[0]
     fbox.call("forget", signed("forget", {"item": item["id"], "undo": True}, call_id="call-2"))
     assert {state for _, _, state in open_items(fbox.conn)} == {"undone"}
 

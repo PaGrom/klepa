@@ -122,6 +122,7 @@ month_head = "🗓 Evo šta je ovog meseca:"
 month_head_late = "🗓 Evo šta je ovog meseca, od prvog:"
 month_empty = "🗓 Ovog meseca ništa nije zakazano."
 fact_moved = "{text}: pomerila sam na {date}."
+kept_lost = "Posle vraćanja iz rezervne kopije ne znam više šta tačno želiš da ne pričam iz ovoga: {papers}. Zato ostalima ništa odatle ne govorim. Ako to više nije tajna, napiši mi da to smeju svi da znaju."
 fact_back_button = "Vrati"
 fact_moved_back = "Vratila sam na {date}."
 fact_reminder_dropped = "Podsetnik sam uklonila: stigao bi posle roka. Reci kad da te podsetim."
@@ -551,6 +552,7 @@ module_card_provider = "Ono što tako sazna dobija i {provider}: Klepa radi na n
 module_card_same = "Klepa će moći isto što i do sada. Povezivaće se na ista mesta."
 module_card_new_hosts = "Novo: moći će da se poveže i sa {hosts}."
 module_card_new_tools = "Novo: {tools}."
+module_card_new_mail_file = "Novo: Klepa će moći da otvori fajl iz pisma kad je pitaš za njega."
 module_card_first_account = "Novo: tražiće podatke za prijavu na nalog."
 module_card_new_account = "Novo: podaci za prijavu su drugačiji, pa nalog treba ponovo povezati."
 module_card_new_words = "Promenilo se ono što je modelu rečeno o njemu: pogledaj „Detaljnije“."
@@ -579,6 +581,10 @@ module_declined = "Dobro, ne uključujem."
 module_kept = "Dobro, ostaje kako jeste."
 module_tool_read = "čita nalog same osobe"
 module_tool_query = "šalje Klepino pitanje svom servisu"
+module_tool_mail_search = "traži pisma: po rečima, pošiljaocu, danu ili samo nepročitana"
+module_tool_mail_read = "čita pismo i ne označava ga kao pročitano"
+module_tool_mail_file = "otvara fajl iz pisma kad neko pita za njega"
+module_tool_weather_forecast = "pita za vreme: servis dobija ime mesta"
 module_card_over = "Ne staje u Klepino uputstvo, preko granice od {limit} tokena:"
 module_over_line = "{person}: tokena viška {over}"
 module_updated = "Modul {title} je ažuriran na {version}."
@@ -591,7 +597,23 @@ module_full = "Ništa nije promenjeno: sa modulom {title} Klepino uputstvo bi pr
 module_on = "Modul {title} je uključen. Za koga: {person}."
 module_off = "Modul {title} je isključen. Za koga: {person}."
 module_links_title = "„Linkovi“"
-module_links_on = "Klepa sada otvara linkove koje joj ta osoba pošalje: kad link stigne sam, kad treba da ga sačuva bez opisa ili kad je pitaju šta je tamo. Sajt vidi adresu kućnog interneta, kao kad se link otvori kod kuće. Tekst stranice dobija i firma čiji model Klepa koristi. Linkove za plaćanje, pozivnice i promenu lozinke Klepa ne otvara, koliko može da ih prepozna. Isključivanje: ista komanda, samo off."
+module_links_button = "Linkovi"
+module_links_card = """\
+🔗 Linkovi: kome Klepa sme da ih otvara?
+
+{people}
+
+Kad neko pošalje link, ona pogleda šta je tamo i ispriča. Ili sačuva link sa opisom.
+Neće se prijavljivati na sajtove, pritiskati dugmad ni kupovati. Linkove za plaćanje, pozivnice i promenu lozinke neće otvoriti, ako može da ih prepozna.
+
+Sajt vidi adresu kućnog interneta, kao kad link otvoriš kod kuće."""
+module_links_provider = "Tekst stranice dobija i {provider}: Klepa radi na njihovom modelu. Tako je sa svim što čita."
+module_own_has = "• {person}: uključeno"
+module_own_has_not = "• {person}: isključeno"
+module_own_on_button = "Uključi: {person}"
+module_own_off_button = "Isključi: {person}"
+module_links_on = "Gotovo. {person}: linkovi su uključeni. Sada je dovoljno poslati Klepi link u čet."
+module_links_off = "Gotovo. {person}: linkovi su isključeni. Klepa ih više ne otvara."
 module_removed = "Modul {title} je uklonjen, sa svime što je čuvao."
 module_unknown = "Nema takvog modula ili osobe; ništa nije promenjeno."
 module_failed = "Nije uspelo, razlog je u Klepinom dnevniku. Pokušajte ponovo."
@@ -613,6 +635,40 @@ service_mark = "🔧 Sistem · "
 # Words that name no thing: glue, days, and what every request or item is about. A person who says only these named
 # none of their items, so a removal of several does not follow (#653).
 [common]
+# words of a message about a password or a code: it goes into nobody's notes (#1031)
+secrets = [
+    "lozinka", "lozinke", "lozinku", "lozinkom", "šifra", "šifre", "šifru", "šifrom", "koda", "kodom",
+    "kodovi", "pin", "лозинка", "лозинке", "лозинку", "лозинком", "шифра", "шифре", "шифру", "шифром",
+    "кода", "пин",
+    "lozinki", "lozinkama", "sifra", "sifre", "sifru", "sifrom", "sifri", "šifri", "kod za", "kod od", "kod je",
+    "лозинки", "шифри",
+]
+# the words before an hour (#1031)
+at = [
+    "u", "od", "do", "oko", "posle", "pre", "у", "од", "до", "око", "после", "пре", "danas", "sutra", "juče",
+    "данас", "сутра", "јуче",
+]
+# what a code opens; a figure or one of the number words beside it is a code (#1031)
+locks = [
+    "interfon", "interfona", "katanac", "otvara se", "интерфон", "отвара се",
+]
+figures = [
+    "nula", "jedan", "dva", "tri", "četiri", "pet", "šest", "sedam", "osam", "devet",
+]
+# words of a wish to forget that say nothing of what it is about (#1031)
+saying = [
+    "rekla", "rekao", "kazala", "kazao", "pričala", "pričao", "ispričala", "ispričao", "pisala", "pisao",
+    "napisala", "napisao", "pomenula", "pomenuo", "zaboravi", "zaboraviti", "obriši", "izbriši", "beleška",
+    "beleške", "zapamti", "stvar", "stvari", "molim", "juče", "danas", "ranije", "samo", "poruka", "poruku",
+    "reči", "рекла", "рекао", "причала", "причао", "заборави", "обриши", "молим", "јуче", "данас",
+    "koji", "koje", "koju", "šta", "više", "nigde", "nikome", "prosto", "ovo", "toga", "tome",
+]
+# what a sum or a measure is counted in (#1031)
+units = [
+    "evra", "evro", "din", "dinar", "dinara", "rsd", "евра", "евро", "дин", "динар", "динара",
+    "km", "kg", "m", "metara", "koraka", "км", "кг", "метара",
+    "godina", "godine", "година",
+]
 # how a paper says that its day comes back (#1046)
 repeats = [
     "svaki mesec", "svakog meseca", "svake godine", "svakog kvartala", "сваки месец", "сваког месеца",

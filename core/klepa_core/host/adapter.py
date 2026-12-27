@@ -47,6 +47,7 @@ from .forgetsearch import SEARCH_OFF
 from .instruction import (
     ANSWER_NOW,
     ARRANGE_TOOLS,
+    DAY_TOOLS,
     EXTRACTOR_TOOLS,
     FILING_TOOLS,
     FLUSH_TOOLS,
@@ -63,6 +64,7 @@ from .instruction import (
     WEEK_TOOLS,
     answer_now_part,
     arrange_instruction,
+    day_instruction,
     extractor_instruction,
     filing_instruction,
     forget_instruction,
@@ -266,6 +268,8 @@ class AdapterServer:
         self.memory_part: Callable[[str], str] | None = None
         # #627: after a restore, a member's notes that may still hold what was to be forgotten
         self.notes_off: Callable[[str], bool] = lambda agent: False
+        self.morning: Callable[[str], str] | None = None  # #1031: what the agent's member said the day before
+        self.day_phase: Callable[[int | None], str] | None = None  # #1031: daynotes.py's, by the turn's message
         self.notes_search_off: Callable[[str], bool] | None = None  # #627: forgetting.py's, by agent id
         self.masks: Any = None  # 1b-6: members' ids, usernames and last names to mask (host/masks.py)
         self.files: Any = None  # the turns of a member's files, which Core starts itself (host/files.py)
@@ -599,6 +603,10 @@ class AdapterServer:
             if kind == "forget":  # #627: the lines of a forgotten thing in one member's notes
                 return {"ok": True, "instruction": forget_instruction(), "tools_allow": list(FORGET_TOOLS),
                         "failure": ""}  # fmt: skip
+            if kind == "day":  # #1031: a member's own sentences of a day
+                phase = "pick" if self.day_phase is None else self.day_phase(self.turns.message_of(run_id))
+                return {"ok": True, "instruction": day_instruction(phase), "tools_allow": list(DAY_TOOLS),
+                        "failure": ""}  # fmt: skip
             if kind == "arrange":  # #412: the old Klepa's photos of one document
                 return {"ok": True, "instruction": arrange_instruction(), "tools_allow": list(ARRANGE_TOOLS),
                         "failure": ""}  # fmt: skip
@@ -635,7 +643,8 @@ class AdapterServer:
             + self._habits(sender_id)
             + recent
             + replayed
-            + memory,
+            + memory
+            + (self._morning(message) if own is not None else ""),
             "tools_allow": [*TOOLS, *extra],
             "failure": self._failure_text(sender_id),  # what a person reads instead of OpenClaw's error
         }
@@ -1018,6 +1027,14 @@ class AdapterServer:
         if run is not RunKind.MEMBER or self.memory_part is None or agent is None:
             return ""
         part = self.memory_part(agent)
+        return "\n\n" + part if part else ""
+
+    def _morning(self, message: dict[str, Any]) -> str:
+        """#1031: the member's own words of the day before, for their own turn alone."""
+        agent = agent_of(message.get("session_key"))
+        if self.morning is None or agent is None or self.notes_off(agent):
+            return ""
+        part = self.morning(agent)
         return "\n\n" + part if part else ""
 
     def _kind(self, run_id: str, message: dict[str, Any]) -> RunKind:

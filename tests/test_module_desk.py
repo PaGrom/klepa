@@ -106,7 +106,8 @@ class Stand:
     def buttons(self):
         """Of the last message that has any: label to action."""
         keyboards = [item["reply_markup"]["inline_keyboard"] for _, item in self.sent() if "reply_markup" in item]
-        labels = {button["callback_data"]: button["text"] for row in keyboards[-1] for button in row}
+        live = [one for one in keyboards if all("callback_data" in button for row in one for button in row)]
+        labels = {button["callback_data"]: button["text"] for row in live[-1] for button in row}
         return {
             labels[f"klepa:{row['id']}"]: row["action"]
             for row in self.conn.execute("SELECT id, action FROM button_action")
@@ -441,7 +442,7 @@ async def test_an_entry_of_cores_own_is_turned_on_and_off_for_one_person(stand, 
     stand.do(action="off", module="links", person="member")
     await stand.desk.look()
     assert stand.store.builtins_of("member") == []
-    assert "off for Member" in stand.last()
+    assert "Member: links are off" in stand.last()
 
     for worse in ({"action": "on", "person": "stranger"}, {"action": "remove"}):
         stand.do(module="links", **worse)

@@ -652,3 +652,11 @@ def test_without_a_key_nobody_searches_and_core_still_starts(make_config, key):
 def test_a_wrong_list_of_searchers_is_refused(make_config, people):
     with pytest.raises(ConfigError, match=r"web_search\.people"):
         searching(make_config, people)
+
+
+def test_day_notes_names_members_only(make_config):
+    assert make_config().day_notes == ()
+    assert make_config(text=BASE_CONFIG + '\n[reader]\nday_notes = ["owner"]\n').day_notes == ("owner",)
+    for wrong, why in (('["uncle"]', "nobody is called uncle"), ('"owner"', "must be a list")):
+        with pytest.raises(ConfigError, match=f"reader.day_notes.*{why}"):
+            make_config(text=BASE_CONFIG + f"\n[reader]\nday_notes = {wrong}\n")
