@@ -586,7 +586,8 @@ def own_copies(box: ToolBox, caller: Caller, item: str) -> list[str]:
     own = _rows(box, [key for key, _ in box.knowledge.said_of(record, f"personal:{caller.person_id}")])
     return [
         str(one["key"]) for one in own
-        if _is_it(box, its, _called(row), _said(one), one["about"], text, caller.person_id) and says_all(one["statement"], known)
+        if _is_it(box, its, _called(row), _said(one), one["about"], text, caller.person_id)
+        and says_all(one["statement"], known)
         and box.conn.execute("SELECT 1 FROM item WHERE fact_key = ?", (one["key"],)).fetchone() is None
     ]  # fmt: skip
 
