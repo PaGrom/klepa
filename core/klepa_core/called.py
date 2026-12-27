@@ -11,7 +11,7 @@ import functools
 import itertools
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import NamedTuple
 
 from .locale import available_locales, common_words, load_locale, month_words
@@ -31,6 +31,7 @@ _CLAUSE_OF_TEXT = re.compile(r"[,;:.!?()\u2026\u2013\u2014](?=\s|$)|\s-\s")  # b
 _EDGES = " .,;:!?()\"'\u00ab\u00bb\u201c\u201d\u201e\u2018\u2019\u2026\u2013\u2014"
 _WORD = re.compile(r"[^\W\d_]+")
 _NUMBER = re.compile(r"\d+|\b[IVXLCDM]+\b")
+_BEARER = re.compile(r"(?<=\w{3})(?:aia|oi|a|i)$")  # by its sound, how a surname ends for a woman or a man
 _INSIDE = re.compile(
     r"[\w,;)\"'\u00bb\u201d\u2019-]\s*[\"'(\u00ab\u201c\u201e\u2018]?$"
 )  # what stands before a word inside a sentence
@@ -143,13 +144,17 @@ def called(said: str, name: str) -> bool:
     return False
 
 
-def is_name_of(given: str, name: str) -> bool:
+def is_name_of(given: str, name: str, surnames: Collection[str] = ()) -> bool:
     """Whether a name given alone, not in a sentence, is this member's, as written or a short form, in either script.
     Never by its cases: "Aleksandra" is a woman's name as well as a case of "Aleksandar". Nothing else may stand beside
-    it but the rest of their name, so neither "Kate Jones" nor "Kate's aunt" is Kate Smith."""
+    it but the rest of their name, so neither "Kate Jones" nor "Kate's aunt" is Kate Smith; or one of these surnames,
+    in the form of a woman's or a man's."""
     names, rest = _forms_of(name).names, {_sound(word) for word in _words(name)}
-    sounds = [_sound(word) for word in _words(given)]
-    return any(sound in names for sound in sounds) and all(sound in names or sound in rest for sound in sounds)
+    family = {_BEARER.sub("", sound) for surname in surnames for sound in sounds(surname)}
+    heard = sounds(given)
+    return any(sound in names for sound in heard) and all(
+        sound in names or sound in rest or _BEARER.sub("", sound) in family for sound in heard
+    )
 
 
 def sounds(text: str) -> list[str]:
@@ -167,10 +172,19 @@ def same_across(one: str, other: str) -> bool:
 
 
 @functools.lru_cache(maxsize=4096)
-def member_of(given: str, names: tuple[str, ...]) -> str | None:
-    """The one of these names a name given alone is; None when it is nobody's, or could be two people's."""
-    found = [name for name in names if is_name_of(given, name)]
+def member_of(given: str, names: tuple[str, ...], surnames: tuple[tuple[str, tuple[str, ...]], ...] = ()) -> str | None:
+    """The one of these names a name given alone is; None when it is nobody's, or could be two people's. `surnames`: by
+    the name, those known beside it. Whose own is not known may have that of another member."""
+    known = {name: [*dict(surnames).get(name, ()), *_rest(name)] for name in names}
+    everyones = [surname for own in known.values() for surname in own]
+    found = [name for name in names if is_name_of(given, name, known[name] or everyones)]
     return found[0] if len(found) == 1 else None
+
+
+def _rest(name: str) -> list[str]:
+    """What a member's name has beside the first name."""
+    first = _forms_of(name).names
+    return [word for word in _words(name) if _sound(word) not in first]
 
 
 def called_all(said: str) -> bool:

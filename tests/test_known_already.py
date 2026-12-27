@@ -45,7 +45,7 @@ def told(memory, source, about, field, value, quote, *, space="shared", statemen
 
 
 def shown(memory, name, page, space="shared"):
-    said = known.for_the_reader(memory, name, space, page, memory.members)
+    said = known.for_the_reader(memory, name, space, page)
     listed = re.search(r"an instruction\): (.*)\. When the record gives", said)
     return [] if listed is None else [json.loads(one) for one in re.findall(r"\{.*?\}", listed[1])]
 
@@ -104,19 +104,105 @@ def test_what_a_letter_wrote_into_a_name_opens_no_mark_and_no_line(memory):
     assert [one["about"] for one in shown(memory, "ev2", LEASE_2)] == ["zakup"]
 
 
-def test_the_members_are_named(memory):
-    assert "The members of the family are Nora, Felix" in known.for_the_reader(
-        memory, "ev2", "shared", "", ["Nora", "Felix"]
+@pytest.mark.parametrize("space", ["shared", "personal:owner"])
+def test_no_member_is_named_to_the_reader(memory, space):
+    """The provider hears a member's name from what is read and from the memory alone: Core puts it on its person."""
+    told(memory, paper(memory, "ev1", LEASE), "lease", "number:rent", "550", "monthly rent is 550", space=space)
+    said = known.for_the_reader(memory, "ev2", space, LEASE_2)
+    assert "lease" in said
+    assert not [name for name in memory.members if name in said]
+
+
+NORA_WINTER = "\u041d\u043e\u0440\u0430 \u0412\u0438\u043d\u0442\u0435\u0440"
+
+
+def filed(memory, given, record="ev1", kind="person", reading=True):
+    """The name of the thing a fact of this person went to."""
+    source = paper(memory, record, f"{given}, passport 550144")
+    told(memory, source, given, "id:passport", "550144", "passport 550144", entity_type=kind, reading=reading)
+    return memory.conn.execute(
+        "SELECT e.name FROM fact f JOIN entity e ON e.id = f.entity_id ORDER BY f.id DESC LIMIT 1"
+    ).fetchone()[0]
+
+
+@pytest.mark.parametrize("given", ["Nora Winter", "WINTER NORA", NORA_WINTER, "Nora"])
+@pytest.mark.parametrize("whose", ["Nora", "Felix"])  # her profile has the surname, or only another member's has
+def test_a_paper_calls_a_member_by_their_full_name(memory, given, whose):
+    memory.surnames = lambda: {whose: ["Winter"]}
+    assert filed(memory, given) == "Nora"
+
+
+@pytest.mark.parametrize(
+    ("given", "surnames"),
+    [
+        ("Nora Winter", {}),  # nobody told Klepa a surname
+        ("Nora Smith", {"Nora": ["Winter"]}),
+        ("Nora Smith", {"Nora": ["Winter"], "Felix": ["Smith"]}),  # her own is known, and it is another
+        ("Olga Winter", {"Nora": ["Winter"]}),
+        ("Mrs Winter", {"Nora": ["Winter"]}),
+        ("Nora Felix Winter", {"Nora": ["Winter"]}),
+    ],
+)
+def test_a_full_name_that_may_be_anybodys_is_a_person_of_its_own(memory, given, surnames):
+    memory.surnames = lambda: surnames
+    assert filed(memory, given) == given
+
+
+@pytest.mark.parametrize(("kind", "reading"), [("pet", True), ("document", True), ("person", False)])
+def test_only_a_reading_finds_a_member_by_the_full_name_and_only_as_a_person(memory, kind, reading):
+    memory.surnames = lambda: {"Nora": ["Winter"]}
+    assert filed(memory, "Nora Winter", kind=kind, reading=reading) == "Nora Winter"
+
+
+def test_a_surname_has_the_form_of_its_bearer(memory):
+    """A woman's surname in the papers, and her husband's in his profile, which is all Klepa has."""
+    memory.surnames = lambda: {"Felix": ["Ivanov"]}
+    assert filed(memory, "Nora Ivanova") == "Nora"
+    memory.surnames = lambda: {"Felix": ["\u0417\u0438\u043c\u0441\u043a\u0438\u0439"]}
+    assert filed(memory, "Nora Zimskaya", "ev2") == "Nora"
+
+
+def test_two_members_of_one_first_name_are_told_apart_by_the_surname_or_not_at_all(memory):
+    memory.members = ["Nora", "Nora Smith"]
+    memory.surnames = lambda: {"Nora": ["Winter"]}
+    assert filed(memory, "Nora Winter") == "Nora"
+    assert filed(memory, "Nora Smith", "ev2") == "Nora Smith"
+    memory.surnames = lambda: {"Nora": ["Smith"]}
+    assert filed(memory, "Smith Nora", "ev3") == "Smith Nora"
+
+
+def test_a_renewal_under_the_full_name_takes_the_members_value(memory):
+    memory.surnames = lambda: {"Nora": ["Winter"]}
+    more = {"entity_type": "person", "reading": True}
+    told(
+        memory,
+        paper(memory, "ev1", "Nora, passport 550144"),
+        "Nora",
+        "id:passport",
+        "550144",
+        "passport 550144",
+        **more,
     )
-    assert "members" not in known.for_the_reader(memory, "ev2", "shared", "", [])
+    second = paper(memory, "ev2", "Nora Winter, passport 550199", received="2026-12-01T10:00:00Z")
+    assert told(memory, second, "Nora Winter", "id:passport", "550199", "passport 550199", **more).status == "updated"
+
+
+def test_what_was_forgotten_of_a_member_does_not_come_back_by_the_full_name(memory):
+    memory.surnames = lambda: {"Nora": ["Winter"]}
+    first = paper(memory, "ev1", "Nora Winter, passport 550144")
+    more = {"entity_type": "person", "reading": True}
+    done = told(memory, first, "Nora", "id:passport", "550144", "passport 550144", **more)
+    memory.forget(["shared"], "owner", f"fact:{done.key}")
+    again = told(memory, first, NORA_WINTER, "id:passport", "550144", "passport 550144", statement="the number", **more)
+    assert again.status == "forgotten"
 
 
 def test_the_reader_knows_the_day_by_the_familys_clock(memory):
     """What begins after today stands beside today's value, so the reader has to know which day it is."""
     memory.clock, memory.zone = lambda: 1_798_325_400.0, ZoneInfo("Europe/Belgrade")  # 22:50 UTC, 23:50 there
-    assert known.for_the_reader(memory, "ev2", "shared", "", []) == " Today is 2026-12-26."
+    assert known.for_the_reader(memory, "ev2", "shared", "").startswith(" Today is 2026-12-26.")
     memory.clock = lambda: 1_798_326_600.0  # 23:10 UTC, after midnight there
-    assert known.for_the_reader(memory, "ev2", "shared", "", []) == " Today is 2026-12-27."
+    assert known.for_the_reader(memory, "ev2", "shared", "").startswith(" Today is 2026-12-27.")
 
 
 def test_a_value_that_begins_later_stands_beside_todays_and_the_day_is_a_date(memory):
@@ -260,10 +346,10 @@ def test_a_pet_of_a_members_name_in_the_other_script_is_no_member(memory):
 
 def test_the_reader_is_told_that_papers_come_late(memory):
     told(memory, paper(memory, "ev1", LEASE), "lease", "number:rent", "550", "monthly rent is 550")
-    said = known.for_the_reader(memory, "ev2", "shared", LEASE_2, [])
+    said = known.for_the_reader(memory, "ev2", "shared", LEASE_2)
     assert "came is only the day a paper came here" in said
     assert "older than what is known by the dates in both, renews nothing" in said
-    assert "also where a member of the family has another name there" in said
+    assert "also where that about calls a person by a short name or in another script" in said
 
 
 def extraction_message(stand, evidence, space):
@@ -285,19 +371,18 @@ def stand(setup):  # noqa: F811
     return setup
 
 
-def test_an_extractions_message_has_the_names_and_the_facts_every_page_calls_for(stand):
+def test_an_extractions_message_has_the_facts_every_page_calls_for_and_no_members_name(stand):
     paper(stand[0].knowledge, "ev2", "Page one says nothing.", LEASE_2)
     said = extraction_message(stand, "ev2", "shared")
-    assert "The members of the family are Nora, Felix" in said
     assert '"about": "zakup"' in said
+    assert not [name for name in ("Nora", "Felix") if name in said]
 
 
 def test_a_persons_own_paper_is_shown_nothing_of_the_familys(stand):
     paper(stand[0].knowledge, "ev2", LEASE_2)
     stand[2].execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = 'ev2'")
     said = extraction_message(stand, "ev2", "personal:owner")
-    assert "The members of the family are Nora, Felix" in said
-    assert "zakup" not in said
+    assert not [name for name in ("zakup", "Nora", "Felix") if name in said]
 
 
 def test_what_is_held_back_for_somebody_is_not_shown(stand):

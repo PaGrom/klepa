@@ -626,13 +626,13 @@ class HostQueue:
         return max(int(last) + 1, int(now))
 
     def _known(self, record: str) -> str:
-        """#1058: the family's names, and the facts this record may give a new value of."""
+        """#1058: the day, and the facts this record may give a new value of."""
         row = self.conn.execute("SELECT space_id FROM evidence WHERE id = ?", (record,)).fetchone()
         if self.knowledge is None or row is None:
             return ""
         pages = self.conn.execute("SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (record,))
         text = "\n".join(str(page["text"]) for page in pages)
-        return known.for_the_reader(self.knowledge, record, str(row["space_id"]), text, self.knowledge.members)
+        return known.for_the_reader(self.knowledge, record, str(row["space_id"]), text)
 
     def background_text(self, host_message_id: int) -> str | None:
         """A background unit's text (a reading, an extraction, an imported group, a reminder or a Monday summary), as

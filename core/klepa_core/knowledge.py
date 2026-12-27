@@ -16,7 +16,7 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, tzinfo
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
@@ -518,6 +518,8 @@ class Knowledge:
         self.forgetting: Forgetting | None = None  # #627: what the members' notes say of a forgotten thing
         self.events = events
         self.members: Sequence[str] = ()  # the names the family's members have in Klepa (#1058)
+        # by that name, the surnames Telegram gave for them: a paper calls them by their full name
+        self.surnames: Callable[[], Mapping[str, Collection[str]]] = dict
         self.clock = clock
         self.zone = zone  # the family's: `since` is a date there (the final review's M8)
         # stage 4b part 2: (old key, old version, new key, new version, new date) of a deadline that moved
@@ -1055,11 +1057,12 @@ class Knowledge:
 
     def member_called(self, name: str) -> str | None:
         """The member of this name, as Klepa has them; None when it is nobody's, or could be two of them."""
-        return member_of(name, tuple(self.members))
+        surnames = tuple((one, tuple(theirs)) for one, theirs in self.surnames().items())
+        return member_of(name, tuple(self.members), surnames)
 
     def _things(self, name: str, type: str, space: str, field_kind: str | None = None, reading: bool = False) -> Things:
-        """The things of this name, or a new one. By a short name a member is found only by a reading, which is told to
-        call them by their own, and only as a person: a plumber has one too."""
+        """The things of this name, or a new one. By a short name, or the full one with a surname, a member is found
+        only by a reading, which calls people as the paper does, and only as a person: a plumber has one too."""
         kind = type if type in ENTITY_TYPES else "other"
         member = self.member_called(name) if reading and kind == "person" else None
         things = things_called(self.conn, name, kind, space, field_kind, member)
