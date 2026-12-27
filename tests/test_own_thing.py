@@ -194,6 +194,17 @@ def test_words_of_no_thing_and_the_same_words_of_a_thing_are_two_facts(memory):
     assert [said(None), said(None), said("dentist"), said("dentist")] == ["remembered", "same", "remembered", "same"]
 
 
+@ORDERS
+def test_of_a_pair_as_chance_made_it_the_newer_is_corrected(memory, own, familys):
+    thing(memory, own, OWN)
+    thing(memory, familys, FAMILYS)
+    told(memory, 14)
+    second = told(memory, 15, about="eye doctor")
+    hang_on(memory, second.key, familys)
+    third = told(memory, 16)
+    assert (third.status, third.key, days(memory)) == ("updated", second.key, ["14", "16"])
+
+
 def two_doctors(memory):
     """Two things of the family's that share an other name are two things all the same."""
     thing(memory, "other:a", FAMILYS)
