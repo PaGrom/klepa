@@ -22,9 +22,12 @@ from .messages import session_start
 WEB_SEARCH = "web_search"
 MAX_QUERY = 200  # characters
 MAX_RESULTS = 5  # of one search
-DAY_LIMIT = 30  # allowed searches a person has in a day of the family's time zone
+MONTH = 1000  # allowed searches the household has in MONTH_DAYS, unless the config says another number (#638)
+MONTH_DAYS = 31  # the last ones, at each query: so no month of the provider's holds more, wherever it begins
+DAY_LIMIT = 100  # and one person in a day of the family's time zone: no talk empties the month for the others
 RUN_LIMIT = 5  # and in one run: what they bring stays within the outside text one turn may read
-LOG_DAYS = 30
+WORDS_DAYS = 30  # a query is kept, words and all
+LOG_DAYS = 32  # and that there was one: longer than MONTH_DAYS, which are counted from the log
 MAX_DIGITS = 6  # of one number
 
 # Why a search was refused, as the model reads it.
@@ -36,6 +39,7 @@ REASONS = {
     "digits": "The query holds a long number (7 digits or more), which may not leave. Search without it.",
     "changed": "This call was already answered for other words. Search again in a new call.",
     "day_limit": "This person has used up today's searches. Say you can search again tomorrow.",
+    "month_limit": "The household has used up its searches. Say so, and that you can search again on {day}.",
     "run_limit": "That is enough searches for one answer. Answer from what you found, or say what is missing.",
     "off": "Web search is not available in this turn.",
 }
@@ -103,9 +107,15 @@ def problem(query: object) -> str | None:
 
 class WebSearches:
     def __init__(
-        self, conn: sqlite3.Connection, events: EventLog, *, zone: ZoneInfo, clock: Callable[[], float] = time.time
+        self,
+        conn: sqlite3.Connection,
+        events: EventLog,
+        *,
+        zone: ZoneInfo,
+        month: int = MONTH,
+        clock: Callable[[], float] = time.time,
     ) -> None:
-        self.conn, self.events, self.zone, self.clock = conn, events, zone, clock
+        self.conn, self.events, self.zone, self.month, self.clock = conn, events, zone, month, clock
 
     def ask(self, person_id: str, run_id: str, tool_call_id: str, query: object) -> str | None:
         """Whether this query may leave: None, or a key of REASONS. A yes is for these words only: the same call asked
@@ -128,6 +138,18 @@ class WebSearches:
             self.events.log(WEB_SEARCH, {"person": person_id, "refused": refused})
         return refused
 
+    def reason(self, refused: str) -> str:
+        """What the model reads of a refusal `ask` gave."""
+        return REASONS[refused].format(day=self._again()) if refused == "month_limit" else REASONS[refused]
+
+    def in_month(self) -> int:
+        """The searches the household was allowed in the last MONTH_DAYS. One that failed counts too: the provider bills
+        only those it answered, so this is never too low."""
+        row = self.conn.execute(
+            "SELECT COUNT(*) FROM web_search_log WHERE at > ? AND refused IS NULL", (self._month_start(),)
+        ).fetchone()
+        return int(row[0])
+
     def today(self, person_id: str) -> int:
         """The searches this person was allowed today."""
         row = self.conn.execute(
@@ -137,10 +159,15 @@ class WebSearches:
         return int(row[0])
 
     def forget_old(self) -> int:
-        """Drop what is older than LOG_DAYS; how many rows went. But a person's last search stays, without its words, as
-        long as the session it was made in, which still holds what came of it (#802)."""
-        oldest = self.clock() - LOG_DAYS * 86400
+        """Take the words of what is older than WORDS_DAYS, and drop what is older than LOG_DAYS; how many rows went.
+        But a person's last search stays, without its words, as long as the session it was made in, which still holds
+        what came of it (#802)."""
+        now = self.clock()
+        oldest = now - LOG_DAYS * 86400
         with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE web_search_log SET query = NULL WHERE at < ? AND query IS NOT NULL", (now - WORDS_DAYS * 86400,)
+            )
             last = [
                 int(row["id"])
                 for row in self.conn.execute(
@@ -150,7 +177,6 @@ class WebSearches:
                 if float(row["at"]) < oldest and float(row["at"]) >= session_start(self.conn, str(row["person_id"]))
             ]
             marks = ", ".join("?" * len(last))
-            self.conn.execute(f"UPDATE web_search_log SET query = NULL WHERE id IN ({marks})", last)
             return self.conn.execute(
                 f"DELETE FROM web_search_log WHERE at < ? AND id NOT IN ({marks})", (oldest, *last)
             ).rowcount
@@ -164,4 +190,18 @@ class WebSearches:
         ).fetchone()
         if int(in_run[0]) >= RUN_LIMIT:
             return "run_limit"
+        if self.in_month() >= self.month:
+            return "month_limit"
         return "day_limit" if self.today(person_id) >= DAY_LIMIT else None
+
+    def _month_start(self) -> float:
+        return self.clock() - MONTH_DAYS * 86400
+
+    def _again(self) -> str:
+        """The day the household may search again: when so many of its searches are MONTH_DAYS old that one is free."""
+        row = self.conn.execute(
+            "SELECT at FROM web_search_log WHERE at > ? AND refused IS NULL ORDER BY at DESC LIMIT 1 OFFSET ?",
+            (self._month_start(), self.month - 1),
+        ).fetchone()
+        at = self.clock() if row is None else float(row["at"]) + MONTH_DAYS * 86400
+        return datetime.fromtimestamp(at, self.zone).date().isoformat()

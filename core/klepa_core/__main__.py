@@ -36,7 +36,7 @@ from .events import EventLog
 from .host import install as host
 from .host.reference import model_profile
 from .host.runtime import HostRuntimeError, write_private
-from .host.websearch import DAY_LIMIT, WebSearches
+from .host.websearch import MONTH_DAYS, WebSearches
 from .keys import KeyFileError, ensure_private_dir, key_from_paper, load_key, paper_copy, restore_key
 from .logs import configure_logging
 from .modules import command as module_command
@@ -363,15 +363,18 @@ def _web_search_status(cfg: Config) -> int:
     """Counts only: what a person searched for is theirs."""
     print("klepa: a Brave key is stored" if brave_key_stored(cfg) else "klepa: no Brave key is stored")
     counts: dict[str, int] = {}
+    month = 0
     with (
         contextlib.suppress(sqlite3.OperationalError),  # no core.db yet, or one from before web search
         contextlib.closing(sqlite3.connect(f"{cfg.core_db_path.as_uri()}?mode=ro", uri=True)) as conn,
     ):
         searches = WebSearches(conn, EventLog(conn), zone=ZoneInfo(cfg.timezone))
         counts = {member.person_id: searches.today(member.person_id) for member in cfg.members}
+        month = searches.in_month()
+    print(f"  the household: {month} of {cfg.web_search_month} searches in the last {MONTH_DAYS} days")
     for member in cfg.members:
         on = member.person_id in cfg.web_search
-        today = f", {counts.get(member.person_id, 0)} of {DAY_LIMIT} searches today" if on else ""
+        today = f", {counts.get(member.person_id, 0)} searches today" if on else ""
         print(f"  {member.person_id}: {'on' if on else 'off'}{today}")
     return 0
 
