@@ -1045,7 +1045,7 @@ async def test_a_used_up_usage_limit_stops_nobody_and_the_message_is_answered_la
     """#1164: a start in such an hour stood still until the owner pressed Resume, and who wrote had to write again; so
     had the person whose turn met the limit first. What is written after it waits behind it, with no turn before."""
     used_up = met_by == "the start"
-    words = "You have hit your ChatGPT usage limit (plus plan). Try again in ~1 min."
+    words = "You have hit your ChatGPT usage limit (plus plan). Try again in ~2 min."
 
     def script(request):
         if used_up:
