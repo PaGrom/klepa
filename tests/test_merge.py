@@ -112,6 +112,8 @@ def test_merge_points_every_reference_at_the_kept_record(conn):
         "status, derived_under_external, created_by, created_at) "
         "VALUES ('k', 1, 'shared', 's', 'record', 'ev-b', 1, 'q', 'extracted', 0, 'owner', 1)"
     )
+    conn.execute("INSERT INTO keeping(id, person_id, fact_key, since) VALUES (1, 'owner', 'k', 1)")
+    conn.execute("INSERT INTO keeping_said(id, keeping_id, evidence_id, at) VALUES ('k-1', 1, 'ev-b', 1)")
     conn.execute(
         "INSERT INTO disclosure_log(at, person_id, tool, kind, item, space_id) "
         "VALUES (1, 'owner', 'get', 'record', 'ev-b', 'shared')"
@@ -124,6 +126,7 @@ def test_merge_points_every_reference_at_the_kept_record(conn):
     assert conn.execute("SELECT evidence_id FROM host_message_item").fetchone()[0] == "ev-a"
     assert conn.execute("SELECT evidence_id FROM draft_page").fetchone()[0] == "ev-a"
     assert conn.execute("SELECT source_evidence_id FROM fact").fetchone()[0] == "ev-a"
+    assert conn.execute("SELECT evidence_id FROM keeping_said").fetchone()[0] == "ev-a"
     assert conn.execute("SELECT item FROM disclosure_log").fetchone()[0] == "ev-a"
     derived = conn.execute("SELECT derived_from FROM evidence WHERE id = 'ev-pdf'").fetchone()[0]
     assert json.loads(derived) == ["ev-a", "ev-x"]

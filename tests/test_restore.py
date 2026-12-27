@@ -115,7 +115,7 @@ from datetime import UTC  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
 
 from helpers import MEMBER, OWNER, item_for  # noqa: E402
-from klepa_core import cards, db  # noqa: E402
+from klepa_core import cards, db, keeping  # noqa: E402
 from klepa_core.events import EventLog  # noqa: E402
 from klepa_core.journal import InboundJournal  # noqa: E402
 from klepa_core.keys import ensure_private_dir  # noqa: E402
@@ -1539,3 +1539,75 @@ def test_a_no_said_after_the_snapshot_is_still_a_no(scene, last):
     assert report.unmatched_hides == 0
     # and no day from before the restore becomes a note
     assert conn.execute("SELECT 1 FROM host_setting WHERE key LIKE 'day_notes_from:%'").fetchone() is None
+
+
+# ---- #1120: what somebody kept of a family letter after the snapshot -------------------------------------------------
+def kept_of(scene, record_id):
+    from klepa_core.knowledge import Said
+
+    said = Said("there is a ring", "a ring")
+    with transaction(scene.conn):
+        scene.knowledge._keep("owner", f"k-{record_id}", said, RecordSource(record_id, 1, "a ring"))
+
+
+def not_told(conn, record_id):
+    """Of whom something is kept there without its words: nothing of it is told to the others."""
+    return [tuple(row) for row in conn.execute(
+        "SELECT k.person_id, s.statement, s.quote, k.until FROM keeping_said s JOIN keeping k ON k.id = s.keeping_id "
+        "WHERE s.evidence_id = ?", (record_id,)
+    )]  # fmt: skip
+
+
+def test_what_was_kept_of_a_letter_after_the_snapshot_is_kept_again(scene):
+    spoken(scene)
+    folder = snapshot(scene)
+    kept_of(scene, "ev-s")
+    conn, report = restore(scene, folder)
+    assert not_told(conn, "ev-s") == [("owner", None, None, None)]
+    assert (report.hides_applied, report.unmatched_hides) == (1, 0)
+    keeping.journalled(conn, PrivacyJournal(conn, KEY))  # Core starts: nothing new to say
+    assert conn.execute("SELECT COUNT(*) FROM privacy_journal").fetchone()[0] == 1
+
+
+def test_also_of_a_letter_newer_than_the_snapshot(scene):
+    folder = snapshot(scene)
+    spoken(scene, "ev-n")
+    kept_of(scene, "ev-n")
+    voice_card(scene.cfg, "ev-n", texts=("a ring",))
+    conn, report = restore(scene, folder)
+    assert report.records_recreated == 1
+    assert not_told(conn, "ev-n") == [("owner", None, None, None)]
+
+
+def test_and_past_a_break_of_the_journal(scene):
+    from klepa_core.privacy import MIRROR_SUBDIR, mirror_name
+
+    spoken(scene)
+    folder = snapshot(scene)
+    for record_id, day in (("ev1", "07.11.2026"), ("ev2", "08.11.2026")):
+        scene.knowledge.forget(["shared"], "owner", f"fact:{fact(scene, record_id, day)}")
+    kept_of(scene, "ev-s")
+    PrivacyJournal(scene.conn, KEY).copy_pending(scene.cfg.documents_dir)
+    (scene.cfg.documents_dir / MIRROR_SUBDIR / mirror_name(2)).write_text("{}")
+    conn, _ = restore(scene, folder, rollback=True)
+    assert not_told(conn, "ev-s") == [("owner", None, None, None)]
+
+
+@pytest.mark.parametrize("survivor_in_the_snapshot", [True, False])
+def test_kept_of_a_record_that_was_merged_since_it_is_of_the_one_that_stayed(scene, survivor_in_the_snapshot):
+    from helpers import record
+    from klepa_core import merge
+
+    if survivor_in_the_snapshot:
+        record(scene.conn, "ev-a", chat_id=OWNER, message_id=70)
+    folder = snapshot(scene)
+    if not survivor_in_the_snapshot:
+        record(scene.conn, "ev-a", chat_id=OWNER, message_id=70)
+        voice_card(scene.cfg, "ev-a", texts=("a ring",))
+    record(scene.conn, "ev-b", chat_id=OWNER, message_id=71)
+    kept_of(scene, "ev-b")
+    with transaction(scene.conn):
+        assert merge.merge_records(scene.conn, ["ev-a", "ev-b"]) == "ev-a"
+        keeping.journalled(scene.conn, PrivacyJournal(scene.conn, KEY))  # as the store does after a merge
+    conn, _ = restore(scene, folder)
+    assert not_told(conn, "ev-a") == [("owner", None, None, None)]

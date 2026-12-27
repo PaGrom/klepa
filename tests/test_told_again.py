@@ -121,7 +121,7 @@ def test_what_no_person_had_forgotten_is_not_called_forgotten(mem):  # noqa: F81
     """Their own copy also goes when they open the fact to everyone; nobody asked to forget it."""
     told(mem, "typed")
     key = call(mem, "remember", OPERATION | {"private": True})["fact"][5:]
-    mem[0].conn.execute("UPDATE fact SET status = 'hidden' WHERE key = ?", (key,))
+    mem[0].knowledge.drop_own("owner", [key])
     later(mem)
     assert call(mem, "remember", OPERATION | {"message": 12}, run_id="run-2")["status"] == "remembered"
 
@@ -226,6 +226,16 @@ def test_kept_twice_the_rest_of_the_second_message_is_the_familys(mem, how):  # 
     assert call(mem, "remember", GUESTS | named, run_id="run-2")["space"] == "shared"
 
 
+def said_in(stand, key):
+    """Each way it was said, and in which message."""
+    return [
+        tuple(row) for row in stand[0].conn.execute(
+            "SELECT s.statement, s.field_value, s.message_id FROM keeping_said s JOIN keeping k ON k.id = s.keeping_id "
+            "WHERE k.fact_key = ? ORDER BY s.rowid", (key[5:],),
+        )
+    ]  # fmt: skip
+
+
 def versions(stand, key):
     return (
         stand[0]
@@ -247,7 +257,8 @@ def test_only_another_message_is_written_down(mem):  # noqa: F811
     for _ in range(2):
         assert call(mem, "remember", other | {"private": True}, run_id="run-3")["status"] == "same"
     said = (OPERATION["statement"], "2027-03-14")
-    assert [tuple(row) for row in versions(mem, key)] == [(1, *said, 12), (2, *said, 15), (3, *said, 31)]
+    assert [tuple(row) for row in versions(mem, key)] == [(1, *said, 12)]
+    assert said_in(mem, key) == [(*said, 12), (*said, 15), (other["statement"], "--03-14", 31)]
 
 
 def test_what_the_family_says_twice_is_written_once(mem):  # noqa: F811
@@ -271,14 +282,14 @@ def test_a_paper_that_says_otherwise_still_does_when_they_say_it_again(mem):  # 
     beside = conn.execute(
         "SELECT now.version FROM fact JOIN fact now ON now.id = fact.conflict_with WHERE fact.key = 'paper'"
     ).fetchone()
-    assert beside[0] == 2
+    assert beside[0] == 1
 
 
 def test_a_yearly_day_kept_twice_stays_yearly(mem):  # noqa: F811
     words = "I have an operation on 14 March every year"
     fact = OPERATION | HER_DAY | {"quote": words, "repeat": "yearly"}
-    key, _ = twice(mem, "typed", fact, words, f"again: {words}")
-    repeats = mem[0].conn.execute("SELECT repeat FROM fact WHERE key = ?", (key[5:],)).fetchall()
+    twice(mem, "typed", fact, words, f"again: {words}")
+    repeats = mem[0].conn.execute("SELECT repeat FROM keeping_said").fetchall()
     assert [row[0] for row in repeats] == ["yearly", "yearly"]
 
 
@@ -381,11 +392,11 @@ def test_what_their_word_took_from_a_family_paper_is_still_of_that_paper(mem):  
         if said_too:
             turn(mem, OWNER, "run-b", "Only for me: I have an operation on 14 March", 15)
             call(mem, "remember", OPERATION | {"private": True}, run_id="run-b")
-            assert len(versions(mem, "fact:" + key)) == 2
+            assert len(versions(mem, "fact:" + key)) == 2  # her own word now: no new reading takes it away
         assert box.knowledge._told_by_quote(row, "member")
         assert only_without_it(box.conn, "owner", before, after)
-    box.conn.execute("UPDATE fact SET status = 'hidden' WHERE key = ? AND superseded_by IS NULL", (key,))
-    assert not box.knowledge._told_by_quote(row, "member")
+    box.knowledge.forget(["personal:owner"], "owner", f"fact:{key}")
+    assert box.knowledge._told_by_quote(row, "member")  # forgotten is not told to the others either (#1108)
     assert not only_without_it(box.conn, "owner", before, after)
 
 
@@ -521,11 +532,13 @@ def test_what_the_family_knows_is_not_called_forgotten(mem):  # noqa: F811
     assert (done["status"], done["space"]) == ("same", "shared")
 
 
-def test_the_paper_itself_is_found_and_read_as_before(mem):  # noqa: F811
+def test_the_paper_itself_is_found_by_all_and_read_by_them_as_before(mem):  # noqa: F811
+    """To the others the letter is found and sent, and Klepa does not say that sentence of it (#1108)."""
     kept_and_forgotten(mem)
-    turn(mem, MEMBER, "run-m", "what does the letter say?", 50)
-    assert "operation" in str(call(mem, "get", {"id": "letter"}, run_id="run-m"))
-    assert "letter" in str(call(mem, "search", {"query": "operation"}, run_id="run-m"))
+    for who, run in ((OWNER, "run-o"), (MEMBER, "run-m")):
+        turn(mem, who, run, "what does the letter say?", 50)
+        assert ("operation" in str(call(mem, "get", {"id": "letter"}, run_id=run))) is (who == OWNER)
+        assert "letter" in str(call(mem, "search", {"query": "operation"}, run_id=run))
 
 
 @pytest.mark.parametrize("again", [{}, {"statement": "Something awaits her in March"}])
@@ -548,7 +561,9 @@ def test_what_the_family_had_before_is_named_by_its_own_copy(mem, again):  # noq
 def test_what_another_member_keeps_and_forgot_is_not_named_to_them(mem):  # noqa: F811
     kept_and_forgotten(mem)
     turn(mem, MEMBER, "run-m", "what does the letter say?", 50)
-    assert call(mem, "remember", OPERATION | {"record": "letter"}, run_id="run-m")["space"] == "shared"
+    done = call(mem, "remember", OPERATION | {"record": "letter"}, run_id="run-m")
+    assert (done["status"], "fact" in done) == ("withheld", False)
+    assert familys(mem) == []
 
 
 def test_opened_to_everyone_since_it_is_not_called_forgotten_in_other_words(mem):  # noqa: F811

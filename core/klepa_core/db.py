@@ -1561,6 +1561,69 @@ def _v61(conn: sqlite3.Connection) -> None:
 SCHEMA_V62: tuple[str, ...] = ("ALTER TABLE fact ADD COLUMN by_core INTEGER NOT NULL DEFAULT 0",)
 
 
+# #1104: what a person keeps from the others, and each way it was said (keeping.py). `fact_key` and the words may be
+# missing: of what a restore lost, and of a message only a matter was made of. What stands is read from the facts: what
+# a person asked to keep, and what they had forgotten; one hidden without their word is open if the family has it.
+SCHEMA_V64: tuple[str, ...] = (
+    """CREATE TABLE keeping (
+        id INTEGER PRIMARY KEY,
+        person_id TEXT NOT NULL,
+        fact_key TEXT,
+        since REAL NOT NULL,
+        forgotten_at REAL,
+        until REAL,
+        UNIQUE (person_id, fact_key))""",
+    """CREATE TABLE keeping_said (
+        id TEXT PRIMARY KEY,
+        keeping_id INTEGER NOT NULL REFERENCES keeping(id),
+        statement TEXT,
+        quote TEXT,
+        field_kind TEXT,
+        field_value TEXT,
+        repeat TEXT,
+        evidence_id TEXT,
+        page INTEGER,
+        chat_id INTEGER,
+        message_id INTEGER,
+        at REAL NOT NULL)""",
+    "CREATE INDEX keeping_said_keeping ON keeping_said(keeping_id)",
+    "CREATE INDEX keeping_said_record ON keeping_said(evidence_id) WHERE evidence_id IS NOT NULL",
+    "CREATE INDEX keeping_said_message ON keeping_said(chat_id, message_id) WHERE message_id IS NOT NULL",
+    """INSERT INTO keeping(person_id, fact_key, since, forgotten_at, until)
+    SELECT substr(now.space_id, 10), now.key, (SELECT MIN(f.created_at) FROM fact f WHERE f.key = now.key),
+        CASE WHEN now.status = 'hidden' AND j.action = 'hide' THEN COALESCE(CAST(strftime('%s', j.at) AS REAL), 0) END,
+        CASE WHEN now.status = 'hidden' AND COALESCE(j.action, '') != 'hide' AND EXISTS (
+            SELECT 1 FROM fact s WHERE s.space_id = 'shared' AND s.superseded_by IS NULL AND s.status != 'hidden'
+            AND (s.statement = now.statement OR (s.field_kind = now.field_kind AND s.field_value = now.field_value))
+        ) THEN now.created_at END
+    FROM fact now LEFT JOIN privacy_journal j ON j.seq = (
+        SELECT MAX(seq) FROM privacy_journal WHERE item = 'fact:' || now.key)
+    WHERE now.space_id LIKE 'personal:%' AND now.superseded_by IS NULL
+        AND (now.by_core = 0 OR (now.status = 'hidden' AND j.action = 'hide'))
+        AND EXISTS (SELECT 1 FROM fact f LEFT JOIN evidence e ON e.id = f.source_evidence_id
+            WHERE f.key = now.key AND f.space_id = now.space_id AND f.migrated_from IS NULL
+            AND (f.source_kind = 'message' OR ((e.space_id = 'shared' OR e.kind = 'voice')
+                AND (e.kind = 'voice' OR now.status = 'hidden'
+                    OR NOT EXISTS (SELECT 1 FROM extraction_fact n WHERE n.fact_key = f.key AND n.created = 1)))))""",
+    """INSERT INTO keeping_said(id, keeping_id, statement, quote, field_kind, field_value, repeat, evidence_id, page,
+        chat_id, message_id, at)
+    SELECT f.key || '-' || f.version, k.id, f.statement, f.quote, f.field_kind, f.field_value, f.repeat,
+        f.source_evidence_id, f.source_page, f.source_chat_id, f.source_message_id, f.created_at
+    FROM keeping k JOIN fact f ON f.key = k.fact_key AND f.space_id = 'personal:' || k.person_id
+    WHERE f.migrated_from IS NULL AND (f.source_kind = 'message' OR k.forgotten_at IS NOT NULL
+        OR EXISTS (SELECT 1 FROM evidence e WHERE e.id = f.source_evidence_id AND e.kind = 'voice')
+        OR NOT EXISTS (SELECT 1 FROM extraction_fact n WHERE n.fact_key = f.key AND n.created = 1))
+    ORDER BY f.id""",
+)
+
+
+def _v64(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V64:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (64)")
+
+
 def _v62(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V62:
@@ -1971,6 +2034,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 63:
         _v63(conn)
         current = 63
+    if current < 64:
+        _v64(conn)
+        current = 64
     return current
 
 

@@ -36,7 +36,7 @@ from .db import connect, transaction
 from .durable import fsync_dir, full_fsync, write_exclusive
 from .events import EventLog, utc_now_iso
 from .keys import ensure_private_dir
-from .privacy import privacy_head
+from .privacy import privacy_head, refused_after
 from .signing import canonical_json, sign, verify
 
 MANIFEST_FORMAT = 1
@@ -231,6 +231,23 @@ class Snapshotter:
         if integrity != "ok":
             raise SnapshotError(f"generation {generation} fails the integrity check")
         return SnapshotInfo(generation, day, name, digest, size, integrity, noted)
+
+    def owed(self) -> bool:
+        """#1131: the journal has entries a restore would not take (until 0.3.102 they were signed with another key),
+        and no snapshot has what they say yet. The newest one's manifest names the last entry it has."""
+        with contextlib.closing(connect(self.db_path)) as conn:
+            newest = conn.execute(
+                "SELECT day, generation FROM snapshot WHERE integrity = 'ok' ORDER BY generation DESC LIMIT 1"
+            ).fetchone()
+            seq = 0
+            if newest is not None:
+                manifest = self.root / dir_name(newest["day"], newest["generation"]) / "manifest.json"
+                with contextlib.suppress(OSError, ValueError, KeyError, TypeError):  # gone or broken: as if none
+                    seq = int(json.loads(manifest.read_text(encoding="utf-8"))["privacy_journal_head"]["seq"])
+            refused = refused_after(conn, self.key, seq)
+            if refused:
+                EventLog(conn).log("snapshot_owed", {"journal_entries": refused})
+            return refused > 0
 
     def _notes(self, db_path: Path) -> notes.Taken:
         """The members' notes into the copy. Their trouble never holds the snapshot back."""

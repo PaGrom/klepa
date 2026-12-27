@@ -14,6 +14,14 @@ CELLAR = {"statement": "The ring is in the cellar", "quote": "the ring is in the
 DAY = 86400
 
 
+def said_ago(stand, days, key):
+    at = (NOW - days * DAY, key)
+    stand[0].conn.execute("UPDATE fact SET created_at = ? WHERE key = ?", at)
+    stand[0].conn.execute(
+        "UPDATE keeping_said SET at = ? WHERE keeping_id = (SELECT id FROM keeping WHERE fact_key = ?)", at
+    )
+
+
 @pytest.fixture
 def home(mem):  # noqa: F811
     mem[0].names.update({"owner": "Nora", "member": "Felix"})
@@ -23,7 +31,7 @@ def home(mem):  # noqa: F811
 def given(stand, days=0, words="I am giving Felix a ring", fact=RING):
     """Nora told of the present so many days ago."""
     key = remember(stand, fact, words)["fact"][5:]
-    stand[0].conn.execute("UPDATE fact SET created_at = ? WHERE key = ?", (NOW - days * DAY, key))
+    said_ago(stand, days, key)
     return key
 
 
@@ -213,6 +221,8 @@ def test_nor_once_they_opened_or_forgot_the_present(home):
 def test_what_only_the_caution_kept_is_no_present(home):
     key = given(home)
     home[0].conn.execute("UPDATE fact SET by_core = 1 WHERE key = ?", (key,))
+    home[0].conn.execute("DELETE FROM keeping_said")
+    home[0].conn.execute("DELETE FROM keeping")
     assert then(home)["space"] == "shared"
 
 
@@ -236,7 +246,7 @@ def test_told_of_the_present_twice_the_first_words_still_name_it(home, since, sp
     turn(home, OWNER, "run-1b", "what I give Felix is a secret, only for me", 12)
     again = {"statement": RING["statement"], "quote": "what I give Felix is a secret", "private": True}
     assert call(home, "remember", RING | again, run_id="run-1b")["fact"] == f"fact:{key}"
-    home[0].conn.execute("UPDATE fact SET created_at = ? WHERE key = ?", (NOW - since * DAY, key))
+    said_ago(home, since, key)
     assert then(home)["space"] == space
 
 
