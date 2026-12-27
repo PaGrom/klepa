@@ -5500,6 +5500,11 @@ async def test_g7_every_request_of_a_turn_a_compaction_and_a_search_passes_the_g
             assert str(OWNER).encode() not in raw
 
 
+# the headings OpenClaw 2026.12.16 demands of a summary; it drops one without them and goes on with the whole talk
+CHECKPOINT = ("Goal", "Pending asks", "In progress", "Next", "Done", "Decisions", "Constraints", "Exact identifiers",
+              "Unverified")  # fmt: skip
+
+
 async def test_a_long_talk_is_shortened_without_a_fault_and_an_older_note_is_still_found(stand_args, fake_model):
     """#1031: OpenClaw's own run for notes came right before it shortened a long talk. Without it the talk is shortened
     all the same: each message has its one answer, the next turn goes on from the summary with less in front of it, and
@@ -5507,7 +5512,7 @@ async def test_a_long_talk_is_shortened_without_a_fault_and_an_older_note_is_sti
 
     def script(request):
         if "context checkpoint" in request.human:
-            return fakemodel.Say("SUMMARY77: they talked about a parcel.")
+            return fakemodel.Say("\n".join(f"## {name}\n(none)" for name in CHECKPOINT) + "\nSUMMARY77: a parcel.")
         if "FIND" in request.human and not request.tool_results:
             return fakemodel.Call("memory_search", {"query": "spare key"})
         if request.tool_results:
