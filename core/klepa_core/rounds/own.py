@@ -20,13 +20,15 @@ from ..host.messages import OwnMessages
 from ..host.served import clean
 from ..knowledge import Said, normalize, quoted_in
 from ..locale import common_words, day_glue, little_words, month_words, weekday_words
-from ..still_says import _same_word, gives_away
+from ..still_says import gives_away
 
 FIELD_CHARS = 40  # the name of a thing: a sentence is none
 FIELD_WORDS = 5
 BEFORE_SECONDS = 1800.0  # a plan is made in the talk about it
 AFTER_SECONDS = 5.0
 _WORD = re.compile(r"\w+")
+FIELD_DIGITS = 5  # a year and a little: more is a number to call or to pay to
+_ADDRESS = re.compile(r"[^\W\d][./][^\W\d]{2}")  # a site's
 _NAME = re.compile(r"[\w][\w .,'&/+-]*")
 
 
@@ -45,24 +47,41 @@ def field(name: str | None) -> str | None:
     text = " ".join(clean(name or "").split())
     if not text or len(text) > FIELD_CHARS or len(text.split()) > FIELD_WORDS or not _NAME.fullmatch(text):
         return None
+    if sum(ch.isdigit() for ch in text) > FIELD_DIGITS or _ADDRESS.search(text):
+        return None
     return text
 
 
-def _telling(text: str) -> set[str]:
-    """The words and numbers of a text that name something: no small or everyday ones, and none of a day."""
-    small = common_words() | little_words() | day_glue() | month_words().keys() | weekday_words()
-    words = _WORD.findall(normalize(text))
-    return {word for word in words if word not in small and (len(word) > 2 or any(ch.isdigit() for ch in word))}
+def _words(text: str) -> tuple[set[str], set[str]]:
+    """The words and numbers of a text that name something, and the everyday ones beside them; small words and those of
+    a day are neither."""
+    none = little_words() | day_glue() | month_words().keys() | weekday_words()
+    words = {word for word in _WORD.findall(normalize(text)) if len(word) > 2 or any(ch.isdigit() for ch in word)}
+    everyday = (words - none) & common_words()
+    return words - none - everyday, everyday
+
+
+def _said_as(word: str, one: str) -> bool:
+    """The same word in another form. Only the ending may differ, and the less the shorter the word is: "con" is not
+    "contract", for a stranger's word must not become a member's by three letters."""
+    if word == one or any(ch.isdigit() for ch in word):
+        return word == one
+    short = min(len(word), len(one))
+    same = next((at for at, (a, b) in enumerate(zip(word, one, strict=False)) if a != b), short)
+    ending = 1 if same < 4 else 2 if same < 5 else 3 if same < 7 else 4
+    return same >= max(3, short - (1 if short < 8 else 2)) and max(len(word), len(one)) - same <= ending
 
 
 def stands_in(text: str, said: str, names: str = "") -> bool:
-    """Whether every telling word of the text stands in what was said, in some form; the members' `names` are known."""
-    there = [word for word in _WORD.findall(normalize(f"{said} {names}")) if len(word) > 2 or word.isdigit()]
-    telling = _telling(text)
-    return bool(telling) and all(
-        any(word == one if any(ch.isdigit() for ch in word) else _same_word(word, one) for one in there)
-        for word in telling
-    )
+    """Whether every telling word of the text stands in what was said, in some form; the members' `names` are known. Of
+    everyday words nobody said it may have as many as telling ones, and one in any case: with more, one name that was
+    said would carry a stranger's whole sentence."""
+    telling, everyday = _words(text)
+    named, small = _words(said)
+    there = named | set(_WORD.findall(normalize(names)))
+    if not telling or not all(any(_said_as(word, one) for one in there) for word in telling):
+        return False
+    return sum(not any(_said_as(word, one) for one in small) for word in everyday) <= len(telling)
 
 
 class Own:

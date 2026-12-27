@@ -87,6 +87,25 @@ def test_words_go_after_thirty_days_and_the_rest_after_sixty(core_db):
     assert {row[0] for row in conn.execute("SELECT id FROM round")} == {made["young"], made["middle"]}
 
 
+def test_set_looks_and_wishes_that_are_over_go_too(core_db):
+    _, conn, _ = core_db
+    old, new = NOW - 31 * DAY, NOW - 29 * DAY
+    for state, at in (("waiting", old), ("done", old), ("dropped", old), ("done", new)):
+        conn.execute(
+            "INSERT INTO round_again(person_id, about, set_by, at, because, questions, state, made_at) "
+            "VALUES ('owner', 'item:1', 'klepa', ?, 'then it is known', '[]', ?, 1)", (at, state),
+        )  # fmt: skip
+    for ended in (None, old, new):
+        conn.execute("INSERT INTO round_interest(person_id, words, chat_id, message_id, at, ended_at) "
+                     "VALUES ('owner', 'the ferry', 1, 1, 1, ?)", (ended,))  # fmt: skip
+        conn.execute("INSERT INTO taste(person_id, kind, value, at, undone_at) VALUES ('owner', 'sort', 'x', 1, ?)",
+                     (ended,))  # fmt: skip
+    store.forget_old(conn, NOW)
+    assert [row[0] for row in conn.execute("SELECT state FROM round_again ORDER BY id")] == ["waiting", "done"]
+    assert [row[0] for row in conn.execute("SELECT ended_at FROM round_interest ORDER BY id")] == [None, new]
+    assert [row[0] for row in conn.execute("SELECT undone_at FROM taste ORDER BY id")] == [None, new]
+
+
 def test_a_round_that_ended_keeps_no_picture(core_db):
     """Also one whose end a crash cut off before its picture went."""
     _, conn, _ = core_db
@@ -107,6 +126,8 @@ def test_a_restore_turns_the_mode_off_and_nothing_of_before_goes_out(core_db):
     ended = a_round(conn, slot="ended")
     a_find(conn, going, state="waiting")
     a_find(conn, ended)
+    of_everything(conn, NOW - DAY, "before")
+    conn.execute("INSERT INTO when_words VALUES ('fact', 'a', 'owner', 'opera, travel', 'words', 1, NULL, 1)")
     conn.execute(
         "INSERT INTO round_again(person_id, about, set_by, at, because, questions, state, made_at) "
         "VALUES ('owner', 'item:1', 'klepa', ?, 'then it is known', ?, 'waiting', ?)",
@@ -119,8 +140,13 @@ def test_a_restore_turns_the_mode_off_and_nothing_of_before_goes_out(core_db):
     assert [prefs["member"][name] for name in ("on_since", "off_why", "told_at")] == [None, "word", 3]
     assert prefs["owner"]["given_at"] == 1  # the owner's giving stands
     states = {row["slot"]: (row["state"], row["picture"]) for row in conn.execute("SELECT * FROM round")}
-    assert states == {"going": ("failed", None), "ended": ("done", None)}
-    assert [row[0] for row in conn.execute("SELECT state FROM find ORDER BY id")] == ["dropped", "sent"]
-    assert conn.execute("SELECT text FROM find WHERE state = 'dropped'").fetchone()[0] is None
-    assert tuple(conn.execute("SELECT state, questions FROM round_again").fetchone()) == ("dropped", "[]")
+    assert states == {"going": ("failed", None), "ended": ("done", None), "before": ("done", None)}
+    assert [row[0] for row in conn.execute("SELECT state FROM find ORDER BY id")] == [
+        "dropped", "sent", "sent",
+    ]  # fmt: skip
+    # nothing of what may have been forgotten after the snapshot
+    assert {tuple(row) for row in conn.execute("SELECT text, do, also FROM find")} == {(None, None, None)}
+    assert {row[0] for row in conn.execute("SELECT words FROM round_question")} == {None}
+    assert tuple(conn.execute("SELECT state, because, questions FROM round_again").fetchone()) == ("dropped", "", "[]")
+    assert conn.execute("SELECT COUNT(*) FROM when_words").fetchone()[0] == 0
     assert conn.execute("SELECT state FROM when_run").fetchone()[0] == "failed"

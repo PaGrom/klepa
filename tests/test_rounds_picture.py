@@ -213,7 +213,9 @@ def test_the_command_prints_it_and_writes_nothing(make_config, short_dir, capsys
         assert ask("owner") == 0
         assert "\n1. an event, " in capsys.readouterr().out  # nobody said the word, so Core's own is there
         assert list(conn.iterdump()) == before
-    assert ask("nobody") != 0
+    for other in ("member", "nobody"):  # what the others wrote and wish is not the owner's to read
+        assert ask(other) != 0
+        assert capsys.readouterr().out == ""
 
 
 def test_it_reads_a_copy(tmp_path):

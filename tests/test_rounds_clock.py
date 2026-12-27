@@ -158,6 +158,41 @@ async def test_a_look_that_was_set(home):
     assert [row[0] for row in home.conn.execute("SELECT state FROM round_again ORDER BY id")] == ["done", "dropped"]
 
 
+async def test_a_set_look_goes_along_with_a_round_of_their_own_time(home):
+    home.on(since=f"{DAY} 08:00")
+    home.again(f"{DAY} 10:59")
+    home.again(f"{DAY} 11:00")
+    home.again(f"{DAY} 11:01")
+    home.again(f"{DAY} 11:00", "member")
+    assert await home.tick(DUE) == 1
+    home.ended()
+    looks = home.conn.execute("SELECT state, round_id IS NOT NULL FROM round_again ORDER BY id").fetchall()
+    assert [tuple(row) for row in looks] == [("done", 1), ("done", 1), ("waiting", 0), ("waiting", 0)]
+    assert await home.tick(f"{DAY} 11:00") == 0
+
+
+async def test_new_times_give_no_more_rounds_a_day_than_there_are_times(home):
+    home.on(since=f"{DAY} 08:00")
+    assert await home.tick(DUE) == 1
+    home.ended()
+    home.conn.execute("""UPDATE round_pref SET times = '["11:30","18:00"]'""")
+    assert await home.tick(f"{DAY} 11:30") == 1
+    home.ended()
+    assert await home.tick(f"{DAY} 18:00") == 0
+    assert home.rounds()[-1] == (f"{DAY} 18:00", "skipped", "enough")
+    assert await home.tick("2026-12-29 11:30") == 1
+
+
+@pytest.mark.parametrize("broken", [{"times": '["noon"]'}, {"times": "[1]"}, {"times": "x"}, {"days": '["Mo"]'}])
+async def test_times_that_cannot_be_read_stop_nobody_elses_round(home, broken):
+    home.on(since=f"{DAY} 08:00", **broken)
+    home.on("member", since=f"{DAY} 08:00")
+    assert await home.tick(DUE) == 1
+    await home.tick(DUE)
+    assert home.rounds() == []
+    assert home.conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'round_times_unread'").fetchone()[0] == 1
+
+
 # ---- what stands against it ------------------------------------------------------------------------------------------
 def _quiet(home):
     home.ticks.quiet = (time_of_day(10), time_of_day(15))

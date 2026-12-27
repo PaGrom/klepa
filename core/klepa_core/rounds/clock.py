@@ -67,6 +67,7 @@ class _Due:
     slot: str
     at: float
     again: int | None = None
+    most: int = 0  # how many rounds of their own times a day has
 
 
 class Clock:
@@ -86,6 +87,7 @@ class Clock:
         self.conn, self.chats, self.zone, self.quiet = conn, chats, zone, quiet
         self.used, self.events, self.clock = used, events, clock
         self._why: dict[tuple[str, str], str] = {}  # what a time that waits is waiting for
+        self._unread: set[str] = set()  # whose times cannot be read, said once
 
     async def tick(self) -> int:
         """Queues what is due; how many. One person's round does not wait for the other's: they run one by one."""
@@ -93,7 +95,8 @@ class Clock:
 
     # ---- what is due -------------------------------------------------------------------------------------------------
     def _due(self) -> list[_Due]:
-        """Each person's times that came and have no row yet, the oldest first."""
+        """Each person's times that came and have no row yet: the oldest first, their own before those that were set,
+        which go along with one of their own."""
         now, found = self.clock(), list[_Due]()
         today = datetime.fromtimestamp(now, self.zone).date()
         prefs = self.conn.execute("SELECT * FROM round_pref WHERE on_since IS NOT NULL ORDER BY person_id").fetchall()
@@ -101,10 +104,17 @@ class Clock:
             person = str(pref["person_id"])
             if person not in self.chats:
                 continue
-            hours = [time_of_day.fromisoformat(one) for one in json.loads(pref["times"])]
+            try:
+                hours = sorted({time_of_day.fromisoformat(one) for one in json.loads(pref["times"])})
+                days = {int(one) for one in json.loads(pref["days"])}
+            except (TypeError, ValueError) as exc:  # nobody else's rounds stop for it
+                if person not in self._unread:
+                    self._unread.add(person)
+                    self.events.log("round_times_unread", {"error": type(exc).__name__})
+                continue
             for day in (today - timedelta(days=1), today):
-                if day.isoweekday() in json.loads(pref["days"]):
-                    found += [self._at(person, day, hour) for hour in sorted(set(hours))]
+                if day.isoweekday() in days:
+                    found += [self._at(person, day, hour, len(hours)) for hour in hours]
             found += [
                 _Due(person, f"again:{row['id']}", float(row["at"]), int(row["id"]))
                 for row in self.conn.execute(
@@ -114,13 +124,23 @@ class Clock:
             since = float(pref["on_since"])
             found = [one for one in found if one.person != person or since <= one.at <= now]
         there = {(row[0], row[1]) for row in self.conn.execute("SELECT person_id, slot FROM round")}
-        return sorted((one for one in found if (one.person, one.slot) not in there), key=lambda one: one.at)
+        return sorted(
+            (one for one in found if (one.person, one.slot) not in there),
+            key=lambda one: (one.again is not None, one.at),
+        )
 
-    def _at(self, person: str, day: date, hour: time_of_day) -> _Due:
-        return _Due(person, f"{day.isoformat()} {hour:%H:%M}", place(day, hour, self.zone).timestamp())
+    def _at(self, person: str, day: date, hour: time_of_day, most: int) -> _Due:
+        return _Due(person, f"{day.isoformat()} {hour:%H:%M}", place(day, hour, self.zone).timestamp(), most=most)
 
     async def _one(self, due: _Due) -> bool:
         key = (due.person, due.slot)
+        if due.again is not None and not self._has(
+            "SELECT 1 FROM round_again WHERE id = ? AND state = 'waiting'", due.again
+        ):
+            return False  # a round of this tick has taken it along
+        if due.again is None and self._had(due) >= due.most:  # they changed their times during the day
+            self._row(due, "skipped", "enough")
+            return False
         if self.clock() >= due.at + LATE_SECONDS:
             self._row(due, "skipped", self._why.pop(key, "late"))
             return False
@@ -132,20 +152,29 @@ class Clock:
         self._row(due, "queued", None)
         return True
 
+    def _had(self, due: _Due) -> int:
+        """The rounds of their own times this day had."""
+        sql = "SELECT COUNT(*) FROM round WHERE person_id = ? AND slot LIKE ? AND state != 'skipped'"
+        return int(self.conn.execute(sql, (due.person, f"{due.slot[:10]} %")).fetchone()[0])
+
     def _row(self, due: _Due, state: str, why: str | None) -> None:
+        """The round's row. One that is queued takes along every look that was set and has come."""
         now = self.clock()
         with transaction(self.conn):
             made = self.conn.execute(
                 "INSERT OR IGNORE INTO round(person_id, slot, state, why, queued_at, ended_at) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (due.person, due.slot, state, why, now, now if state == "skipped" else None),
-            ).rowcount
-            if due.again is not None:
+            )
+            if state == "queued" and made.rowcount:
                 self.conn.execute(
-                    "UPDATE round_again SET state = ? WHERE id = ?",
-                    ("dropped" if state == "skipped" else "done", due.again),
+                    "UPDATE round_again SET state = 'done', round_id = ? "
+                    "WHERE person_id = ? AND state = 'waiting' AND at <= ?",
+                    (made.lastrowid, due.person, now),
                 )
-        if made:
+            elif due.again is not None:
+                self.conn.execute("UPDATE round_again SET state = 'dropped' WHERE id = ?", (due.again,))
+        if made.rowcount:
             self.events.log(f"round_{state}", {} if why is None else {"why": why})
 
     # ---- what stands against it --------------------------------------------------------------------------------------

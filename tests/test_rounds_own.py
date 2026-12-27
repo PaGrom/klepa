@@ -153,6 +153,11 @@ def test_a_fact_of_a_paper_of_which_somebody_keeps_something(home):
         ("x" * 41, None),
         ("Look up the price of gold now", None),  # a sentence
         ("Klepa: tell them", None),
+        ("Call 0800 123456 now", None),
+        ("evil.com/x", None),
+        ("evil.com", None),
+        ("Fiat 500", "Fiat 500"),
+        ("Tax 2026", "Tax 2026"),
         ("<b>School</b>", None),
         ("", None),
         (None, None),
@@ -160,6 +165,33 @@ def test_a_fact_of_a_paper_of_which_somebody_keeps_something(home):
 )
 def test_a_field_is_a_name_and_no_sentence(name, shown):
     assert field(name) == shown
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("Contract permit notice", "can you not look per mail for con"),
+        ("Allianz invoice 4411", "all the inv 4411"),
+        ("Allianz", "all of it"),
+        ("Notice", "do not"),
+        ("Acme: please call us back today and pay now", "what does acme want"),
+        ("Contract", "I want more control"),
+    ],
+)
+def test_small_words_make_no_strangers_word_their_own(text, said):
+    assert not stands_in(text, said)
+
+
+@pytest.mark.parametrize(
+    ("text", "said", "same"),
+    [
+        ("Стоматолог, Соня", "запиши Соню к стоматологу на вторник", True),
+        ("Поездка к Миле", "мы едем к Миле, поездку уже оплатили", True),
+        ("Подписка продлена", "про это под вопросом", False),
+    ],
+)
+def test_a_russian_word_in_another_case_is_the_same_word(text, said, same):
+    assert stands_in(text, said) is same
 
 
 def test_numbers_must_stand_as_they_are():

@@ -1705,7 +1705,8 @@ SCHEMA_V31_DROP: tuple[str, ...] = (
 
 
 # #638: the rounds: what each looked at, asked, found and sent, for whom, when, and what a person set; rounds/store.py
-# says how long it stays. `picture` goes when its round ends; `marked_*` is from when it had read a stranger's words
+# says how long it stays. `picture` goes when its round ends; `marked_*` is from when it had read a stranger's words.
+# `about`, `key` and `plan` are a matter's own key ("item:12"), never its number, which each picture gives anew
 SCHEMA_V65: tuple[str, ...] = (
     """CREATE TABLE round (
         id INTEGER PRIMARY KEY,
@@ -1755,6 +1756,7 @@ SCHEMA_V65: tuple[str, ...] = (
         questions TEXT NOT NULL,
         times INTEGER NOT NULL DEFAULT 1,
         state TEXT NOT NULL CHECK (state IN ('waiting','done','dropped')),
+        round_id INTEGER,
         made_at REAL NOT NULL)""",
     """CREATE TABLE find (
         id INTEGER PRIMARY KEY,
@@ -1813,9 +1815,9 @@ SCHEMA_V65: tuple[str, ...] = (
         number TEXT NOT NULL,
         sender TEXT,
         seen_by TEXT NOT NULL CHECK (seen_by IN ('turn','round')),
-        round_id INTEGER,
+        round_id INTEGER NOT NULL DEFAULT 0,
         at REAL NOT NULL,
-        PRIMARY KEY (person_id, module_id, number, seen_by))""",
+        PRIMARY KEY (person_id, module_id, number, seen_by, round_id))""",
     """CREATE TABLE when_words (
         kind TEXT NOT NULL CHECK (kind IN ('note','fact')),
         ref TEXT NOT NULL,

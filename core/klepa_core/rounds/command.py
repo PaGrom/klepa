@@ -32,8 +32,12 @@ def _copy(path: Path) -> sqlite3.Connection:
         raise ConfigError("this install has no database yet: start Klepa first")
     conn = sqlite3.connect(":memory:", isolation_level=None)
     conn.row_factory = sqlite3.Row
-    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as there:
-        there.backup(conn)
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as there:
+            there.backup(conn)
+    except sqlite3.OperationalError as exc:  # Core did not end cleanly, and only it may put that right
+        conn.close()
+        raise ConfigError(f"the database cannot be read now ({exc}): start Klepa and try again") from None
     return conn
 
 
@@ -41,6 +45,10 @@ def picture(cfg: Config, person: str) -> Picture:
     known = [member.person_id for member in cfg.members]
     if person not in known:
         raise ConfigError(f"no member {person!r} in the config; it has: {', '.join(known)}")
+    if next(member.role for member in cfg.members if member.person_id == person) != "owner":
+        raise ConfigError(
+            "only the owner's own can be looked at: what others wrote and wish is not the owner's to read"
+        )
     if cfg.host is None:
         raise ConfigError("this install has no [host]: there is nobody to look around")
     zone, members = ZoneInfo(cfg.timezone), {member.person_id: member for member in cfg.members}
