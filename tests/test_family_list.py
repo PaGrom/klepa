@@ -163,6 +163,35 @@ def test_a_word_about_another_thing_moves_no_private_one(box):  # noqa: F811
     assert seen_by_the_other(box) == []
 
 
+def test_nor_does_a_word_beside_one_told_right_now(box):  # noqa: F811
+    turn(box, OWNER, "other", "gifts, only for me", 1)
+    call(box, "matter", {"title": "Gift ideas", "private": True}, "other")
+    ring = call(box, "plan", CHORE | {"text": "Buy a ring", "matter": "m1"}, "other")["id"]
+    call(box, "matter", {"title": "Our list"}, "other")
+    now = {"id": ring, "matter": "m2", "remind": [{"time": "now"}], "for_everyone": True}
+    done = plan(box, "put milk on our list, and remind me of the ring now", now)
+    assert (done["matter"], done["seen_by"]) == ("m1", ALONE)
+
+
+def press(box, monkeypatch, label, params):  # noqa: F811
+    monkeypatch.setattr(box[0].messages, "chosen", lambda *_: label)
+    monkeypatch.setattr(box[0].messages, "text", lambda *_, **__: None)
+    turn(box, OWNER, "press", label, 50)
+    return call(box, "plan", params, "press")
+
+
+def test_the_button_moves_the_private_one(box, monkeypatch):  # noqa: F811
+    ring = plan(box, "a ring, only for me", CHORE | {"text": "Buy a ring", "private": True})["id"]
+    done = press(box, monkeypatch, "Both of us", {"id": ring, "for_everyone": True})
+    assert (done["status"], done["seen_by"]) == ("changed", FAMILY)
+
+
+def test_a_button_that_answers_another_question_is_no_order_to_share(box, monkeypatch):  # noqa: F811
+    done = press(box, monkeypatch, "Both", CHORE | {"text": "Take the pills"})
+    assert done["seen_by"] == ALONE
+    assert "for_everyone" not in done["say"]
+
+
 def cake_of_the_other(box, **more):  # noqa: F811
     turn(box, MEMBER, "other", "remind us both of the cake", 1)
     cake = {"text": "Fetch the cake", "date": "2027-01-20", "time": "10:00", "remind": [{"for": "both"}]}

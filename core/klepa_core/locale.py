@@ -1092,13 +1092,9 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         raise fail("birthday.words must be a list of lower-case words")
     names = raw.get("names") or {}  # as common: a locale without them leaves it to the others'
     for key in (
-        "short",
-        "doubtful",
-        "everyone",
-        "asking",
-        "for_all",
-        "anyones", "for_family", "both", "ours", "lists",
-                "list_words", "nots", "forgetting"):  # fmt: skip
+        "short", "doubtful", "everyone", "asking", "for_all", "anyones", "for_family", "both", "ours", "lists",
+        "list_words", "nots", "forgetting",
+    ):  # fmt: skip
         lines = names.get(key) or []
         if not isinstance(lines, list) or not all(is_text(line) for line in lines):
             raise fail(f"names.{key} must be a list of texts")

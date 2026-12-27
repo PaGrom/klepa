@@ -1784,12 +1784,14 @@ def _stays_put(box: ToolBox, caller: Caller, params: dict[str, Any], row: sqlite
     puts it on the family's list. The place is the call's to name (`matter`); private wins."""
     if row is not None and _in_family(box, row):
         return ""
-    if params.get("private") or family_list.right_now(params):
+    if params.get("private"):
         return ""
     if params.get("matter") is not None:
         if _open_matter(box, caller, params["matter"])["space_id"] != "shared":
             return family_list.PRIVATE
         return "" if row is None else family_list.stays(box, caller, row) or ""
+    if family_list.right_now(params):
+        return ""
     if not family_list.said_so(box, caller):
         return family_list.UNSAID
     return None if row is None else family_list.stays(box, caller, row)
@@ -1819,7 +1821,7 @@ def _who_sees(
         return answer
     if stays is not None:
         more = stays if alone or stays in family_list.KEPT else ""
-    elif alone and not family_list.right_now(params) and family_list.said_so(box, caller):
+    elif alone and not family_list.right_now(params) and (for_all or family_list.in_words(box, caller)):
         kept = family_list.stays(box, caller, row)
         more = (kept or family_list.THERE) if for_all else "" if kept else family_list.SPOKEN
     return answer | {"say": f"{answer.get('say', '')}{more}".removeprefix(". ")} if more else answer

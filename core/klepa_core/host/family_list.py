@@ -40,12 +40,21 @@ MADE = (
 
 
 def said_so(box: ToolBox, caller: Caller) -> bool:
-    """Whether the person's own words say it is the family's: typed or spoken in this message."""
+    """Whether the person's own words say it is the family's: typed or spoken in this message, or on the button they
+    pressed."""
+    return in_words(box, caller) or pressed(box, caller)
+
+
+def in_words(box: ToolBox, caller: Caller) -> bool:
+    """The same in full: a button "Both" may answer another question, so no order is made of it."""
     sender = _sender(box, caller)
     if box.messages is None or sender is None or caller.message_id is None:
         return False
-    text = box.messages.text(caller.chat_id, caller.message_id, sender, strict=True)
-    return (text is not None and says_family(text)) or pressed(box, caller)
+    said = (
+        box.messages.text(caller.chat_id, caller.message_id, sender, strict=True),
+        box.messages.chosen(caller.chat_id, caller.message_id, sender),
+    )
+    return any(text is not None and says_family(text) for text in said)
 
 
 def pressed(box: ToolBox, caller: Caller) -> bool:
