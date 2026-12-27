@@ -148,6 +148,27 @@ def test_a_line_with_its_day_in_other_words_goes(home):
     assert "football" in told
 
 
+@pytest.mark.parametrize(
+    ("said", "field", "value", "gone", "stays"),
+    [
+        ("Ann's birthday is on 5 May", "date", "--05-05", ["5 May: cake for A.", "05.05. party"], "6 May: football"),
+        ("The gym costs 89,90 a month", "number", "89,90", ["sport: 89,90 EUR", "sport 89.90"], "bread 9,90"),
+        ("The dentist is at 15:30", None, None, ["Zahnarzt 15:30", "tooth, 15.30"], "football 15:00"),
+        ("The rent is 1200 euro", "number", "1200", ["flat 1.200,00", "flat 1200"], "school 200"),
+    ],
+)
+def test_a_sum_an_hour_or_a_birthday_goes_however_it_is_written(home, said, field, value, gone, stays):
+    turn(home, OWNER, "says", said, 12)
+    fact = {"statement": said, "quote": said, "about": "it"} | ({"field": field, "value": value} if field else {})
+    call(home, "remember", fact, "says")
+    sent(home, "\n".join(["This week:", *gone, stays]))
+    assert all(line in block(home) for line in gone)
+    forget(home, said)
+    told = block(home)
+    assert not [line for line in gone if line in told]
+    assert stays in told
+
+
 @pytest.mark.parametrize("fact", [OTHER_WORDS, PHOTOS])
 def test_what_is_held_back_while_its_keeper_is_asked_is_not_told_meanwhile(fb, fact):  # noqa: F811
     """#1039: the fact stands, and no door gives it to the others for a day."""
@@ -212,6 +233,14 @@ def test_a_private_number_that_a_message_of_hers_does_tell_goes(home):
     call(home, "remember", note | {"private": True}, "notes")
     assert "31" not in block(home)
     assert "31" not in block(home, MEMBER)
+
+
+def test_a_private_note_its_owner_has_forgotten_takes_nothing_either(home):
+    test_a_private_note_that_was_never_told_takes_nothing(home)
+    key = home[0].conn.execute("SELECT key FROM fact WHERE statement LIKE '%Brown'").fetchone()[0]
+    turn(home, OWNER, "drops", "forget my dentist", 24)
+    call(home, "forget", {"item": f"fact:{key}"}, "drops")
+    assert "Take Felix to the dentist" in block(home)
 
 
 def test_what_another_kept_before_the_message_went_out_takes_nothing(home):
@@ -281,6 +310,18 @@ def test_a_moved_thing_goes_when_it_is_no_longer_theirs(home):
     assert "bag" not in block(home)
 
 
+def test_who_was_taken_off_and_sees_the_thing_again_keeps_the_message(home):
+    a_reminder(home, ["owner", "-member"])
+    conn = home[0].conn
+    item = conn.execute(
+        "INSERT INTO item(space_id, created_by, text, todo, source, state, created_at, updated_at) "
+        "VALUES ('personal:owner', 'member', 'parcel', 1, 'person', 'open', 1, 1)"
+    ).lastrowid
+    assert "parcel" not in block(home)
+    conn.execute("UPDATE reminder SET item_id = ?", (item,))
+    assert "parcel" in block(home)
+
+
 def test_a_message_of_a_thing_that_rests_on_a_forgotten_fact_goes(home):
     a_reminder(home, ["owner", "member"])
     conn = home[0].conn
@@ -302,6 +343,24 @@ def test_a_recording_made_private_takes_what_was_read_from_it(home):
     home[0].conn.execute("UPDATE fact SET status = 'hidden' WHERE key = 'k'")  # as own_voice.py does
     home[0].knowledge.journal.record("hide", "record:paper", "personal:owner", "owner")
     assert "Q4417" not in block(home)
+    sent(home, "The boiler: Q4417", key="week_summary:5", chat=OWNER)
+    assert "Q4417" in block(home, OWNER)  # who made it private
+
+
+def test_a_nudge_goes_with_its_bill(home):
+    a_notice(home)
+    conn = home[0].conn
+    nudge = conn.execute(
+        "INSERT INTO bill_nudge(person_id, day, template, state, queued_at) VALUES ('member', '2027-01-15', '', "
+        "'sent', 1)"
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO bill_nudge_line(nudge_id, item_id, row_ids, text) SELECT ?, id, '[]', '' FROM item", (nudge,)
+    )
+    sent(home, "Water is to be paid today", key="nudge:member:2027-01-15")
+    assert "Water" in block(home)
+    conn.execute("UPDATE matter SET space_id = 'personal:owner'")
+    assert "Water" not in block(home)
 
 
 def a_reminder(home, recipients):

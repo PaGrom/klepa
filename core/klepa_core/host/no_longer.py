@@ -18,13 +18,14 @@ from .. import held, keeping
 from ..kept import names_day
 from ..knowledge import KEPT, Said
 from ..matters import KEPT_OUT, item_visible
-from ..not_told import NOT_TOLD, _pieces, without
+from ..not_told import NOT_TOLD, _names_its_day, _pieces, without
 from ..originals import READABLE
 from ..still_says import _iso, tells
 
 _SAID = "SELECT statement, quote, field_kind, field_value, repeat FROM fact"
 _DAY = re.compile(r"\d{4}-\d\d-\d\d")
-_NUMBER = re.compile(r"(?<![\d.,:/-])\d+(?![.,:/-]?\d)")
+_DAY_IN_ANY_YEAR = re.compile(r"(?:\d{4}|-)-\d\d-\d\d")
+_NUMBER = re.compile(r"(?<![\d/-])(?<!\d[.,:])\d+(?:[.,:]\d+)*(?![/-]?\d)")  # "7", "89,90" and "15:30", each whole
 
 
 class _Gone(NamedTuple):
@@ -58,15 +59,18 @@ def _without_lines(text: str, goes: Callable[[str], bool]) -> str:
 
 def _says_its_number(line: str, fact: Said, known: str) -> bool:
     """Whether a line says the fact's day or number, in whatever other words or language, and nothing known does."""
-    words = fact.statement if fact.value is None else fact.value
-    days = [day for one in _DAY.findall(f"{words}\n{fact.statement}") if (day := _iso(one)) is not None]
+    words = f"{fact.value or ''}\n{fact.statement}"
+    days = [day for one in _DAY.findall(words) if (day := _iso(one)) is not None]
     if any(names_day(line, day) and not names_day(known, day) for day in days):
         return True
-    return bool(set(_numbers(_DAY.sub(" ", words))) & set(_numbers(line)) - set(_numbers(known)))
+    if _names_its_day(line, fact) and not _names_its_day(known, fact):  # a birthday's, of any year
+        return True
+    return bool(set(_numbers(_DAY_IN_ANY_YEAR.sub(" ", words))) & set(_numbers(line)) - set(_numbers(known)))
 
 
 def _numbers(text: str) -> list[str]:
-    return [one.lstrip("0") for one in _NUMBER.findall(text)]
+    """However a sum or an hour is written: "89,90" and "89.90", "1.200,00" and "1200", "15:30" and "15.30"."""
+    return [re.sub(r"\D", "", re.sub(r"[.,]00$", "", one)).lstrip("0") for one in _NUMBER.findall(text)]
 
 
 def _known(conn: sqlite3.Connection, person: str, gone: _Gone) -> str:
