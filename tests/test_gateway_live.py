@@ -5555,8 +5555,9 @@ CHECKPOINT = ("Goal", "Pending asks", "In progress", "Next", "Done", "Decisions"
 
 async def test_a_long_talk_is_shortened_without_a_fault_and_an_older_note_is_still_found(stand_args, fake_model):
     """#1031: OpenClaw's own run for notes came right before it shortened a long talk. Without it the talk is shortened
-    all the same: each message has its one answer, the next turn goes on from the summary with less in front of it, and
-    what a note held before is found."""
+    all the same: each message has its one answer, the next turn goes on from the summary, without the oldest answer but
+    with the member's own words (OpenClaw keeps those), and what a note held before is found."""
+    turns = (10, 10, 25000, 31500, 10, 10)  # the size OpenClaw is told: near its limit, over it, and on
 
     def script(request):
         if "context checkpoint" in request.human:
@@ -5565,6 +5566,9 @@ async def test_a_long_talk_is_shortened_without_a_fault_and_an_older_note_is_sti
             return fakemodel.Call("memory_search", {"query": "spare key"})
         if request.tool_results:
             return fakemodel.Say("FOUND: " + request.tool_results[-1])
+        for n in range(4):
+            if f"turn {n}:" in request.human:
+                return fakemodel.Say(f"OK ANSWER{n}" + " and where it lies" * 150)
         return fakemodel.Say("OK")
 
     fake_model.script = script
@@ -5572,24 +5576,25 @@ async def test_a_long_talk_is_shortened_without_a_fault_and_an_older_note_is_sti
         await ready(live)
         note = noted(live, MEMBER, "- the spare key is in the blue tin ZEBRA42\n")
         began = len(fake_model.requests)
-        for n, tokens in enumerate((10, 25000, 31500, 10, 10)):  # near the limit, over it, and on
+        for n, tokens in enumerate(turns):
             fake_model.prompt_tokens = tokens
-            words = "" if n > 2 else " and where it lies" * 180
-            live.telegram.add_text(MEMBER, f"turn {n}: the parcel{words}")
-            await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=120)
+            live.telegram.add_text(MEMBER, f"turn {n}: the parcel")
+            await wait_until(lambda n=n: sum(text.startswith("OK") for text in live.sent()) > n, timeout=120)
         requests = fake_model.requests[began:]
         assert sum("context checkpoint" in request.human for request in requests) >= 1  # it was shortened
         assert not [request for request in requests if FLUSH_TASK in request.human]
         before, after = (
             next(request for request in requests if f"turn {n}:" in request.human and "checkpoint" not in request.human)
-            for n in (2, 4)
+            for n in (2, 5)  # turn 3 is asked after the cut already
         )
+        assert "ANSWER0" in before.body
         assert "SUMMARY77" in after.body
-        assert len(after.body) < len(before.body)
+        assert "ANSWER0" not in after.body
+        assert "turn 0: the parcel" in after.body
         live.telegram.add_text(MEMBER, "FIND the spare key")
         await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=90)
         assert "ZEBRA42" in next(text for text in live.sent() if "FOUND:" in text)
-        assert len(live.sent()) == 6  # one answer each, and no word of a fault
+        assert len(live.sent()) == len(turns) + 1  # one answer each, and no word of a fault
         assert not {"turn_failed", "internal_run", "internal_run_refused"} & set(events(live.cfg))
         assert [path.name for path in note.parent.iterdir()] == [note.name]
 
