@@ -526,19 +526,21 @@ ASSETS = MemoryAssets(server=Path("/runtime/memory/llama-b12774/llama-server"), 
 LOCAL = dataclasses.replace(AGENTS, memory_assets=ASSETS)
 
 
-def test_members_get_memory_core_with_a_flush_before_compaction():
+def test_members_get_memory_core_and_core_alone_writes_the_notes():
+    """#1031: neither OpenClaw's own run before a compaction nor its preload of the notes, which passes Core's gates."""
     table = ref.table(AGENTS, LAYOUT)
     assert table["plugins.slots.memory"] == "memory-core"
     assert table["plugins.entries.memory-core.config.dreaming.enabled"] is False
-    assert table["agents.defaults.compaction.memoryFlush.enabled"] is True
+    assert table["agents.defaults.compaction.memoryFlush.enabled"] is False
+    assert table["agents.defaults.startupContext.enabled"] is False
 
 
 def test_mains_search_is_off_and_a_members_tools_add_the_memory_ones_to_cores():
     table = ref.table(AGENTS, LAYOUT)
     assert table["agents.entries"]["main"]["memory"] == {"search": {"enabled": False}}
     also = table["agents.entries"]["m1"]["tools"]["alsoAllow"]
-    # the flush's two, the search, the answer in the step of a change (#789); the Workshop with PR D
-    extra = {"read", "write", "memory_search", "memory_get", "answer_now"}
+    # the search, the answer in the step of a change (#789); the Workshop with PR D; no tool of a file (#1031)
+    extra = {"memory_search", "memory_get", "answer_now"}
     assert {name for name in also if not name.startswith("klepa__")} == extra
 
 

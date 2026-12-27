@@ -9,7 +9,7 @@
       },
       "compaction": {
         "memoryFlush": {
-          "enabled": true
+          "enabled": false
         }
       },
       "contextInjection": "never",
@@ -34,6 +34,9 @@
       },
       "skills": [],
       "skipBootstrap": true,
+      "startupContext": {
+        "enabled": false
+      },
       "systemAgent": {
         "agentId": "main"
       },
@@ -278,6 +281,7 @@
             "agents.defaults.sandbox.mode",
             "agents.defaults.skills",
             "agents.defaults.skipBootstrap",
+            "agents.defaults.startupContext.enabled",
             "agents.defaults.systemAgent",
             "agents.defaults.userTimezone",
             "agents.defaults.utilityModel",

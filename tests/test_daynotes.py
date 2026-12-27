@@ -12,10 +12,11 @@ from helpers import MEMBER, OWNER, reader_of, record
 from klepa_core.daynotes import DayNotes
 from klepa_core.events import EventLog
 from klepa_core.forgetting import Forgetting
+from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.instruction import day_instruction
 from klepa_core.host.messages import OwnMessages
 from klepa_core.host.tools import ToolRefused
-from klepa_core.knowledge import Refused
+from klepa_core.knowledge import Knowledge, Refused
 from klepa_core.modules.budget import tokens
 from test_reader import box, worker  # noqa: F401  (fixtures)
 from test_tools import issue, signed
@@ -379,38 +380,159 @@ def test_a_wish_asked_for_again_while_the_first_is_open_has_its_look(three, stat
     assert "offer" in three.file()  # and there is one look, not one after another
 
 
-def calls(day, row, *times):
-    """The turn of that message asked to forget, at these moments, whatever came of it."""
+def wish(day, row, tool, at_, **result):
+    result |= {} if tool == "forget:refused" else {"status": "hidden"} | result
     day.conn.execute(
-        "INSERT INTO host_run(run_id, boot_id, prompt_built_at, host_message_id, registered_at) "
-        "VALUES (?, 'b', 1, ?, 1)",
-        (f"r{row}", row),
+        "INSERT INTO host_tool_effect VALUES (?, ?, ?, ?, 'r', ?)", (row, tool, str(at_), json.dumps(result), at_)
     )
-    for used in times:
-        day.conn.execute(
-            "INSERT INTO host_tool_call(run_id, tool_call_id, tool, used_at) VALUES (?, ?, 'forget', ?)",
-            (f"r{row}", f"c{used}", used),
-        )
 
 
-@pytest.mark.parametrize(("used", "taken", "note"), [
-    ([1], None, False),  # refused, and that was all
-    ([1, 3], 1, False),  # two wishes, the second refused
-    ([1, 3], 3, True),  # refused, and put right
-])  # fmt: skip
 @pytest.mark.parametrize("when", ["2026-12-25 23:30", "2026-12-26 08:50"])
-def test_a_wish_that_was_refused_leaves_the_day_without_a_note(day, used, taken, note, when):
+@pytest.mark.parametrize(("taken", "note"), [
+    (None, False),  # refused, and that was all
+    ((1, "the lamp"), False),  # two wishes: the first taken, the second refused
+    ((3, "the lamp"), False),  # or the other way round
+    ((3, "what I said about the lamp"), False),  # they have the words of any wish in common
+    ((3, "my sister's new flat"), False),  # another thing about the same one
+    ((3, "my sister's pregnancy"), True),  # refused, and put right
+    ((3, "my sister"), True),  # all there is about her
+])  # fmt: skip
+def test_a_wish_that_was_refused_leaves_the_day_without_a_note(day, taken, note, when):
     day.say("2026-12-25 11:00", "My sister is expecting a baby.")
-    row = day.say(when, "forget that please")
-    calls(day, row, *used)
+    row = day.say(when, "forget that about my sister please")
+    wish(day, row, "forget:refused", 2, words="what I said about the pregnancy of the sister")
     if taken is not None:
-        day.effect(row, "forget")
-        day.conn.execute("UPDATE host_tool_effect SET done_at = ?", (taken,))
+        day.now[0] = at(when)
+        day.forgetting.open("words:9", "owner", "personal:owner", words=taken[1])
+        wish(day, row, "forget", taken[0], item="words:9")
     day.run("2026-12-26 09:00")
     day.step()
     assert (day.reader.current is not None) == note
     if not note:
         assert json.loads(day.one()["dropped"]) == {"refused": 1}
+
+
+def test_words_that_were_refused_are_settled_by_the_fact_they_name(day):
+    day.say("2026-12-25 11:00", "We take the green tiles.")
+    row = day.say("2026-12-25 11:30", "forget the bike lock")
+    day.conn.execute(
+        "INSERT INTO fact(key, version, space_id, statement, source_kind, quote, status, derived_under_external, "
+        "created_by, created_at) "
+        "VALUES ('k1', 1, 'shared', 'the bike lock is red', 'message', 'q', 'hidden', 0, 'o', 1)"
+    )
+    day.forgetting.open("fact:k1", "owner", "shared")
+    wish(day, row, "forget:refused", 2, words="the bike lock thing")
+    wish(day, row, "forget", 3, item="fact:k1", status="restored")
+    assert day.notes._refused("owner", date(2026, 12, 25))  # an undo settles nothing
+    wish(day, row, "forget", 4, item="fact:k1")
+    assert not day.notes._refused("owner", date(2026, 12, 25))
+
+
+def test_a_refused_item_is_settled_by_the_same_one_alone(day):
+    day.say("2026-12-25 11:00", "We take the green tiles.")
+    row = day.say("2026-12-25 11:30", "forget the lamp and the chair")
+    wish(day, row, "forget:refused", 2, item="fact:chair")
+    wish(day, row, "forget", 3, item="fact:lamp")
+    assert day.notes._refused("owner", date(2026, 12, 25))
+    wish(day, day.say("2026-12-25 11:40", "yes, the chair too"), "forget", 4, item="fact:chair")
+    assert not day.notes._refused("owner", date(2026, 12, 25))
+
+
+# ---- the morning -----------------------------------------------------------------------------------------------------
+@pytest.fixture
+def noted(three):
+    three.play([1, 3])
+    return three
+
+
+def test_the_last_day_stands_in_the_prompt_the_same_all_day(noted):
+    part = noted.notes.morning("m1")
+    assert part.splitlines()[0] == "## What this member said on Friday, 25 December"
+    assert part.endswith('- 14:10 "We take the green tiles."\n- 14:12 "I\'m waiting for the plumber\'s offer."')
+    assert "write them nowhere the family reads" in part
+    noted.now[0] = at("2026-12-27 03:59")
+    assert noted.notes.morning("m1") == part
+    assert tokens(part) <= 800
+    assert noted.notes.morning("m2") == ""
+
+
+def test_a_day_without_a_note_shows_the_one_before_it_and_an_older_one_shows_nothing(noted):
+    noted.now[0] = at("2026-12-27 12:00")
+    assert "25 December" in noted.notes.morning("m1")
+    noted.now[0] = at("2026-12-28 04:00")
+    assert noted.notes.morning("m1") == ""
+
+
+def test_the_morning_keeps_to_its_budget_on_a_whole_line(noted):
+    path = noted.host / "workspace-m1" / "memory" / f"{DAY}-day.md"
+    path.write_text(f"# {DAY}\n" + "".join(f'- 14:{n:02} "{"tile " * 60}"\n' for n in range(9)))
+    lines = [line for line in noted.notes.morning("m1").splitlines() if line.startswith("- ")]
+    assert len(lines) == 3
+    assert all(line.endswith('"') for line in lines)
+
+
+@pytest.mark.parametrize(("state", "shown"), [
+    ("waiting", False), ("cleaned", False), ("reset", False), ("asked", False), ("failed", False),
+    ("done", True), ("undone", True),
+])  # fmt: skip
+def test_while_something_is_to_be_forgotten_nothing_of_it_is_shown(noted, state, shown):
+    forget(noted, "2026-12-26 10:00")
+    noted.conn.execute("UPDATE note_forget SET state = ?", (state,))
+    assert bool(noted.notes.morning("m1")) == shown
+
+
+def test_a_wish_from_before_that_day_keeps_nothing_off(noted):
+    forget(noted, "2026-12-24 10:00")
+    assert noted.notes.morning("m1") == ""  # while it is open: a second wish would leave the row as it is
+    noted.conn.execute("UPDATE note_forget SET state = 'cleaned'")
+    assert noted.notes.morning("m1")
+
+
+def test_a_refused_wish_of_the_morning_takes_the_lines_away(noted):
+    row = noted.say("2026-12-26 08:00", "forget that from yesterday")
+    wish(noted, row, "forget:refused", 2, words="that from yesterday")
+    assert noted.notes.morning("m1") == ""
+
+
+# ---- "no notes of me" ------------------------------------------------------------------------------------------------
+def test_a_no_ends_what_waits_and_shows_nothing_and_leaves_the_notes(noted):
+    noted.say("2026-12-26 14:10", "The sofa is broken.")
+    noted.run("2026-12-27 04:10")
+    assert noted.one()["state"] == "queued"
+    noted.notes.allow("owner", False)
+    assert (noted.one()["state"], noted.notes.morning("m1")) == ("cancelled", "")
+    assert noted.file() is not None
+    noted.say("2026-12-27 14:10", "The sofa is repaired.")
+    noted.notes.begin()  # a restart changes nothing of it
+    noted.run("2026-12-28 04:10")
+    assert [row[1] for row in noted.rows()] == [DAY, "2026-12-26"]
+
+
+def test_a_no_while_the_turn_runs_writes_nothing(three):
+    three.step()
+    three.notes.name(three.reader.current.reading_id, [1])
+    three.notes.allow("owner", False)
+    three.reader.on_reply(three.reader.current.message_id, ok=True, kind=None)
+    three.step()
+    assert (three.file(), three.reader.current) == (None, None)
+
+
+def test_a_yes_with_no_no_before_it_changes_nothing(day):
+    day.say("2026-12-25 14:10", "We take the green tiles.")
+    day.now[0] = at("2026-12-25 15:00")
+    day.notes.allow("owner", True)
+    day.run("2026-12-26 04:10")
+    assert [row[1] for row in day.rows()] == [DAY]
+
+
+def test_a_yes_begins_with_the_next_day(day):
+    day.now[0] = at("2026-12-25 15:00")
+    day.notes.allow("owner", False)
+    day.notes.allow("owner", True)
+    day.say("2026-12-25 16:00", "We take the green tiles.")
+    day.say("2026-12-26 16:00", "The sofa is broken.")
+    day.run("2026-12-27 04:10")
+    assert [row[1] for row in day.rows()] == ["2026-12-26"]
 
 
 def test_a_text_that_may_be_a_forward_is_not_theirs(day):
@@ -461,6 +583,96 @@ def test_with_nobody_named_nothing_happens(day):
     assert not day.conn.execute("SELECT 1 FROM host_setting WHERE key LIKE 'day_notes%'").fetchall()
 
 
+# ---- the one-time notice, when it is on ----------
+@pytest.fixture
+def telling(day):
+    """What is sent, and Telegram's word on it."""
+    outbox = Outbox(day.conn, None, EventLog(day.conn), bot="family")
+    day.notes.notice = lambda person, key: outbox.enqueue_text(key, CHATS[person], "NOTICE")
+
+    def evening(when, state="CONFIRMED"):
+        day.now[0] = at(when)
+        asyncio.run(day.notes.tell(when[:10]))
+        day.conn.execute(
+            "UPDATE outbound SET state = ?, updated_at = ? WHERE state = 'PENDING'",
+            (state, datetime.fromtimestamp(at(when), ZONE).isoformat()),
+        )
+        return [tuple(row) for row in day.conn.execute("SELECT chat_id, state FROM outbound ORDER BY id")]
+
+    return evening
+
+
+def test_who_is_to_be_told_has_no_note_before_and_is_told_once(day, telling):
+    day.say("2026-12-24 14:00", "We take the green tiles.")
+    day.run("2026-12-25 04:10")
+    assert day.rows() == []
+    assert telling("2026-12-25 19:00") == [(OWNER, "CONFIRMED")]  # of the two members the one in the config
+    day.say("2026-12-25 20:00", "The sofa is broken.")
+    day.run("2026-12-26 04:10")
+    assert day.rows() == []  # that day had begun before they knew
+    day.say("2026-12-26 14:00", "The sofa is repaired.")
+    day.run("2026-12-27 04:10")
+    assert [row[1] for row in day.rows()] == ["2026-12-26"]
+    day.notes.begin()  # a restart
+    assert len(telling("2026-12-27 19:00")) == 1
+
+
+def test_a_notice_on_its_way_is_not_sent_twice_and_one_that_failed_is_sent_again(day, telling):
+    assert telling("2026-12-25 19:00", "SENDING") == [(OWNER, "SENDING")]
+    assert telling("2026-12-26 19:00") == [(OWNER, "SENDING")]
+    day.conn.execute("UPDATE outbound SET state = 'FAILED'")
+    day.say("2026-12-26 20:00", "We take the green tiles.")
+    day.run("2026-12-27 04:10")
+    assert day.rows() == []
+    assert telling("2026-12-27 19:00") == [(OWNER, "FAILED"), (OWNER, "CONFIRMED")]
+
+
+def test_a_notice_nobody_knows_the_end_of_is_sent_again(day, telling):
+    assert telling("2026-12-25 19:00", "UNKNOWN") == [(OWNER, "UNKNOWN")]
+    assert telling("2026-12-26 19:00") == [(OWNER, "UNKNOWN"), (OWNER, "CONFIRMED")]
+
+
+def test_the_nights_job_tells_too_when_the_mac_slept_through_the_evening(day, telling):
+    day.run("2026-12-26 04:10")
+    assert [tuple(row) for row in day.conn.execute("SELECT chat_id, state FROM outbound")] == [(OWNER, "PENDING")]
+    day.conn.execute("UPDATE outbound SET state = 'FAILED'")
+    assert telling("2026-12-26 19:00") == [(OWNER, "FAILED"), (OWNER, "CONFIRMED")]  # the same day still
+
+
+def test_what_was_told_before_a_restore_brings_no_day_from_before_it(day, telling):
+    """The snapshot was taken before Core noted that they know; the restore began their days anew at noon."""
+    telling("2026-12-25 19:00")
+    day.now[0] = at("2026-12-26 12:00")
+    day.conn.execute("DELETE FROM host_setting WHERE key LIKE 'day_notes_from:%'")
+    day.notes.begin()
+    day.say("2026-12-26 09:00", "We take the green tiles.")
+    day.say("2026-12-27 09:00", "The sofa is broken.")
+    day.run("2026-12-28 04:10")
+    assert [row[1] for row in day.rows()] == ["2026-12-27"]
+
+
+def test_a_no_takes_back_a_notice_that_waits_and_a_yes_has_it_sent(day, telling):
+    day.now[0] = at("2026-12-25 19:00")
+    asyncio.run(day.notes.tell(DAY))
+    day.notes.allow("owner", False)
+    assert telling("2026-12-26 19:00") == [(OWNER, "FAILED")]
+    day.notes.allow("owner", True)
+    assert telling("2026-12-27 19:00") == [(OWNER, "FAILED"), (OWNER, "CONFIRMED")]
+
+
+def test_who_wants_no_notes_is_told_nothing(day, telling):
+    day.notes.allow("owner", False)
+    assert telling("2026-12-25 19:00") == []
+
+
+def test_with_the_switch_off_nobody_is_told_and_no_day_waits(day):
+    asyncio.run(day.notes.tell("2026-12-25"))
+    assert not day.conn.execute("SELECT 1 FROM outbound").fetchall()
+    day.say("2026-12-25 14:00", "We take the green tiles.")
+    day.run("2026-12-26 04:10")
+    assert [row[1] for row in day.rows()] == [DAY]
+
+
 # ---- what its turn may do --------------------------------------------------------------------------------------------
 @pytest.fixture
 def dbox(box, core_db, tmp_path):  # noqa: F811
@@ -491,6 +703,42 @@ def test_the_turn_may_only_name_sentences_while_it_runs(dbox):
     dbox.conn.execute("UPDATE day_note SET state = 'done'")
     with pytest.raises(ToolRefused, match="the day is over"):
         call("name_sentences", {"numbers": [2]}, 4)
+
+
+@pytest.fixture
+def said(dbox, core_db):
+    """The owner's own message, and a turn that answers it."""
+    core_db[2].append_batch([{"update_id": 900, "message": {
+        "message_id": 900, "chat": {"id": OWNER}, "text": "no notes of me please, and forget the baby",
+        "from": {"first_name": "X"}}}], "t")  # fmt: skip
+    dbox.messages = OwnMessages(dbox.conn, core_db[2])
+    dbox.knowledge = Knowledge(dbox.conn, EventLog(dbox.conn), zone=ZONE)
+    issue(dbox.conn, OWNER, "run-1")
+    dbox.conn.execute("UPDATE host_message SET source_update_id = 900, message_id = 900 WHERE kind = 'text'")
+    return lambda tool, params, n: dbox.call(tool, signed(tool, params, "run-1", f"call_{n}"))
+
+
+def test_the_persons_own_word_turns_the_notes_off_and_on(dbox, said):
+    no = {"kind": "notes", "value": "off", "quote": "no notes of me please"}
+    assert said("learn_habit", no, 1)["status"] == "learned"
+    assert not dbox.days._wanted("owner")
+    for wrong in (no | {"value": "never"}, no | {"quote": "keep notes again"}, no | {"quote": " "}):
+        with pytest.raises(ToolRefused):
+            said("learn_habit", wrong | {"value": wrong["value"].replace("off", "on")}, wrong["quote"] + wrong["value"])
+    assert not dbox.days._wanted("owner")
+    said("learn_habit", no | {"value": "on"}, 5)
+    assert dbox.days._wanted("owner")
+    assert not dbox.conn.execute("SELECT 1 FROM habit").fetchall()  # it is no way of answering
+
+
+def test_a_refused_forget_leaves_its_mark_and_an_undo_none(dbox, said):
+    with pytest.raises(ToolRefused):
+        said("forget", {"words": "the pregnancy"}, 1)
+    for n, params in enumerate(({"item": "words:77", "undo": True}, {}), 2):
+        with pytest.raises(ToolRefused):
+            said("forget", params, n)
+    rows = dbox.conn.execute("SELECT tool, result FROM host_tool_effect").fetchall()
+    assert [tuple(row) for row in rows] == [("forget:refused", '{"words": "the pregnancy"}')]
 
 
 def test_a_persons_turn_may_not_call_it(dbox):

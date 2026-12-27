@@ -71,6 +71,8 @@ conversation_reset = "I didn't get to answer this message, and I started our con
 skipped = "I was away for more than a day, so I haven't answered your older messages. If something still matters, please write to me again."
 original_failed = "I couldn't send the file {name}. Please ask me again a bit later."
 forget_unsure = "About what you asked me to forget: I may not have cleared all of it from my notes, so it could still come up."
+# told once, before the first night, only with reader.day_notes_notice on (#1031); the owner has the last word on it
+day_notes_notice = "From tomorrow on I'll note up to four sentences a day of what you tell me, word for word, so that I can remember them later. Only your own Klepa uses them; they are stored on the family's Mac and in Klepa's backups, wherever the family keeps those. Like everything you write to me, the model I run on sees them. If you say “forget that”, I take it out. If you say “no notes of me”, I stop; what is noted already stays until you have me forget it."
 forget_many = "On {when} you asked me to forget something. My notes mention it in many lines: {lines}. Clear them all? If you don't press within a day, they stay, and it could still come up."
 forget_many_button = "Clear all ({lines})"
 interim_listening = "🎧 listening…"
@@ -612,10 +614,31 @@ secrets = [
     "logins",
     "access code",
 ]
+# the words before an hour (#1031)
+at = [
+    "at", "from", "until", "till", "by", "about", "around", "before", "after", "since", "to", "today",
+    "tomorrow", "yesterday",
+]
+# what a code opens; a figure or one of the number words beside it is a code (#1031)
+locks = [
+    "opens with", "unlocks", "keypad", "intercom", "padlock",
+]
+figures = [
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+]
+# words of a wish to forget that say nothing of what it is about (#1031)
+saying = [
+    "said", "says", "saying", "tell", "told", "telling", "talk", "talked", "talking", "spoke", "wrote",
+    "written", "writing", "mention", "mentioned", "forget", "forgot", "delete", "remove", "erase", "note",
+    "notes", "noted", "remember", "thing", "things", "stuff", "everything", "anything", "something", "about",
+    "please", "yesterday", "today", "earlier", "just", "message", "words",
+    "what", "that", "this", "those", "these", "which", "where", "when", "with", "from", "have", "would", "could", "should", "really", "actually", "never", "mind",
+]
 # what a sum or a measure is counted in (#1031)
 units = [
     "eur", "euro", "euros", "€", "usd", "dollar", "dollars", "$", "gbp", "pound", "pounds", "£", "chf",
     "km", "kg", "m", "miles", "kcal", "steps",
+    "years",
 ]
 # how a paper says that its day comes back (#1046)
 repeats = [

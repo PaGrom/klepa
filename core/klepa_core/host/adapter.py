@@ -50,7 +50,6 @@ from .instruction import (
     DAY_TOOLS,
     EXTRACTOR_TOOLS,
     FILING_TOOLS,
-    FLUSH_TOOLS,
     FORGET_TOOLS,
     LINK_TOOLS,
     MEMBER_EXTRA,
@@ -250,7 +249,7 @@ class AdapterServer:
         self.links: Any = None  # the runs that read a page (#737), in a lane of their own too
         self.voice: Any = None  # reminders in the model's words (2026-12-18): their turns run beside the reader's
         self._model_probe_runs: dict[str, int] = {}  # the gate's model probe, by its run id
-        # #494 part C: a flush's or review's kind and agent, with its gateway's boot and when it started
+        # #494 part C: a review's kind and agent, with its gateway's boot and when it started
         self._internal_runs: dict[str, tuple[str, str, str | None, float]] = {}
         self.searches: WebSearches | None = None  # #63: the check and the log of every web search
         self.searchers: frozenset[str] = frozenset()  # the people it is on for
@@ -268,6 +267,7 @@ class AdapterServer:
         self.memory_part: Callable[[str], str] | None = None
         # #627: after a restore, a member's notes that may still hold what was to be forgotten
         self.notes_off: Callable[[str], bool] = lambda agent: False
+        self.morning: Callable[[str], str] | None = None  # #1031: what the agent's member said the day before
         self.day_phase: Callable[[int | None], str] | None = None  # #1031: daynotes.py's, by the turn's message
         self.notes_search_off: Callable[[str], bool] | None = None  # #627: forgetting.py's, by agent id
         self.masks: Any = None  # 1b-6: members' ids, usernames and last names to mask (host/masks.py)
@@ -557,15 +557,12 @@ class AdapterServer:
         if self._gate_probe(message) is not None:  # the gate's probes need no tool and no chat
             return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
         run = self._kind(run_id, message)
-        if run in INTERNAL_KINDS:  # #494 part C: OpenClaw's flush or review, no person's turn whatever it inherits
+        if run in INTERNAL_KINDS:  # #494 part C: OpenClaw's review, no person's turn whatever it inherits
             agent = agent_of(message.get("session_key"))
             if agent is None or not self._runs_internal(agent, run):  # refused at its start: no member's memory
                 return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
-            tools = list(FLUSH_TOOLS if run is RunKind.FLUSH else REVIEW_TOOLS)
-            if run is RunKind.FLUSH and self.notes_off(agent):  # only one look comes: nothing read may be noted anew
-                tools.remove("read")
-            return {"ok": True, "instruction": internal_instruction(run.value, agent), "tools_allow": tools,
-                    "failure": ""}  # fmt: skip
+            return {"ok": True, "instruction": internal_instruction(run.value, agent),
+                    "tools_allow": list(REVIEW_TOOLS), "failure": ""}  # fmt: skip
         sender_id, chat_id = self._member(message.get("sender_id")), self._member(message.get("chat_id"))
         if message.get("resumed") is True:  # refused at its start
             return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
@@ -642,7 +639,8 @@ class AdapterServer:
             + self._habits(sender_id)
             + recent
             + replayed
-            + memory,
+            + memory
+            + (self._morning(message) if own is not None else ""),
             "tools_allow": [*TOOLS, *extra],
             "failure": self._failure_text(sender_id),  # what a person reads instead of OpenClaw's error
         }
@@ -811,7 +809,7 @@ class AdapterServer:
         self._admitted.pop(run_id, None)
         self._job_failures.pop(run_id, None)
         internal = self._internal_runs.pop(run_id, None)
-        if internal is not None:  # #494 part C: a flush's or review's end, for the heartbeat and the System tab
+        if internal is not None:  # #494 part C: a review's end, for the heartbeat and the System tab
             kind, agent, _, _ = internal
             self.events.log("internal_run_ended", {"kind": kind, "agent": agent, "ok": message.get("success") is True})
             return {"ok": True}
@@ -1027,16 +1025,22 @@ class AdapterServer:
         part = self.memory_part(agent)
         return "\n\n" + part if part else ""
 
+    def _morning(self, message: dict[str, Any]) -> str:
+        """#1031: the member's own words of the day before, for their own turn alone."""
+        agent = agent_of(message.get("session_key"))
+        if self.morning is None or agent is None or self.notes_off(agent):
+            return ""
+        part = self.morning(agent)
+        return "\n\n" + part if part else ""
+
     def _kind(self, run_id: str, message: dict[str, Any]) -> RunKind:
         """#494 part C: the kind of run."""
-        key, trigger = message.get("session_key"), message.get("trigger")
+        key = message.get("session_key")
         probes = frozenset(
             k for k in (getattr(self.supervisor, "probe_key", None), getattr(self.supervisor, "model_probe_key", None))
             if isinstance(k, str)
         )  # fmt: skip
-        return run_kind(
-            key if isinstance(key, str) else None, run_id, trigger if isinstance(trigger, str) else None, probes=probes
-        )
+        return run_kind(key if isinstance(key, str) else None, run_id, probes=probes)
 
     def _gate_probe(self, message: dict[str, Any]) -> str | None:
         """Which of the gate's probes a run is, by its session: "probe", "model_probe" or None. The
@@ -1130,12 +1134,12 @@ class AdapterServer:
         return self.turns.waits(chat_id, [mark for mark in map(as_id, marks) if mark is not None])
 
     def _internal_start(self, run_id: str, kind: RunKind, message: dict[str, Any]) -> dict[str, Any]:
-        """#494 part C (spec 5.6): a member agent's flush or review runs, never as a person's turn and never sending;
+        """#494 part C (spec 5.6): a member agent's review runs, never as a person's turn and never sending;
         one on main, or of a kind Core does not run, is refused quietly: nothing a person waits for, and "internal"
         tells the plugin to let no text of it out."""
         agent = agent_of(message.get("session_key"))
         fields = {"kind": kind.value, "agent": agent}
-        # a hold does not stop it (#529's review): it sends nothing, and OpenClaw would take a refused flush as done
+        # a hold does not stop it (#529's review): it sends nothing
         if agent is None or not self._runs_internal(agent, kind):
             self.events.log("internal_run_refused", fields)
             return {"outcome": "block", "message": "", "internal": True}
@@ -1146,7 +1150,7 @@ class AdapterServer:
         return {"outcome": "pass", "internal": True}
 
     def notes_busy(self, agent: str) -> bool:
-        """Whether OpenClaw's own run on this agent may be writing its notes now (#627). One whose end never came, by a
+        """Whether OpenClaw's own run on this agent may be reading its talk now (#627). One whose end never came, by a
         gateway that is gone or after an hour, does not count."""
         now, boot = time.monotonic(), self.boots.boot_id
         return any(
@@ -1155,7 +1159,7 @@ class AdapterServer:
         )
 
     def _runs_internal(self, agent: str, kind: RunKind) -> bool:
-        """A flush or a review runs on a stored member's own agent only (#518): not on main, not on an agent of no
+        """A review runs on a stored member's own agent only (#518): not on main, not on an agent of no
         member, and no other internal kind."""
         known = set(self.turns.agents.by_chat.values())
         return agent != MAIN and agent in known and kind is not RunKind.OTHER_INTERNAL

@@ -660,3 +660,10 @@ def test_day_notes_names_members_only(make_config):
     for wrong, why in (('["uncle"]', "nobody is called uncle"), ('"owner"', "must be a list")):
         with pytest.raises(ConfigError, match=f"reader.day_notes.*{why}"):
             make_config(text=BASE_CONFIG + f"\n[reader]\nday_notes = {wrong}\n")
+
+
+def test_the_notice_of_the_day_notes_is_off_unless_the_config_says_so(make_config):
+    assert make_config().day_notes_notice is False
+    assert make_config(text=BASE_CONFIG + "\n[reader]\nday_notes_notice = true\n").day_notes_notice is True
+    with pytest.raises(ConfigError, match="day_notes_notice must be true or false"):
+        make_config(text=BASE_CONFIG + '\n[reader]\nday_notes_notice = "yes"\n')
