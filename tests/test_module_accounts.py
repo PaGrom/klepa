@@ -5,6 +5,7 @@ import json
 import pytest
 
 from klepa_core import db
+from klepa_core.modules import accounts as accounts_module
 from klepa_core.modules.accounts import MOST, Mark
 from klepa_core.modules.bundle import BundleRefused, pinned, read_bundle
 from klepa_core.modules.store import ModuleStore
@@ -166,6 +167,27 @@ def test_core_deletes_a_further_one_nobody_tried(store, tmp_path):
     store.tidy_accounts()
 
     assert files(tmp_path) == ["member.json", "owner.json"]
+
+
+def test_a_folder_that_is_still_written_to_holds_up_no_unlinking(store, tmp_path, monkeypatch):
+    """Its process ends a moment later; what is left of the folder goes at Core's next start."""
+    for name in "abc":
+        add(store, name)
+    left = store.data_dir("demo", "member", 2)
+    left.mkdir(parents=True)
+
+    def busy(folder):
+        raise OSError("not empty")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(accounts_module, "remove_folder", busy)
+        store.unlink("demo", "member")
+    assert files(tmp_path) == []
+    assert store.accounts("demo", "member") == {}
+    store.data_dir("demo", "member").mkdir()
+    store.tidy_accounts()
+    assert not left.exists()
+    assert store.data_dir("demo", "member").exists()
 
 
 def test_turning_off_takes_all_of_theirs(store, tmp_path):

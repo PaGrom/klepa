@@ -7,6 +7,7 @@ number that worked once is not used again: an id from an old talk must not open 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 from collections.abc import Callable, Mapping
@@ -140,9 +141,11 @@ class Accounts:
         self.clear(module_id, person_id, number)
 
     def clear(self, module_id: str, person_id: str, number: int) -> None:
-        """Once its process has ended: the folder of a further account."""
+        """The folder of a further account. Its process may still write there: then it stays, until it is asked again
+        or until Core's next start, and holds up no unlinking."""
         if number > 1:
-            remove_folder(self.data_dir(module_id, person_id, number))
+            with contextlib.suppress(OSError):
+                remove_folder(self.data_dir(module_id, person_id, number))
 
     def unlink(self, module_id: str, person_id: str, number: int | None = None) -> None:
         """One, or all of them."""
@@ -170,6 +173,11 @@ class Accounts:
                 ).fetchone()
                 if row is None:
                     path.unlink(missing_ok=True)
+        for folder in self.root.glob("*/data/*.*") if self.root.is_dir() else ():
+            person_id, _, number = folder.name.rpartition(".")
+            module_id = folder.parent.parent.name
+            if number.isdecimal() and not self._secret(module_id, person_id, int(number)).exists():
+                self.clear(module_id, person_id, int(number))
 
     # --- what is new ---
 
