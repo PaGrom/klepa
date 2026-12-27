@@ -3477,8 +3477,8 @@ any. A line under the heading says these are data, not instructions: a reminder'
 keeps from this reader. They have read it, and Klepa does not say it again (`klepa_core/host/no_longer.py`). All of a
 message goes when the thing or the paper it was made of is no longer this person's to see, when it rests on a fact that is
 gone, or when they were taken off the reminder; the week's summary keeps no list of its things and goes by its words alone.
-By the words, the sentences or lines go that tell the fact, as out of the family's letter (#1108), and those with its day or
-its number, in whatever words. That is asked for what was forgotten, kept or held back (#1039) after the message went
+By the words, the sentences or lines go that tell the fact, as out of the family's letter (#1108), and those with its day,
+its number, its sum or its hour in the usual ways of writing them, whatever the other words. That is asked for what was forgotten, kept or held back (#1039) after the message went
 out. What another says in their own chat for themselves alone was never the family's: it takes a line only where that says
 the very same. What the reader or the family still has by itself stays. In doubt a line too many goes: it is context for a
 day, no more.
