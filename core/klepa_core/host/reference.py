@@ -211,6 +211,7 @@ FIXED: dict[str, Any] = {
     # a failed reply without the provider's own words (on by default since 2026.12.18): the plugin names the failure's
     # kind by OpenClaw's fixed sentence, and a provider's text in it could name another one
     "messages.providerErrorDetails.direct": False,
+    "messages.providerErrorDetails.group": False,
     "messages.providerErrorDetails.history": False,
     "session.dmScope": "per-channel-peer",
     "session.reset.mode": "daily",

@@ -549,7 +549,7 @@ async def test_a_persons_text_reaches_the_model_with_cores_instruction(stand_arg
         # since 2026.12.20 OpenClaw puts its own turn instructions there, past Core's; the plugin takes them out
         body = fake_model.requests[-1].body
         assert body
-        assert not [words for words in ("## Turn Environment", "MEDIA:", "[[") if words in body]
+        assert not [words for words in ("## Turn Environment", "## Silent Replies", "MEDIA:", "[[") if words in body]
 
 
 async def test_the_models_answer_is_a_reply_to_the_persons_message(stand_args, fake_model):
