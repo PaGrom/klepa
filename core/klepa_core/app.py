@@ -716,7 +716,7 @@ def _host(
     )
     adapter.notes_off = forgetting.notes_off  # #627: after a restore
     forgetting.alert = functools.partial(alerts.raise_, "notes_still_off")
-    adapter.searches = WebSearches(conn, events, zone=ZoneInfo(cfg.timezone))  # #63
+    adapter.searches = WebSearches(conn, events, zone=ZoneInfo(cfg.timezone), month=cfg.web_search_month)  # #63
     adapter.searchers = frozenset(cfg.searchers)
     egress = EgressProxy(cfg.host.proxy_port, cfg.gateway_egress, events, alerts=alerts)
     loops: list[tuple[str, Loop]] = [

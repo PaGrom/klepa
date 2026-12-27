@@ -3596,10 +3596,12 @@ sequenceDiagram
 | an e-mail address | it identifies someone |
 | a number of 7 digits or more, however it is spaced | a phone, a document, an account. Dates, times and years beside it are not counted, unless it starts as a phone number does |
 | more than 200 characters | a query is a few words, not a text |
-| more than 5 searches in one turn, or 30 in a person's day | the outside text in one turn, and the bill, stay bounded |
+| more than 5 searches in one turn | the outside text in one turn stays bounded |
+| more than the household's month (`[web_search] month`, 1000), counted over the last 31 days at each query | the bill stays bounded, wherever the provider's month begins; what was used comes back day by day, and the refusal says from when. A query counts when Core lets it go, also if it then fails |
+| more than 100 in a person's day | no talk empties the month for the others |
 
 - **Only what Core said yes to.** The options a search may carry are the count (5 at most), a country and a language of two letters, and a freshness of a day, week, month or year. The plugin clears every other one: free text in it would pass Core's check. No answer from Core within five seconds is a no.
-- **What is kept.** The results go to the model in that turn alone. OpenClaw stores the tool's name in their place, so the next turn searches again, and no outside text stays in the member's session, its memory or its files; OpenClaw's own cache of results is off. The model's answer is kept, as any answer is. `core.db` keeps each query with its person for 30 days (`web_search_log`, schema 51), a refused one without its words; a person's last search stays, without its words, while the session it was made in lives (#802); `klepa web-search status` shows counts, never queries.
+- **What is kept.** The results go to the model in that turn alone. OpenClaw stores the tool's name in their place, so the next turn searches again, and no outside text stays in the member's session, its memory or its files; OpenClaw's own cache of results is off. The model's answer is kept, as any answer is. `core.db` keeps each query with its person for 30 days (`web_search_log`, schema 51), a refused one without its words, and that there was one for 32, since the month is counted from this log; a person's last search stays, without its words, while the session it was made in lives (#802); `klepa web-search status` shows counts, never queries.
 - **The key** is a 0600 file, `keys/brave.key`. OpenClaw's config refers to it by path. With people named and no key, search is off, everything else runs, and the owner is told (`web_search_no_key`).
 - **No other way to the web.** With search off OpenClaw's `tools.web.search.enabled` is false, with it on the provider is pinned, and ChatGPT's hosted search is off either way: otherwise the model's provider could run a search of its own, past the plugin (#617). OpenClaw's `web_fetch` stays off, so no page is opened.
 

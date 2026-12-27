@@ -673,7 +673,11 @@ class AdapterServer:
         if self.searches is None or person is None or not isinstance(call, str) or not 0 < len(call) <= CALL_ID_MAX:
             return {"ok": True, "allow": False, "reason": REASONS["off"]}
         refused = self.searches.ask(person, str(run_id), call, message.get("query"))
-        return {"ok": True, "allow": refused is None, "reason": "" if refused is None else REASONS[refused]}
+        return {
+            "ok": True,
+            "allow": refused is None,
+            "reason": "" if refused is None else self.searches.reason(refused),
+        }
 
     def _notes_search(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         """Whether a turn may search its agent's notes now (#627): not while OpenClaw's index may still hold a line that

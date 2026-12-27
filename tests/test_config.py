@@ -648,6 +648,17 @@ def test_without_a_key_nobody_searches_and_core_still_starts(make_config, key):
     assert cfg.gateway_egress == cfg.host.egress_allow
 
 
+def test_the_households_month_of_searches(make_config):
+    assert make_config(text=LOCAL).web_search_month == 1000
+    assert make_config(text=f"{LOCAL}\n[web_search]\nmonth = 300\n").web_search_month == 300
+
+
+@pytest.mark.parametrize("month", ["0", "-1", "true", '"many"', "1.5"])
+def test_a_wrong_month_of_searches_is_refused(make_config, month):
+    with pytest.raises(ConfigError, match=r"web_search\.month"):
+        make_config(text=f"{LOCAL}\n[web_search]\nmonth = {month}\n")
+
+
 @pytest.mark.parametrize("people", ['["stranger"]', '["member", "member"]', '"member"', "[1]"])
 def test_a_wrong_list_of_searchers_is_refused(make_config, people):
     with pytest.raises(ConfigError, match=r"web_search\.people"):

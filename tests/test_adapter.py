@@ -2629,6 +2629,17 @@ async def test_core_answers_for_each_query(channel):
     assert logged(conn) == [("member", "run-1", "tide tables", None), ("member", "run-1", None, "digits")]
 
 
+async def test_a_used_up_month_is_told_with_its_end(channel):
+    adapter_server, adapter, conn, _ = channel
+    searching(adapter_server, conn, "member")
+    adapter_server.searches.month = 1
+    await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS)
+    assert (await search(adapter, "run-1"))["allow"] is True
+    refused = await search(adapter, "run-1", call="call-2")
+    assert (refused["allow"], refused["reason"]) == (False, adapter_server.searches.reason("month_limit"))
+    assert "{" not in refused["reason"]
+
+
 @pytest.mark.parametrize("call", [None, "", 7, "c" * 300])
 async def test_a_search_with_no_call_id_is_refused(channel, call):
     adapter_server, adapter, conn, _ = channel
