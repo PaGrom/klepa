@@ -48,7 +48,7 @@ class Stand(Mail):
             self.hub, self.hub.opener, self.evidence, self.queue, self.whose, lambda person, chat, row: self.words
         )
         self.hub.builtins["mail_keep"] = self.keeper.ask
-        monkeypatch.setattr(self.hub, "mail_server", lambda person: "imap.gmail.com")
+        monkeypatch.setattr(self.hub, "mail_server", lambda person, mail: "imap.gmail.com")
         self.letter(PDF, "Ticket.pdf")
 
     def letter(self, data, name, *, kind="application/pdf", results=(PASS,)):
@@ -311,10 +311,10 @@ async def test_a_link_refused_meanwhile_is_over(stand, monkeypatch):
 
     stand.answer = answer
     ended = []
-    monkeypatch.setattr(stand.store, "unlink", lambda module, person: ended.append((module, person)))
+    monkeypatch.setattr(stand.store, "unlink", lambda module, person, number: ended.append((module, person, number)))
     with pytest.raises(ToolRefused, match="link no longer works"):
         await stand.keep()
-    assert ended == [("demo", "member")]
+    assert ended == [("demo", "member", 1)]
 
 
 async def test_a_module_that_fails(stand):

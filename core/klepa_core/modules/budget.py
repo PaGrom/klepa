@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 
 from ..host.instruction import MODULE, REMINDER_TOOLS, TOOLS, answer_now_part, instruction, web_search_part
 from ..host.served import clean
 from ..host.tools import TOOLS as CORE_TOOLS
 from .schema import one_line
+from .several import with_account
 from .store import Installed
 
 TOKEN_BUDGET = 10_000  # spec 10: instruction plus tools (owner: 7000 on 2026-12-04, 8000 on 2026-12-07, 10,000 on
@@ -31,8 +32,13 @@ def tokens(text: str) -> int:
     return math.ceil(len(text.encode()) / 3)
 
 
-def link_line(module: Installed, others: Sequence[str] = ()) -> str:
-    """Core's own tool of a module that a person links; `others`: the titles of the modules that wait for it too."""
+# the longest line of accounts there can be, which the budget keeps free: five addresses of 165 characters
+ACCOUNTS_CHARS = 1_000
+
+
+def link_line(module: Installed, others: Sequence[str] = (), *, further: bool = False) -> str:
+    """Core's own tool of a module that a person links; `others`: the titles of the modules that wait for it too.
+    `further`: something is linked already."""
     plain = () if module.connect is None else module.connect.plain
     fields = ", ".join(f"{field.name}: text" for field in plain)
     helps = "".join(f" {field.name}: {field.help}." for field in plain)
@@ -43,20 +49,33 @@ def link_line(module: Installed, others: Sequence[str] = ()) -> str:
         )
         helps += "mean it, and Klepa asks them with a button."
     names = ", ".join((module.title, *others))
-    return clean(f"{module.id}_link({fields}): Links the person's account, needed first for: {names}.{helps}")
+    does = "Links one more account of theirs" if further else f"Links the person's account, needed first for: {names}"
+    return clean(f"{module.id}_link({fields}): {does}.{helps}")
 
 
-def unlink_line(module: Installed) -> str:
+def unlink_line(module: Installed, *, more: bool = False) -> str:
+    """`more`: they have more than one account, so it must be said which."""
+    line = f"{module.id}_unlink({'account: text' if more else ''}): Deletes what the person linked. Only when they "
+    line += "ask for it."
+    if module.connect is not None and not module.connect.several:
+        line += " If they want another account linked, it takes this one's place: tell them that and ask, and unlink "
+        line += "only after their yes."
+    return clean(line)
+
+
+def accounts_line(module: Installed, names: Collection[str]) -> str:
     return clean(
-        f"{module.id}_unlink(): Deletes what the person linked. Only when they ask for it. If they want another "
-        "account linked, it takes this one's place: tell them that and ask, and unlink only after their yes."
+        f"{module.id}: linked are {len(names)} accounts: {', '.join(names)}. account: one of these, only when they "
+        "mean that one; left out, all are asked."
     )
 
 
-def tool_lines(module: Installed) -> list[str]:
-    lines = [
-        one_line(f"{module.id}_{name}", tool["schema"], str(tool["description"])) for name, tool in module.tools.items()
-    ]
+def tool_lines(module: Installed, *, more: bool = False) -> list[str]:
+    """`more`: they have more than one account, and may name one where no id does."""
+    lines = []
+    for name, tool in module.tools.items():
+        shown = with_account(tool) if more and "item" not in tool else tool
+        lines.append(one_line(f"{module.id}_{name}", shown["schema"], str(tool["description"])))
     return [clean(line) for line in lines]
 
 
@@ -65,7 +84,13 @@ def module_lines(module: Installed) -> list[str]:
     hint = clean(module.hint)
     if module.connect is None:
         return [*tool_lines(module), hint]
-    return [link_line(module), *tool_lines(module), unlink_line(module), hint]
+    more = module.connect.several
+    return [link_line(module), *tool_lines(module, more=more), unlink_line(module, more=more), hint]
+
+
+def accounts_room(modules: Iterable[Installed]) -> str:
+    """Stands for the lines of accounts, which nobody knows before they are linked."""
+    return " " * ACCOUNTS_CHARS * sum(one.connect is not None and one.connect.several for one in modules)
 
 
 def modules_part(

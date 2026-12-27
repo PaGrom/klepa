@@ -95,6 +95,23 @@ class Accounts:
         found = {number: self.linked(module_id, person_id, number) for number in numbers}
         return {number: values for number, values in found.items() if values is not None}
 
+    def names(self, module_id: str, person_id: str) -> dict[int, str]:
+        """What a person knows each account by: its address."""
+        module = self.get(module_id)
+        first = module.connect.plain[0].name if module is not None and module.connect and module.connect.plain else ""
+        return {
+            number: values.get(first) or f"account {number}"
+            for number, values in self.accounts(module_id, person_id).items()
+        }
+
+    def has(self, module_id: str, person_id: str, plain: Mapping[str, str]) -> bool:
+        """This very account is linked, however its address is written."""
+        given = {name: value.casefold() for name, value in plain.items() if name not in ("server", "login")}
+        return bool(given) and any(
+            all(values.get(name, "").casefold() == value for name, value in given.items())
+            for values in self.accounts(module_id, person_id).values()
+        )
+
     def free_number(self, module_id: str, person_id: str) -> int:
         module = self.get(module_id)
         if module is None or module.connect is None or not module.connect.several:

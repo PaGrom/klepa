@@ -19,6 +19,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,8 @@ from ..host.tools import Outside, ToolRefused
 from ..host.websearch import MAX_QUERY, REASONS, problem, unhidden
 from ..processing.removal import remove as remove_folder
 from ..processing.sandbox import MODULE_FILE_BYTES, sandbox_available, usage
-from .budget import link_line, modules_part, tool_lines, unlink_line
+from .accounts import MOST, Mark
+from .budget import accounts_line, link_line, modules_part, tool_lines, unlink_line
 from .builtin import BUILTINS, LINKS, MAIL_KEEP, NO_LINKS, Ask, Builtin, builtin_lines
 from .bundle import OWN_TOOLS, Bundle, BundleRefused, pinned, read_bundle
 from .files import OUT, FileRefused, empty, prepare, take
@@ -42,20 +44,30 @@ from .opener import Opener
 from .process import CALL_SECONDS, Answer, ModuleFailed, ModuleProcess, memory_of, whole
 from .released import RELEASED
 from .schema import SchemaRefused, check_args, one_line
+from .several import (
+    ITEM,
+    LINE_CHARS,
+    News,
+    joined,
+    news_line,
+    news_of,
+    numbered,
+    shared_out,
+    split,
+    with_account,
+)
 from .store import RUNNING, Installed, ModuleStore
 
 IDLE_SECONDS = 300.0
 FILE_SECONDS = 50.0  # for a file of a mail, all of it: the plugin gives a tool up after 55 (mcp.ts)
 READ_SECONDS = 8.0  # of these, what its readers have at least
 HANDS_OVER = ("mail", "file")  # the one tool whose module may hand Core a file
+NEWS_SECONDS = 10.0  # for a count of what is new, which nobody waits for
 LOOK_SECONDS = 2.0  # how often what runs is looked at
 RESULT_CHARS = 12_000  # of one result: OpenClaw writes one over 16,000 to a file of its own
 TURN_BYTES = 45_000  # of outside text one turn may read: 15,000 tokens
 MEMORY_BYTES = 512 << 20
 log = logging.getLogger(__name__)
-# the names of what a result was of, all that a later turn may know of it: numbers, so that nothing else gets in
-ITEM = re.compile(r"[0-9]{1,10}\.[0-9]{1,10}")
-MAX_ITEMS = 20
 DATA_BYTES = MODULE_FILE_BYTES
 DATA_FILES = 10_000
 
@@ -66,6 +78,7 @@ CUT = " [cut here: ask for less or for the next part]"
 NO_ANSWER = "The module did not answer. Say so, and never guess what it would have said."
 BUSY = "The module is fetching a file of theirs. Ask it again when that is done, or tell them to ask in a minute."
 NOT_NOW = "This module cannot be used now; the owner is told. Say so, and never guess what it would have said."
+NOT_LINKED_ANY_MORE = "That account is not linked any more: search again."
 ENOUGH = "That is enough outside text for one answer. Answer from what you have, or say what is missing."
 
 # What OpenClaw counts as more than a character: Chinese, Japanese and Korean letters, their marks, and a few signs that
@@ -102,10 +115,12 @@ def cut(text: str, limit: int) -> tuple[str, bool]:
 
 @dataclass
 class _Instance:
-    """One module of one person. It stays while its process comes and goes; `lock` is held for each use of either."""
+    """One module of one person, with one account of theirs. It stays while its process comes and goes; `lock` is held
+    for each use of either."""
 
     module: Installed
     person_id: str
+    number: int  # of the account; 1 when the module takes none
     data_dir: Path
     used: float
     process: ModuleProcess | None = None
@@ -113,6 +128,16 @@ class _Instance:
     works: set[asyncio.Task[Answer]] = field(default_factory=set)
     fetching: asyncio.Task[Any] | None = None  # the call that has a file fetched for Core: others may wait too long
     unseen: bool = False  # its process has run since its folder was last looked at
+
+
+@dataclass(frozen=True)
+class _Part:
+    """What one account answered, as the model gets it."""
+
+    text: str
+    short: bool  # it was cut
+    ids: list[str]  # of the things in it, each with its account's number
+    newest: str | None  # the last of all it looked at, when it was asked what is new
 
 
 class ModuleHub:
@@ -136,10 +161,11 @@ class ModuleHub:
         self.python = python
         self.sandboxed = sandbox_available() if sandboxed is None else sandboxed
         self.make, self.memory, self.clock = make, memory, clock
-        self._instances: dict[tuple[str, str], _Instance] = {}
+        self._instances: dict[tuple[str, str, int], _Instance] = {}
         self._changed: dict[str, float] = {}  # module -> which install of it is not what was approved
         self._untold: dict[str, set[str]] = {"module_changed": set(), "module_data_emptied": set()}  # alert -> modules
         self._closed = False
+        self.zone: tzinfo = UTC  # the household's
         self.linking: Linking | None = None
         self.opener: Opener | None = None  # none: Core reads no files on this Mac
         self.builtins: dict[str, Ask] = {}  # the tools of Core's own entries, each with what answers it
@@ -162,8 +188,12 @@ class ModuleHub:
                 return [link_line(module, others), *now, clean(module.hint)]
             if first:
                 return []
-            unlink = [unlink_line(module)] if module.connect else []
-            return [*tool_lines(module), *unlink, *now, clean(module.hint)]
+            names = self.store.names(module.id, person_id).values()
+            more = len(names) > 1
+            links = [link_line(module, further=True)] if "link" in _names(module, first, len(names)) else []
+            links += [unlink_line(module, more=more)] if module.connect else []
+            links += [accounts_line(module, names)] if more else []
+            return [*tool_lines(module, more=more), *links, *now, clean(module.hint)]
 
         return modules_part(modules, lines, [line for one in self._builtins(person_id) for line in builtin_lines(one)])
 
@@ -178,7 +208,7 @@ class ModuleHub:
     def _waits(self, person_id: str, modules: Sequence[Installed]) -> dict[str, list[str]]:
         """The modules that cannot work yet, each with those the person must link first."""
         there = {module.id: module for module in modules}
-        unlinked = {one.id for one in modules if one.connect and self.store.linked(one.id, person_id) is None}
+        unlinked = {one.id for one in modules if one.connect and not self.store.accounts(one.id, person_id)}
         found = {one: [need for need in (one, *needs_of(one, there)) if need in unlinked] for one in there}
         return {one: first for one, first in found.items() if first}
 
@@ -211,10 +241,10 @@ class ModuleHub:
         found = (one for one in modules if one.id not in waits and self._hands_over(one, HANDS_OVER[1]))
         return next(found, None)
 
-    def mail_server(self, person_id: str) -> str:
-        """The host their mailbox is at; "" when there is none."""
-        module = self._own_mail(person_id)
-        linked = None if module is None else self.store.linked(module.id, person_id)
+    def mail_server(self, person_id: str, mail: str) -> str:
+        """The host of the mailbox that a mail is in, by its id; "" when there is none."""
+        module, of = self._own_mail(person_id), split(mail)
+        linked = None if module is None or of is None else self.store.linked(module.id, person_id, of[0])
         return "" if linked is None else linked.get("server", "").rpartition(":")[0]
 
     async def fetched(self, person_id: str, args: dict[str, Any], target: Path, deadline: float) -> Answer:
@@ -225,19 +255,52 @@ class ModuleHub:
             raise ToolRefused("Their mailbox is not linked any more.", reason="module link")
         left = deadline - READ_SECONDS - asyncio.get_running_loop().time()
         try:
-            answer = await self._answer(module, person_id, HANDS_OVER[1], args, seconds=left, target=target)
+            [number], asked = self._which(module, HANDS_OVER[1], self.store.names(module.id, person_id), args)
+            answer = await self._answer(
+                module, person_id, HANDS_OVER[1], asked, number=number, seconds=left, target=target
+            )
         except ModuleFailed as failed:
             self.events.log("module_failed", {"module": module.id, "kind": failed.kind})
             raise ToolRefused(BUSY if failed.kind == "busy" else NO_ANSWER, reason=f"module {failed.kind}") from None
         if answer.link_refused:
-            raise await self._link_ended(module, person_id)
+            raise await self._link_ended(module, person_id, number)
         return answer
 
-    async def _link_ended(self, module: Installed, person_id: str) -> ToolRefused:
+    async def news(
+        self, person_id: str, marks: Mapping[str, Mapping[int, Mark]] | None = None
+    ) -> dict[str, dict[int, News]]:
+        """How much is new in each account of each module that can say so: numbers and ids alone, for Core's own use. It
+        moves no mark and gives way to the person: an account that is in use is left out, and so is one that fails.
+        `marks`: from where to count, by module and account, in place of where the person was told."""
+        found: dict[str, dict[int, News]] = {}
+        modules = self._usable(person_id)
+        waits = self._waits(person_id, modules)
+        for module in modules:
+            tool = next((name for name, one in module.tools.items() if one.get("news")), None)
+            if tool is None or module.id in waits or module.connect is None:
+                continue
+            for number in self.store.accounts(module.id, person_id):
+                there = self._instances.get((module.id, person_id, number))
+                if there is not None and there.works:
+                    continue
+                mark = (marks or {}).get(module.id, {}).get(number)
+                meta = self._meta(module, person_id, number, RESULT_CHARS, mark)
+                try:
+                    answer = await self._answer(
+                        module, person_id, tool, {"new": True}, number=number, seconds=NEWS_SECONDS, meta=meta
+                    )
+                except (ModuleFailed, ToolRefused) as failed:
+                    self.events.log("module_news_failed", {"module": module.id, "error": type(failed).__name__})
+                    continue
+                if not answer.error and (news := news_of(answer)) is not None:
+                    found.setdefault(module.id, {})[number] = news
+        return found
+
+    async def _link_ended(self, module: Installed, person_id: str, number: int) -> ToolRefused:
         """The service takes what they gave no longer: it opens nothing any more."""
         self.events.log("module_link_broken", {"module": module.id, "person": person_id})
-        self.store.unlink(module.id, person_id)
-        await self.drop(module.id, person_id)
+        await self.drop(module.id, person_id, number)
+        self.store.unlink(module.id, person_id, number)
         text = f"The link no longer works: the service refused it. Tell the person, and offer {module.id}_link."
         return ToolRefused(text, reason="module link")
 
@@ -276,17 +339,23 @@ class ModuleHub:
         chosen: Callable[[], str | None] = lambda: None,
         row_id: int | None = None,
         attempt: str = "",
+        marks: Mapping[int, Mark] | None = None,
     ) -> Outside:
         """Runs one tool of this person's modules. ToolRefused, always with a reason of Core's own, when it does not.
         `chat_id`: the person's private chat, which their turn is in; `said`: what they surely wrote themselves in the
         message it answers; `chosen`: the quick answer they pressed, when it is a press; `row_id`: that message's row
-        in the ledger; `attempt`: the run and when it began, as OpenClaw tries a turn again under the same run id."""
+        in the ledger; `attempt`: the run and when it began, as OpenClaw tries a turn again under the same run id.
+        `marks`: from where Core itself wants what is new, by account; only a person's own turn moves their mark."""
         own = {f"{one.id}_{name}": (one, name) for one in self._builtins(person_id) for name in one.tools}
         if tool in own:
             return await self._answer_own(*own[tool], person_id, run_id, args, chat_id, row_id, attempt or run_id)
         modules = self._usable(person_id)
         waits = self._waits(person_id, modules)
-        found = {f"{one.id}_{its}": (one, its) for one in modules for its in _names(one, waits.get(one.id, []))}
+        found = {
+            f"{one.id}_{its}": (one, its)
+            for one in modules
+            for its in _names(one, waits.get(one.id, []), len(self.store.accounts(one.id, person_id)))
+        }
         if tool not in found:
             raise self._no_such(tool, modules, waits, [*found, *own])
         module, name = found[tool]
@@ -299,15 +368,24 @@ class ModuleHub:
             self.store.log(module.id, person_id, run_id, name, cls, given, outcome, size)
 
         try:
-            checked = self._checked(tool, module.tools[name], args)
+            names = self.store.names(module.id, person_id)
+            shown = module.tools[name]
+            shown = with_account(shown) if len(names) > 1 and "item" not in shown else shown
+            numbers, checked = self._which(module, name, names, self._checked(tool, shown, args))
             if cls == "query":
                 self._may_leave(checked)
             if self._left(run_id) <= 0:
                 raise ToolRefused(ENOUGH, reason="module share")
-            if self._hands_over(module, name):
-                answer = await self._opened(module, person_id, name, checked, attempt or run_id)
+            number = numbers[0]
+            mark = self._mark(module, person_id, number, marks)
+            if len(numbers) > 1:
+                answer = None
+            elif self._hands_over(module, name):
+                answer = await self._opened(module, person_id, name, checked, attempt or run_id, number)
             else:
-                answer = await self._answer(module, person_id, name, checked)
+                room = min(RESULT_CHARS, self._left(run_id) // 2) - LINE_CHARS
+                meta = self._meta(module, person_id, number, room, mark)
+                answer = await self._answer(module, person_id, name, checked, number=number, meta=meta)
         except ToolRefused:
             log("refused")
             raise
@@ -316,11 +394,15 @@ class ModuleHub:
             log("failed")
             self.events.log("module_failed", {"module": module.id, "kind": failed.kind})
             raise ToolRefused(BUSY if failed.kind == "busy" else NO_ANSWER, reason=f"module {failed.kind}") from None
+        if answer is None:
+            given = checked
+            return await self._from_all(module, name, person_id, run_id, checked, names, log, marks, chat_id)
         if answer.link_refused and module.connect is not None:
             given = checked
             log("error")
-            raise await self._link_ended(module, person_id)
-        text, short = cut(clean(answer.text), RESULT_CHARS)
+            raise await self._link_ended(module, person_id, number)
+        part = self._part(module, name, checked, answer, number, mark, limit=RESULT_CHARS)
+        text, short = part.text, part.short
         left = self._left(run_id)  # asked again: another call of this turn may have read since; no await until the log
         if left <= 0:
             log("refused")
@@ -329,9 +411,139 @@ class ModuleHub:
             text, short = text.encode()[:left].decode("utf-8", "ignore"), True
         given = checked
         log("error" if answer.error else "cut" if short else "ok", len(text.encode()))
-        items = [] if short or answer.error else [one for one in answer.items if ITEM.fullmatch(one)][:MAX_ITEMS]
-        stub = f"[klepa module] {tool}" + (f": {' '.join(items)}" if items else "")
+        if not short and part.newest is not None and marks is None and chat_id is not None:
+            self.store.pend(module.id, person_id, number, part.newest, run_id)
+        ids = [] if short else shared_out([part.ids])
+        stub = f"[klepa module] {tool}" + (f": {' '.join(ids)}" if ids else "")
         return Outside(stub, HEAD + text + (CUT if short else ""), error=answer.error)
+
+    def _part(
+        self,
+        module: Installed,
+        name: str,
+        args: Mapping[str, Any],
+        answer: Answer,
+        number: int,
+        mark: Mark,
+        *,
+        limit: int,
+        head: str = "",
+    ) -> _Part:
+        """What one account answered, as the model gets it. `head`: what stands above it when others answered too."""
+        items = [one for one in answer.items if ITEM.fullmatch(one)]
+        said = numbered(clean(answer.text), items, number)
+        asked = module.tools[name].get("news") and args.get("new") is True
+        news = news_of(answer) if asked and not answer.error else None
+        if news is not None:
+            line = news_line(news, mark, len(items), self.zone, among=bool(head))
+            said = line if news.new == 0 else f"{line}\n{said}"
+        text, short = cut(head + said, limit)
+        ids = [] if answer.error else [joined(number, one) for one in items]
+        return _Part(text, short, ids, None if news is None else news.newest)
+
+    def _which(
+        self, module: Installed, name: str, names: Mapping[int, str], args: dict[str, Any]
+    ) -> tuple[list[int], dict[str, Any]]:
+        """The accounts a call goes to, and its arguments as the module gets them: the one an id is of, or the one that
+        is named, or all."""
+        if module.connect is None or not module.connect.several:
+            return [1], args
+        if (item := module.tools[name].get("item")) is not None:
+            of = split(str(args.get(item, "")))
+            if of is None:  # what it should be the module says
+                return [min(names)], args
+            if of[0] not in names:
+                raise ToolRefused(NOT_LINKED_ANY_MORE, reason="module account")
+            return [of[0]], args | {item: of[1]}
+        if (account := args.get("account")) is None:
+            return list(names), args
+        return [self._named(names, account)], {key: value for key, value in args.items() if key != "account"}
+
+    @staticmethod
+    def _named(names: Mapping[int, str], account: str) -> int:
+        for number, name in names.items():
+            if name.casefold() == account.strip().casefold():
+                return number
+        raise ToolRefused(f"account must be one of: {', '.join(names.values())}.", reason="module account")
+
+    def _mark(self, module: Installed, person_id: str, number: int, marks: Mapping[int, Mark] | None) -> Mark:
+        return self.store.mark(module.id, person_id, number) if marks is None else marks.get(number, Mark(None, None))
+
+    def _meta(
+        self, module: Installed, person_id: str, number: int, room: int, mark: Mark | None
+    ) -> dict[str, Any] | None:
+        """What a module that knows of several accounts is told with a call: how much text will pass, and up to
+        where the person was told."""
+        if module.connect is None or not module.connect.several:
+            return None
+        mark = self.store.mark(module.id, person_id, number) if mark is None else mark
+        meta: dict[str, Any] = {"room": max(room, 0)}
+        meta |= {} if mark.upto is None else {"after": mark.upto}
+        return meta | ({} if mark.at is None else {"asked_at": datetime.fromtimestamp(mark.at, UTC).isoformat()})
+
+    async def _from_all(
+        self,
+        module: Installed,
+        name: str,
+        person_id: str,
+        run_id: str,
+        args: dict[str, Any],
+        names: Mapping[int, str],
+        log: Callable[[str, int], None],
+        marks: Mapping[int, Mark] | None,
+        chat_id: int | None,
+    ) -> Outside:
+        """Asks all their accounts at once, each in a process of its own, and gives each an equal share of the answer.
+        One that fails says so in its part, and the others go on."""
+        share = RESULT_CHARS // len(names)
+        heads = {number: f"Account {one}:\n" for number, one in names.items()}
+        chosen = {number: self._mark(module, person_id, number, marks) for number in names}
+
+        async def one(number: int) -> Answer | ModuleFailed:
+            room = min(share, self._left(run_id) // 2 // len(names)) - LINE_CHARS - len(heads[number])
+            meta = self._meta(module, person_id, number, room, chosen[number])
+            try:
+                return await self._answer(module, person_id, name, args, number=number, meta=meta)
+            except ModuleFailed as failed:
+                self.events.log("module_failed", {"module": module.id, "kind": failed.kind})
+                return failed
+
+        answers = dict(zip(names, await asyncio.gather(*map(one, names)), strict=True))
+        failed = [answer for answer in answers.values() if isinstance(answer, ModuleFailed)]
+        if len(failed) == len(answers):
+            log("failed", 0)
+            text = BUSY if all(answer.kind == "busy" for answer in failed) else NO_ANSWER
+            raise ToolRefused(text, reason=f"module {failed[0].kind}")
+        parts, ids, good, cuts, pending = list[str](), list[list[str]](), 0, False, list[tuple[int, str]]()
+        for number, answer in answers.items():
+            if isinstance(answer, ModuleFailed):
+                parts.append(heads[number] + (BUSY if answer.kind == "busy" else NO_ANSWER))
+                continue
+            if answer.link_refused:
+                parts.append(heads[number] + str(await self._link_ended(module, person_id, number)))
+                continue
+            part = self._part(module, name, args, answer, number, chosen[number], limit=share, head=heads[number])
+            text, short = part.text, part.short
+            left = self._left(run_id) // len(names)
+            if len(text.encode()) > left:
+                text, short = text.encode()[: max(left, 0)].decode("utf-8", "ignore"), True
+            parts.append(text + (CUT if short else ""))
+            good += not answer.error
+            cuts |= short
+            if not short:
+                ids.append(part.ids)
+                pending += [] if part.newest is None else [(number, part.newest)]
+        if self._left(run_id) <= 0:  # another call of this turn has read since
+            log("refused", 0)
+            raise ToolRefused(ENOUGH, reason="module share")
+        whole = "\n\n".join(parts)
+        log("error" if not good else "cut" if cuts else "ok", len(whole.encode()))
+        if marks is None and chat_id is not None:
+            for number, newest in pending:
+                self.store.pend(module.id, person_id, number, newest, run_id)
+        shown = shared_out(ids)
+        stub = f"[klepa module] {module.id}_{name}" + (f": {' '.join(shown)}" if shown else "")
+        return Outside(stub, HEAD + whole, error=not good)
 
     async def _answer_own(
         self,
@@ -377,8 +589,11 @@ class ModuleHub:
         right that a manifest could ask for."""
         return (module.id, name) == HANDS_OVER and module.sha256 in RELEASED[module.id]
 
-    async def _opened(self, module: Installed, person_id: str, name: str, args: dict[str, Any], attempt: str) -> Answer:
+    async def _opened(
+        self, module: Installed, person_id: str, name: str, args: dict[str, Any], attempt: str, number: int
+    ) -> Answer:
         """The text of a file that the module fetches. It goes on as the module's own answer does: outside text."""
+        whole = args | {"id": joined(number, str(args["id"]).strip())}  # another account may have one of this number
         if self.opener is None:
             return Answer("Klepa cannot read files on this Mac. The file is still in the mail.", error=True)
         loop = asyncio.get_running_loop()
@@ -386,9 +601,9 @@ class ModuleHub:
 
         async def fetch(target: Path) -> Answer:
             left = deadline - READ_SECONDS - loop.time()
-            return await self._answer(module, person_id, name, args, seconds=left, target=target)
+            return await self._answer(module, person_id, name, args, number=number, seconds=left, target=target)
 
-        return await self.opener.open(person_id, attempt, args, fetch, deadline)
+        return await self.opener.open(person_id, attempt, whole, fetch, deadline)
 
     def _left(self, run_id: str) -> int:
         return TURN_BYTES - self.store.run_bytes(run_id)
@@ -401,7 +616,11 @@ class ModuleHub:
         if first := waits.get(module_id):
             links = ", ".join(f"{one}_link" for one in first)
             return ToolRefused(f"The account is not linked yet. First: {links}.", reason="module link")
-        if name == "link" and any(one.id == module_id and one.connect for one in modules):
+        linked = next((one for one in modules if one.id == module_id and one.connect), None)
+        if name == "link" and linked is not None and linked.connect is not None and linked.connect.several:
+            text = f"{MOST} accounts are the most, and that many are linked. One must go first: {module_id}_unlink."
+            return ToolRefused(text, reason="module link")
+        if name == "link" and linked is not None:
             text = (
                 "One account is linked, and there can be no second. Another takes the place of the one linked now: "
                 f"tell the person so and ask whether to go on. After their yes: {module_id}_unlink, then this again."
@@ -426,6 +645,7 @@ class ModuleHub:
         plain = module.connect.plain if module.connect is not None and name == "link" else ()
         by_server = name == "link" and module.connect is not None and bool(module.connect.server)
         given: dict[str, Any] = {}
+        names = self.store.names(module.id, person_id)
 
         def log(outcome: str) -> None:  # as a reading tool's: a digest, never the address
             self.store.log(module.id, person_id, run_id, name, "read", given, outcome, 0)
@@ -434,6 +654,7 @@ class ModuleHub:
             if self.linking is None or chat_id is None:
                 raise ToolRefused("That works only in the person's own chat with Klepa.", reason="module link chat")
             fields = {one.name: {"type": "string"} for one in plain}
+            fields |= {"account": {"type": "string"}} if name == "unlink" and len(names) > 1 else {}
             schema = {"type": "object", "properties": fields, "required": list(fields)}
             if by_server:
                 schema["properties"] = {**fields, "server": {"type": "string"}}
@@ -444,10 +665,13 @@ class ModuleHub:
                     reason=f"module {name}",
                 )
             if name == "unlink":
-                self.store.unlink(module.id, person_id)
-                await self.drop(module.id, person_id)
+                number = self._named(names, checked["account"]) if len(names) > 1 else min(names)
+                await self.drop(module.id, person_id, number)
+                self.store.unlink(module.id, person_id, number)
                 self.events.log("module_unlinked", {"module": module.id, "person": person_id})
                 text = "The account is no longer linked: Klepa's file with what the person gave is deleted."
+                others = [one for of, one in names.items() if of != number]
+                text += f" Still linked: {', '.join(others)}." if others else ""
                 if module.connect is not None:  # Core cannot do it, and OpenClaw's files may hold its bytes a while
                     text += (
                         " Tell the person to delete it at the service too, where they got it: until then it still "
@@ -460,6 +684,12 @@ class ModuleHub:
                     if value is None:
                         raise ToolRefused(f"{one.name} is not right. It must be: {one.help}.", reason="module link")
                     values[one.name] = value
+                if self.store.has(module.id, person_id, values):
+                    raise ToolRefused(
+                        "That account is linked already: tell them so. Only if they want to give a new password: "
+                        f"{module.id}_unlink, then this again.",
+                        reason="module link",
+                    )
                 if by_server:
                     address, server = values["address"], str(checked.get("server", "")).strip().lower()
                     server = server.removesuffix(".").removesuffix(f":{PORT}")
@@ -489,20 +719,20 @@ class ModuleHub:
         log("ok")
         return Outside(f"[klepa module] {tool}", clean(text))
 
-    async def try_link(self, module_id: str, person_id: str) -> str:
+    async def try_link(self, module_id: str, person_id: str, number: int = 1) -> str:
         """Whether what the person linked works: ok, refused by the service, or failed, when that is not known."""
-        await self.drop(module_id, person_id)  # what runs has the old one
+        await self.drop(module_id, person_id, number)  # what runs has the old one
         module = self.store.get(module_id)
         if module is None or module.connect is None:
             return "failed"
         try:
-            answer = await self._answer(module, person_id, module.connect.check, {})
+            answer = await self._answer(module, person_id, module.connect.check, {}, number=number)
             outcome = "refused" if answer.link_refused else "failed" if answer.error else "ok"
         except Exception as exc:  # whatever it was, the person waits for a word; and never its text
             log.warning("trying a linked account failed: %s", type(exc).__name__)
             outcome = "failed"
         if outcome != "ok":
-            await self.drop(module_id, person_id)
+            await self.drop(module_id, person_id, number)
         return outcome
 
     def _checked(self, shown: str, tool: Mapping[str, Any], args: str) -> dict[str, Any]:
@@ -540,14 +770,17 @@ class ModuleHub:
         name: str,
         args: dict[str, Any],
         *,
+        number: int = 1,
         seconds: float | None = None,
         target: Path | None = None,
+        meta: Mapping[str, Any] | None = None,
     ) -> Answer:
         """All of it within `seconds`, CALL_SECONDS if none are given: waiting for the person's other calls, the start
-        and the call itself. `target`: where the file goes that the module hands over with its answer."""
+        and the call itself. `number`: of the account that is asked; `target`: where the file goes that the module hands
+        over with its answer; `meta`: what Core tells it beside the arguments."""
         seconds = CALL_SECONDS if seconds is None else seconds
-        instance = await self._instance(module, person_id)
-        work = asyncio.create_task(self._work(instance, name, args, seconds, target))
+        instance = await self._instance(module, person_id, number)
+        work = asyncio.create_task(self._work(instance, name, args, seconds, target, meta))
         instance.works.add(work)  # so that who ends the instance can end its calls first
         work.add_done_callback(instance.works.discard)
         try:
@@ -560,21 +793,27 @@ class ModuleHub:
             raise ModuleFailed("stopped")
         return work.result()
 
-    async def _instance(self, module: Installed, person_id: str) -> _Instance:
-        key = (module.id, person_id)
+    async def _instance(self, module: Installed, person_id: str, number: int) -> _Instance:
+        key = (module.id, person_id, number)
         known = self._instances.get(key)
         if known is not None and known.module.installed_at != module.installed_at:
             await self.drop(*key)
-        fresh = _Instance(module, person_id, self.store.data_dir(*key), self.clock())
+        fresh = _Instance(module, person_id, number, self.store.data_dir(*key), self.clock())
         return self._instances.setdefault(key, fresh)
 
     async def _work(
-        self, instance: _Instance, name: str, args: dict[str, Any], seconds: float, target: Path | None
+        self,
+        instance: _Instance,
+        name: str,
+        args: dict[str, Any],
+        seconds: float,
+        target: Path | None,
+        meta: Mapping[str, Any] | None,
     ) -> Answer:
         async with instance.lock:
             if target is not None:
                 return await self._handed(instance, name, args, seconds, target)
-            return await self._called(instance, name, args, seconds)
+            return await self._called(instance, name, args, seconds, meta)
 
     async def _handed(
         self, instance: _Instance, name: str, args: dict[str, Any], seconds: float, target: Path
@@ -593,12 +832,19 @@ class ModuleHub:
             instance.fetching = None
             await asyncio.shield(asyncio.to_thread(empty, instance.data_dir))
 
-    async def _called(self, instance: _Instance, name: str, args: dict[str, Any], seconds: float) -> Answer:
+    async def _called(
+        self,
+        instance: _Instance,
+        name: str,
+        args: dict[str, Any],
+        seconds: float,
+        meta: Mapping[str, Any] | None = None,
+    ) -> Answer:
         try:
             process = instance.process
             if process is None or not process.alive:
                 process = await self._start(instance)
-            return await process.call(name, args, seconds=seconds)
+            return await process.call(name, args, seconds=seconds, meta=meta)
         finally:
             instance.used = self.clock()
 
@@ -615,7 +861,7 @@ class ModuleHub:
             raise self._not_as_approved(module)
         if self._closed:
             raise ModuleFailed("stopped")
-        linked = self.store.linked(module.id, instance.person_id) or {}
+        linked = self.store.linked(module.id, instance.person_id, instance.number) or {}
         if bundle.connect is not None and bundle.connect.server and linked:
             host, _, port = linked["server"].rpartition(":")
             bundle = replace(bundle, hosts=((host, int(port)),))  # this person's own, and no other
@@ -649,6 +895,7 @@ class ModuleHub:
         """Looks after what runs until Core stops, and then stops all of it."""
         self._closed = False
         try:
+            await self._guarded(self._tidy)
             if self.linking is not None:
                 await self._guarded(self.linking.resume)
             await self._guarded(self._first_look)
@@ -657,7 +904,7 @@ class ModuleHub:
                 await sleep_or_stop(stop, LOOK_SECONDS)
         finally:
             self._closed = True
-            for module_id in {module_id for module_id, _ in self._instances}:
+            for module_id in {key[0] for key in self._instances}:
                 await self.drop(module_id)
 
     async def _guarded(self, step: Callable[[], Any]) -> None:
@@ -666,17 +913,22 @@ class ModuleHub:
         except Exception as exc:  # one module must not end the watch of the others
             self.events.log("module_look_failed", {"error": type(exc).__name__})
 
+    async def _tidy(self) -> None:
+        self.store.tidy_accounts()
+
     async def _first_look(self) -> None:
         self._tell_missing()
         full = []
         for module in self.store.all():
-            for person_id in self.store.people(module.id):
-                if os.path.lexists(self.store.data_dir(module.id, person_id) / OUT):  # Core was stopped over a file
-                    instance = await self._instance(module, person_id)
+            people = self.store.people(module.id)
+            for key in [(one, number) for one in people for number in {1, *self.store.accounts(module.id, one)}]:
+                folder = self.store.data_dir(module.id, *key)
+                if os.path.lexists(folder / OUT):  # Core was stopped over a file
+                    instance = await self._instance(module, *key)
                     async with instance.lock:
                         await asyncio.to_thread(empty, instance.data_dir)
-                if await self._is_full(self.store.data_dir(module.id, person_id)):
-                    full.append(await self._instance(module, person_id))
+                if await self._is_full(folder):
+                    full.append(await self._instance(module, *key))
         await self._empty(full)
 
     async def look(self) -> None:
@@ -726,9 +978,10 @@ class ModuleHub:
             if empty:
                 await asyncio.to_thread(remove_folder, instance.data_dir)
 
-    async def drop(self, module_id: str, person_id: str | None = None) -> None:
-        """Stops a module at once, for one person or for all."""
-        for key in [key for key in self._instances if key[0] == module_id and person_id in (None, key[1])]:
+    async def drop(self, module_id: str, person_id: str | None = None, number: int | None = None) -> None:
+        """Stops a module at once, for one account, for one person or for all."""
+        keys = [key for key in self._instances if key[0] == module_id and person_id in (None, key[1])]
+        for key in [key for key in keys if number in (None, key[2])]:
             if (instance := self._instances.pop(key, None)) is not None:
                 await self._end(instance)
         if person_id is None:  # it is installed anew, or removed: what was wrong with it is to be found out again
@@ -736,11 +989,14 @@ class ModuleHub:
             self._untold["module_changed"].discard(module_id)
 
 
-def _names(module: Installed, first: Sequence[str]) -> list[str]:
-    """The tools a person's turn may call now; `first`: what must be linked before it works."""
+def _names(module: Installed, first: Sequence[str], linked: int) -> list[str]:
+    """The tools a person's turn may call now; `first`: what must be linked before it works; `linked`: how many accounts
+    are."""
     if first:
         return ["link"] if module.id in first else []
-    return [*module.tools, *(["unlink"] if module.connect is not None else [])]
+    if module.connect is None:
+        return list(module.tools)
+    return [*module.tools, *(["link"] if module.connect.several and linked < MOST else []), "unlink"]
 
 
 def _words(text: str) -> set[str]:

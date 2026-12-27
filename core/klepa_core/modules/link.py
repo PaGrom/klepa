@@ -34,6 +34,7 @@ from ..host.adapter import as_id
 from ..host.tools import ToolRefused
 from ..locale import Locale, available_locales, load_locale
 from ..telegram.client import BadRequest
+from .accounts import MOST
 from .bundle import ANY_WORD, Field, spaced
 from .linkwords import standing, unmarked, wrong
 from .mailserver import LETTERS, LETTERS_LONG, PORT, Ending, Finder, Found, letters, service_named
@@ -51,6 +52,7 @@ SAID_BY_KLEPA = (
     "answer is exactly NO_REPLY, and they get no second message."
 )
 STATE = "_ask"  # how far it is, kept beside what the person gave: no field may be called so
+NUMBER = "_number"  # of the account that what they sent was stored as (#1173): "the link" of an ask is this one alone
 TRIES = "_tries"  # and what was wrong with each message, by code: how many times
 _WORD = re.compile(r"(?!/)(?!.*(?:://|[wW]{3}\.|\S@\S+\.[A-Za-z]{2}))[!-~]{6,64}")
 
@@ -91,7 +93,7 @@ class Linking:
     def __init__(
         self,
         store: ModuleStore,
-        attempt: Callable[[str, str], Awaitable[str]],
+        attempt: Callable[[str, str, int], Awaitable[str]],
         outbox: Outbox,
         delete: Callable[[int, int], Awaitable[None]],
         events: EventLog,
@@ -282,13 +284,31 @@ class Linking:
 
     async def resume(self) -> None:
         """At Core's start: the searches that its stop ended. The model said nothing beside the question that was to
-        come (#985), so without it the person would hear nothing at all."""
+        come (#985), so without it the person would hear nothing at all. And a try of a further account that it cut off:
+        what they sent is gone (`Accounts.tidy_accounts`), so they are asked for it again."""
+        for wait in self.conn.execute("SELECT * FROM module_link_wait WHERE ended_at IS NOT NULL").fetchall():
+            self._again(wait)
         for wait in self.conn.execute("SELECT * FROM module_link_wait WHERE ended_at IS NULL").fetchall():
             plain, state = json.loads(wait["plain"]), _state(wait)
             if state is None or state["pressed"] or state.get("offered") or "server" in plain:
                 continue
             if state["ask"] not in self._searching and not _is_over(wait, self.clock()):
                 self._search(str(wait["person_id"]), state["ask"], plain["address"], state.get("named"))
+
+    def _again(self, wait: sqlite3.Row) -> None:
+        number, now, person_id = _number(wait), self.clock(), str(wait["person_id"])
+        if number is None or (_state(wait) or {}).get("done") or now > _end(wait) + LATE_SECONDS:
+            return
+        if self.store.linked(wait["module_id"], person_id, number) is not None or self._still(wait) != "secret":
+            return
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE module_link_wait SET ended_at = NULL, until = ?, plain = json_remove(plain, ?) "
+                "WHERE person_id = ?",
+                (now + WAIT_SECONDS, f"$.{NUMBER}", person_id),
+            )
+            key = f"link_again:{person_id}:{int(wait['asked_at'])}:{int(now)}"
+            self.say(key, int(wait["chat_id"]), self._said(wait, "link_failed"))
 
     async def _find(self, person_id: str, ask: str, address: str, named: str | None) -> None:
         try:
@@ -538,8 +558,8 @@ class Linking:
         if trying:
             return "mistyped" if not self._is_cancel(text) and _has_slip(secret, text, by_word) else None
         if self._done(wait, state):
-            values = self.store.linked(wait["module_id"], wait["person_id"]) or {}
-            return "late" if _given(state, text) == values.get(secret.name, "") else None  # sent twice
+            known = self.store.accounts(wait["module_id"], wait["person_id"]).values()
+            return "late" if _given(state, text) in {one[secret.name] for one in known} else None  # sent twice
         before = wait["ended_at"] is None and int(wait["since"]) <= sent < int(wait["asked_at"])
         if not state["pressed"] or before:
             return "early" if (now or before) and (letters(text) is not None or is_mixed(text)) else None
@@ -556,7 +576,9 @@ class Linking:
         """Linked, being tried, or left by the person: no password is on its way any more."""
         if state.get("done") or wait["person_id"] in self._trying:
             return True
-        return wait["ended_at"] is not None and self.store.linked(wait["module_id"], wait["person_id"]) is not None
+        number = _number(wait)
+        there = number is not None and self.store.linked(wait["module_id"], wait["person_id"], number) is not None
+        return wait["ended_at"] is not None and there
 
     def _take(
         self, wait: sqlite3.Row, kind: str, text: str, chat: int, message_id: int, typed_in: int, files: object
@@ -566,7 +588,12 @@ class Linking:
         if kind == "secret":
             kind = self._still(wait)
         if kind == "secret":
-            self.store.link(module_id, person_id, {**_plain(wait), secret.name: _given(state, text)})
+            number = self.store.free_number(module_id, person_id)
+            self.conn.execute(  # first: were Core stopped at the next line, it knows whose the file is
+                "UPDATE module_link_wait SET plain = json_set(plain, ?, ?) WHERE person_id = ?",
+                (f"$.{NUMBER}", number, person_id),
+            )
+            self.store.link(module_id, person_id, {**_plain(wait), secret.name: _given(state, text)}, number)
         elif kind == "mistyped":
             why = wrong(text, None if state is None else service_named(state["service"]), secret)
         with transaction(self.conn):
@@ -574,7 +601,7 @@ class Linking:
                 "INSERT INTO module_secret_message(chat_id, message_id, at) VALUES (?, ?, ?)",
                 (chat, message_id, self.clock()),
             )
-            if kind in ("secret", "stop", "gone", "changed"):
+            if kind in ("secret", "stop", "gone", "changed", "there", "full"):
                 self.conn.execute(
                     "UPDATE module_link_wait SET ended_at = ? WHERE person_id = ?", (self.clock(), person_id)
                 )
@@ -586,7 +613,7 @@ class Linking:
         self.events.log("module_link_message", said if why in (None, kind) else said | {"why": why})
         if kind == "secret":
             self._trying.add(person_id)
-            self._later(self._try(wait, chat, typed_in))
+            self._later(self._try(wait, chat, typed_in, number))
         elif kind == "stop":
             self.say(f"link:{chat}:{message_id}", chat, self.locale.text("link_stopped"))
         elif kind == "file":  # it may be something else, so it stays in the chat
@@ -641,12 +668,17 @@ class Linking:
             )
 
     def _still(self, wait: sqlite3.Row) -> str:
-        """secret, when the person still has the module and it still asks for the same; else gone or changed."""
+        """secret, when the person still has the module and it still asks for the same; else gone or changed. Or there,
+        when that very account is linked by now, or full, when they have as many as may be."""
         module = next((one for one in self.store.of(wait["person_id"]) if one.id == wait["module_id"]), None)
         if module is None or module.connect is None:
             return "gone"
         names = {*_plain(wait), _secret(wait).name} - ({"server", "login"} if module.connect.server else set())
         same = names == set(module.connect.names) and bool(module.connect.server) == (_state(wait) is not None)
+        if same and module.connect.several and self.store.has(module.id, wait["person_id"], _plain(wait)):
+            return "there"
+        if same and len(self.store.accounts(module.id, wait["person_id"])) >= MOST:
+            return "full"
         return "secret" if same else "changed"
 
     # --- after it, in the background: a dispatch has five seconds ---
@@ -661,23 +693,24 @@ class Linking:
         if said := "\n\n".join(part for part in parts if part is not None):
             self.say(f"link:{chat}:{message_id}", chat, said)
 
-    async def _try(self, wait: sqlite3.Row, chat: int, message_id: int) -> None:
+    async def _try(self, wait: sqlite3.Row, chat: int, message_id: int, number: int) -> None:
         person_id, module_id = str(wait["person_id"]), str(wait["module_id"])
         try:
             gone = self.locale.text("link_secret_deleted")
             await self._answer(chat, message_id, self.locale.text("link_secret"), gone=gone)
-            outcome = await self.attempt(module_id, person_id)
+            outcome = await self.attempt(module_id, person_id, number)
             if outcome != "ok":
-                self.store.unlink(module_id, person_id)
+                self.store.unlink(module_id, person_id, number)
                 now = self.clock()
                 self.conn.execute(  # it waits again, unless they were asked for something else meanwhile
-                    "UPDATE module_link_wait SET ended_at = NULL, until = ? "
+                    "UPDATE module_link_wait SET ended_at = NULL, until = ?, plain = json_remove(plain, ?) "
                     "WHERE person_id = ? AND module_id = ? AND asked_at = ? AND ended_at IS NOT NULL",
-                    (now + WAIT_SECONDS, person_id, module_id, wait["asked_at"]),
+                    (now + WAIT_SECONDS, f"$.{NUMBER}", person_id, module_id, wait["asked_at"]),
                 )
                 kind = "server" if _state(wait) is not None else "service"
                 self._note(wait, kind if outcome == "refused" else "failed")
             else:
+                self.store.worked(module_id, person_id, number)
                 self._finish(wait)
             self.events.log("module_link_tried", {"module": module_id, "person": person_id, "outcome": outcome})
             self.say(f"link:{chat}:{message_id}:tried", chat, self._said(wait, f"link_{outcome}"))
@@ -703,6 +736,9 @@ class Linking:
                 key = "link_refused_mail_other"
             elif key in ("link_ok", "link_refused"):
                 key += "_mail"
+        names = self.store.names(str(wait["module_id"]), str(wait["person_id"])).values()
+        if key in ("link_ok", "link_ok_mail") and len(names) > 1:
+            key += "_more"
         # where the password is kept as it was typed, the phone's own capital is a likely cause
         capital = key.startswith("link_refused") and state is not None and _form(state) == "word"
         more = "\n\n" + self.locale.text("link_refused_capital") if capital else ""
@@ -712,6 +748,9 @@ class Linking:
             server=_host(plain.get("server", "")),
             login=plain.get("login", ""),
             word=self.locale.cancel_words[0],
+            address=next(iter(plain.values()), ""),
+            accounts=", ".join(names),
+            most=MOST,
         )
 
     def _later(self, work: Any) -> None:
@@ -791,7 +830,12 @@ def _state(wait: sqlite3.Row) -> dict[str, Any] | None:
 
 
 def _plain(wait: sqlite3.Row) -> dict[str, str]:
-    return {name: value for name, value in json.loads(wait["plain"]).items() if name not in (STATE, TRIES)}
+    return {name: value for name, value in json.loads(wait["plain"]).items() if name not in (STATE, TRIES, NUMBER)}
+
+
+def _number(wait: sqlite3.Row) -> int | None:
+    number: int | None = json.loads(wait["plain"]).get(NUMBER)
+    return number
 
 
 def _form(state: Mapping[str, Any]) -> str:

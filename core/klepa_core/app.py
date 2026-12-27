@@ -759,6 +759,7 @@ def _modules(
         masks=lambda: None if masks is None else masks.table(),
         forbidden_hosts=forbidden_hosts(cfg),
     )
+    hub.zone = ZoneInfo(cfg.timezone)
     hub.opener = None if readers is None else Opener(readers, cfg.jobs_dir)  # #986
     host.tools.modules = host.adapter.modules = hub
     if outbox.api is not None and host.adapter.intake is not None:

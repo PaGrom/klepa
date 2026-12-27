@@ -134,7 +134,7 @@ class Keeper:
             return Said(HERE + _whose(have))  # what they kept to themselves goes to all by their own words alone
         if self._today(person) >= A_DAY:  # another call kept one meanwhile
             return Said(DAY_FULL)
-        written = letter(told.get("headers", ""), self.hub.mail_server(person))
+        written = letter(told.get("headers", ""), self.hub.mail_server(person, file[0]))
         shared = self.whose.decide(person, written.sender, kind, says, by_word)
         space = "shared" if shared else f"personal:{person}"
         row, new = await self.evidence.ingest_mail(
