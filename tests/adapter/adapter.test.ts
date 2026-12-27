@@ -5225,6 +5225,15 @@ test("OpenClaw's own turn instructions never reach the model, wherever they stan
         input: [{ role: "user", content: [{ type: "input_text", text: `${kept}\n\nand the person's words` }] }],
       });
     }
+    // a session OpenClaw 2026.12.20 wrote before the plugin cut anything has them in its history: they go there too
+    const [question, answer] = [{ role: "user", content: "the first question" }, { role: "assistant", content: "the first answer" }];
+    const carried = (...parts: string[]) => ({ role: "user", content: [{ type: "text", text: inCarrier(...parts) }] });
+    const history = [carried(TURN_ENVIRONMENT, CONTEXT_DATA), question, answer, carried(CONTEXT_DATA, TURN_ENVIRONMENT), question];
+    const without = [carried(CONTEXT_DATA), question, answer, carried(CONTEXT_DATA), question];
+    for (const kind of ["turn", "compaction"]) {
+      assert.deepEqual(await asked({ messages: history }, kind), { messages: without });
+      assert.deepEqual(await asked({ input: history }, kind), { input: without });
+    }
     // what a person wrote, and what the model said, stay
     const said = { messages: [{ role: "user", content: TURN_ENVIRONMENT }, { role: "assistant", content: inCarrier(TURN_ENVIRONMENT) }] };
     assert.deepEqual(await asked(said), said);
