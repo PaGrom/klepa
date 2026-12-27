@@ -338,6 +338,23 @@ async def test_who_has_no_links_can_be_told_that_the_owner_turns_them_on(linked,
     assert hub.not_theirs("member") == ""
 
 
+@pytest.mark.parametrize("why", ["sandboxed", "_closed"])
+async def test_nobody_is_sent_to_the_owner_where_the_owner_has_no_card(linked, hub, why, monkeypatch):
+    hub.builtins["links_look"] = linked.desk._asked
+    assert hub.not_theirs("member")
+    monkeypatch.setattr(hub, why, why == "_closed")
+    assert "modules_card" not in hub.part("owner")
+    assert hub.not_theirs("member") == ""
+
+
+async def test_the_members_line_counts_only_where_they_get_it(linked, hub, monkeypatch):
+    bare = desk_module.person_cost(search="member" in linked.desk.searchers, modules="")
+    monkeypatch.setattr(desk_module, "TOKEN_BUDGET", bare)
+    assert "member" in linked.desk._over([], ["member"])
+    linked.bot.on_own = None  # Core reads no links here
+    assert linked.desk._over([], ["member"]) == {}
+
+
 async def test_where_core_reads_no_links_the_model_hears_so(linked, hub):
     linked.bot.on_own = None
     said = await hub.call("owner", "run", "modules_card", '{"which": "links"}', chat_id=OWNER, row_id=7)

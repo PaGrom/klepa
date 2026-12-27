@@ -169,6 +169,8 @@ class ModuleHub:
 
     def not_theirs(self, person_id: str) -> str:
         """What a member is told of what they have not, but the owner can give them (#1168)."""
+        if not self.sandboxed or self._closed:
+            return ""
         if self.of_owner is None or self.of_owner[0] == person_id or f"{LINKS.id}_look" not in self.builtins:
             return ""
         return "" if LINKS.id in self.store.builtins_of(person_id) else NO_LINKS

@@ -873,7 +873,8 @@ class ModuleDesk:
             if person_id == self._by_word:
                 own += builtin_lines(MODULES_CARD)
             part = modules_part([modules[one] for one in sorted(modules)], own=own)
-            if self._by_word not in (None, person_id) and LINKS.id not in entries:
+            told = self._by_word not in (None, person_id) and self.bot.on_own is not None
+            if told and LINKS.id not in entries:
                 part += NO_LINKS
             more = person_cost(search=person_id in self.searchers, modules=part) - TOKEN_BUDGET
             if more > 0:
