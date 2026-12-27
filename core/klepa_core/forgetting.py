@@ -63,8 +63,8 @@ def _talk(agent: str, key: str) -> str:
 
 
 class Forgetting:
-    """`members`: the person ids in the config; `busy`: whether a memory flush of an agent runs now; `unsure`: tells
-    the asker that a thing may still come up; `question`: asks them about more lines than the cap."""
+    """`members`: the person ids in the config; `busy`: whether a run of OpenClaw's own reads an agent's talk; `unsure`:
+    tells the asker that a thing may still come up; `question`: asks them about more lines than the cap."""
 
     def __init__(
         self,

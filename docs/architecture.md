@@ -2072,43 +2072,40 @@ flowchart LR
 Code: `klepa_core/host/runkind.py` (which run is which), `instruction.py` (each kind's tools), `memorypart.py` (what a
 member's turn sees of their memory), `memoryassets.py` (the local search's files), the plugin's `toolAllowed`,
 `before_message_write` and `tool_result_persist`; spec `2026-12-20-klepa-openclaw-memory-design.md`. OpenClaw's
-memory-core runs on the members' agents: before a session is compacted, OpenClaw's memory flush writes what is worth
-keeping into the agent's `memory/YYYY-MM-DD.md`, and a later turn of the same member finds it with `memory_search`.
-Core's own memory (the facts and habits below, under "Memory") stays Core's; this is OpenClaw's, kept per member.
+memory-core runs on the members' agents: a turn of a member finds with `memory_search` what stands in their agent's
+`memory/*.md`. Core alone writes there (A member's day, below). OpenClaw's own ways are off (#1031): its memory flush
+before a compaction (`compaction.memoryFlush.enabled: false`), which never came in real use and read the whole talk, and
+its preload of the notes after a typed `/new` or `/reset` (`startupContext.enabled: false`), which would pass Core's gates.
+Core's own memory (the facts and habits below, under "Memory") stays apart from it.
 
 - **Run kinds.** Core tells each run's kind from what OpenClaw's hooks say of it, and gives each its own tools:
 
 | Kind | Told by | Tools beside Core's own | Sends |
 |---|---|---|---|
 | A member's turn (with Core's replays and reminder words) | a session on `m<k>` | `memory_search`, `memory_get`, Workshop `list`/`view` | its reply, as before |
-| The memory flush | `agent:m<k>:internal-session-effects:…`, trigger `memory` or none | `read`, `write`: only `memory/*.md` | nothing |
 | The Workshop review | run id `skill-workshop-review:…` (or its session) | Workshop `list`, `view`, `draft` | nothing |
 | Core's own | anything on `main` | none of these | its jobs' |
 | The gate's probes | the supervisor's keys | none | nothing |
-| Any other internal run | an internal session with another trigger | none: refused quietly | nothing |
+| Any other internal run, a memory flush too | `agent:…:internal-session-effects:…` | none: refused quietly | nothing |
 
-- **The flush and the review run with no person.** An internal session is read at the key's third segment, as
-  OpenClaw reads it, and is never a person's turn. Core admits a flush and a review as internal (`internal_run`, `internal_run_ended`):
-  no ledger row, though a review inherits the chat it reviews; the plugin cancels any reply of theirs. One on `main`,
-  or on an agent of no stored member, is refused quietly (`internal_run_refused`): neither has a member's memory or
-  Workshop. A hold (an upgrade's drain, a pause) does not stop a flush or a review: they send nothing, and OpenClaw
-  runs the flush ahead of the member's turn and takes a refused one as done, so the cycle's notes would be lost. An
-  upgrade's restart may cut one; OpenClaw retries the flush on the next turn (the drain does not wait for it, #530). Each has a short
-  instruction of Core's own (`internal_instruction`): whose notes or skills these are, stand-ins only, nobody reads
-  along, and for a flush "one thing a line". OpenClaw 2026.12.16 lets the session's prompt stand first and puts Core's
-  after the task, as a "System prompt update" that tells each section before it as removed (live, G8, #516); since
-  2026.12.20 Core's stands alone. So whatever a flush must know stands there, and not in the memory part. Its task is
-  the run's message. `before_prompt_build` names no trigger, so the internal session alone tells it.
-- **A flush and a review see none of the archive's text** (#618, `withoutArchive`). A person's turn reads strangers' letters with
+- **The review runs with no person.** An internal session is read at the key's third segment, as
+  OpenClaw reads it, and is never a person's turn. Core admits a review as internal (`internal_run`, `internal_run_ended`):
+  no ledger row, though it inherits the chat it reviews; the plugin cancels any reply of it. One on `main`, or on an
+  agent of no stored member, is refused quietly (`internal_run_refused`), and so is an internal run of any other kind. A
+  hold (an upgrade's drain, a pause) does not stop a review: it sends nothing. It has a short instruction of Core's own
+  (`internal_instruction`): whose skills these are, stand-ins only, nobody reads along. OpenClaw 2026.12.16 lets the
+  session's prompt stand first and puts Core's after the task, as a "System prompt update" that tells each section before
+  it as removed (live, #516); since 2026.12.20 Core's stands alone (#977). Its task is the run's message.
+- **A review sees none of the archive's text** (#618, `withoutArchive`). A person's turn reads strangers' letters with
   `get`, `search`, `view_page` and `view_draft`, and a document they send comes with the beginning of its text between Core's marks
   (`served.py`); the session keeps both, so the next question ("and what
-  was the date there?") needs no second look. The flush and the review read the same session, and a note or a skill made of
-  a planted sentence would come back as Klepa's own knowledge. So in their requests alone the plugin puts a short stub
+  was the date there?") needs no second look. The review reads the same session, and a skill made of
+  a planted sentence would come back as Klepa's own knowledge. So in its requests alone the plugin puts a short stub
   in place of these results and of a sent document's text (`before_model_request`, by the run Core admitted as internal); the call,
   and the mark with the file's name, stay with the record's id. What stays: that name, the person's own words, a message
   they forwarded, the transcript of a recording (a forwarded one's too), what the model itself answered from a letter, and
   Klepa's own memory (`recall`). A compaction's summary is made of the whole session, as it may come in the middle of a
-  turn that reads: a later flush sees that summary (#932).
+  turn that reads: a later review sees that summary. No note is made of it any more (#932).
 - **The tool gate.** OpenClaw 2026.12 shows an agent all its tools in every turn. The plugin's `before_tool_call` refuses any tool
   outside the run's list from Core, and a file tool's path outside the member's notes: `write` and `apply_patch` only
   `memory/*.md`, `edit` also `MEMORY.md`, no `..`. `memory_search` and `memory_get` always get `corpus: "memory"`,
@@ -2121,8 +2118,7 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   agent's `MEMORY.md` if any (a link is not followed), and their learned skills newest first; at most 2,000
   characters, whole lines.
 - **A member's day** (#1031). Code: `klepa_core/daynotes.py`, `klepa_core/dayfilter.py`, the unit "day" in
-  `klepa_core/host/reader.py`. The flush never ran in real use, and a talk begins anew every night, so nothing told Klepa
-  of yesterday. Now Core writes a note of its own for the members in `[reader] day_notes` (nobody, unless the config
+  `klepa_core/host/reader.py`. A talk begins anew every night, so nothing told Klepa of yesterday. Core writes a note for the members in `[reader] day_notes` (nobody, unless the config
   names them): up to four of the person's own sentences of the day, word for word. The model names their numbers and
   writes no word of a note.
 
@@ -2208,19 +2204,16 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
 flowchart TB
   R[a run on agent m&lt;k&gt;] --> K{runkind.run_kind}
   K -->|member's turn| MT[Core's instruction + memory part<br/>Core's tools + memory_search, memory_get, Workshop list/view]
-  K -->|flush| FL[Core's instruction for an internal run,<br/>task as message<br/>read, write: memory/*.md only]
+  K -->|any other internal run| X
   K -->|review| RV[Workshop list, view, draft]
   MT --> G{plugin: before_tool_call}
-  FL --> G
   RV --> G
   G -->|in the run's list and path| T[tool runs]
   G -->|anything else| X[refused]
   SE[(the member's session:<br/>words, answers, tool results)] -->|all of it| MT
   SE --> ST[plugin: before_model_request<br/>the archive's results and sent documents' text<br/>become a stub]
-  ST --> FL
   ST --> RV
-  FL -. reply .-> C[cancelled: an internal run sends nothing]
-  RV -. reply .-> C
+  RV -. reply .-> C[cancelled: an internal run sends nothing]
 ```
 
 ```mermaid
@@ -2230,7 +2223,7 @@ flowchart LR
   W -->|no table yet| B[blocked, or held]
   DB --> Q[memory_search<br/>once Core allows it]
   O["OpenClaw's copy of a sent answer:<br/>past the hooks, may hold real names"] --> DB
-  N[flush: write memory/*.md<br/>from masked context] --> F[(workspace-m&lt;k&gt;/memory)] --> Q
+  N["Core: the member's day,<br/>their own sentences"] --> F[(workspace-m&lt;k&gt;/memory)] --> Q
   Q --> E{memory.search.provider}
   E -->|local| L[llama-server on loopback]
   E -->|none| KW[keyword index]
@@ -4032,7 +4025,7 @@ flowchart TD
     R -->|No, or no answer for a week| N[nothing until the next version]
 ```
 - **A module that needs another** brings it: a card for each, one press, all or none. Neither is offered while the needed one does not work. A need gives no access: the modules never see each other.
-- **When it may be called.** Only in a person's own turn on their own agent: not in a reminder's words, a background reading, a memory flush or a skill review.
+- **When it may be called.** Only in a person's own turn on their own agent: not in a reminder's words, a background reading or a skill review.
 - **What a `query` tool may send** is held to the rules of a [web search](#web-search), and members' names are looked for too, since the stand-ins are real names by then.
 - **What is kept.** The model reads a result once. The session stores a stub, so no outside text stays in it, in its memory or in its files. `core.db` keeps each call for 30 days (`module_call`, schema 52): which tool, how it ended and how much it returned, and a `query` tool's arguments; the text never. A stub may hold numbers the module gave its results, and nothing else. The last answer of each class a person was given stays longer, without its arguments, while the session that was given it lives (#802), for the checks of the next point.
 - **It is somebody else's word (#794).** Anybody can write a letter or a web page, so in a session that was given a module's answer or a web search, a reminder for another member is treated as after a record: what the outside text alone asked for is not set, and the person gets a button. What a `read` tool gave comes from the person's own account, so a fact they then ask to remember is theirs alone, as after a personal record; a `query` tool, like the weather, does not do that. Core knows both from the two logs, since the session began. In the turn that read their mail or a page behind a link, nothing is closed, removed or silenced either (`klepa__done` whatever record the model names, `klepa__drop`, `klepa__matter` with `close`, `klepa__plan` that takes an item's reminders off, or it out of the summary, or its being something to do, `klepa__forget`, `klepa__week_summary` with `off`; an undo works): a letter that says a bill is paid is told, and the person's next message closes it. The letter is gone from the conversation by then, but the model's own answer about it is there. **What is saved stays too (#1051).** The notes and the title of a thing and the text of an item are written whole, so in that turn each line there was must still stand, its words in their order and its addresses to the letter, and with no new mark of being done; more may be added. When the notes are full, the new line goes there as an item. The price: a line that a letter makes out of date ("the flight moved") is changed by the person's next message, not at once. A new habit or name of a record is made of the person's own words only, and so is a fact's value from a message of theirs, so these need no such bar; a fact from a record replaces what an older record said, never what the person said. What stays open: a mark of being done in words ("milk: bought"), and an item moved to a far day, since honest moves need that: when such a turn changes an item's day, its last day, its repeat, a bill's due day, the days its reminders come on or how they come again, the answer to the model has the old and the new ones (`days_moved`) and asks it to name both to the person (#1054). It is asked, not made sure of: the letter may talk the model out of it. Another hour of the same day is not in it. A mail is no record, so it is never offered as what may have paid a bill (`may_be_paid`). One thing may leave a saved text in such a turn (#1071): a fact of the family's that this very message has hidden (#1039), when the person's own words say "only for me" (one of the phrases that make a caption private; a single word, as "private", may be about something else). A line may lose that fact's words and nothing else, or go when it was nothing but them; Core knows the fact and checks it (`_saved_stays`, `lost_just_it`).
@@ -4238,9 +4231,9 @@ sequenceDiagram
 - **Long notes** go in parts of 40,000 characters, one after another; nothing goes before the last part has ended. One look takes at most twenty things, and the rest wait for the next one.
 - **The search still knows the line.** `memory_search` answers from OpenClaw's index of the notes and does not wait for it to be refreshed; after a start of the gateway only the first search has it refreshed, and that one answers from the old index. So from a line's removal that member's turns get no `memory_search`: the plugin asks Core at each call, a turn that began before is refused too, and no answer from Core is a refusal. `memory_get` and `MEMORY.md` in the prompt read the files. Core asks the gateway's `memory.search` for the line itself, which has the index refreshed, two seconds after the removal and then every two seconds, after a minute every thirty. The search is on again (`notes_search_on`) once an answer comes from a refreshed index and has no such line in it, unless an equal one still stands in a note on purpose: about three seconds. That is kept on the line (`note_line.unfound_at`), so a restart goes on where it was. After ten minutes with a running gateway the owner is told (`notes_search_off`, once a week), and the search stays off. For somebody who left there is no agent to ask: their search is off when they return, until then.
 - **Undo** puts the lines back at the end of their files, a line named for two things with the last of the two undone, and never one that is there already. Lines of a note that cannot be written then wait for another undo. The lines are kept for that in `note_line`, written before the file is changed, so a crash loses none. A start of Core changes no note: it begins an unfinished look anew.
-- **When it does not work,** after three tries that end without an answer, or with more than ten lines in another member's notes, the row is `failed` and the asker hears once, in their own chat and outside quiet hours, that it may still come up. The first kind is tried again a day later, and so on. A note that cannot be read (not UTF-8, over 4 MB) counts as such a failure. The owner's status card counts such rows and stays good, since nothing is broken. A look waits while OpenClaw's own flush or review runs on that agent.
+- **When it does not work,** after three tries that end without an answer, or with more than ten lines in another member's notes, the row is `failed` and the asker hears once, in their own chat and outside quiet hours, that it may still come up. The first kind is tried again a day later, and so on. A note that cannot be read (not UTF-8, over 4 MB) counts as such a failure. The owner's status card counts such rows and stays good, since nothing is broken. A look waits while OpenClaw's own review runs on that agent.
 - **Told again:** somebody who tells Klepa the same thing after forgetting it makes a new fact. A look for the forgotten one that is still to come may take the new note's line out; the new fact stays.
-- **The talk begins anew** (`klepa_core/host/forgetreset.py`), because the running conversation still holds the thing: the model could bring it up, and a flush could note it once more. Once the notes are looked through, Core asks the gateway for `sessions.reset`, without a delete, of the chat's session and each topic's. Nothing said before reaches the model again, and the text stays on the disk; OpenClaw's own nightly reset would carry the last messages over. A session that is not there is not made, and the forget does not wait for it. What Klepa saved stays. Then the notes are looked through a second time.
+- **The talk begins anew** (`klepa_core/host/forgetreset.py`), because the running conversation still holds the thing: the model could bring it up. Once the notes are looked through, Core asks the gateway for `sessions.reset`, without a delete, of the chat's session and each topic's. Nothing said before reaches the model again, and the text stays on the disk; OpenClaw's own nightly reset would carry the last messages over. A session that is not there is not made, and the forget does not wait for it. What Klepa saved stays. Then the notes are looked through a second time.
 - **When:** at the chat's next quiet hour, day or night. Its last message is an hour old, no turn of it is live, none of its messages waits for an answer, and OpenClaw writes no note on that agent. A failed reset is tried again an hour later. One reset serves everything forgotten until then. It is written down, so a restart does not repeat it, and an undo before it drops it.
 - **A message on its way while the talk begins anew** (#859). OpenClaw's Telegram plugin puts the chat's last messages before a reply and before any message in Klepa's tab, back to the start of the session. It looks that start up when the message comes, and starts the turn 0.3 to 1.5 seconds later. So a message from just before the reset was over would bring the old messages into the new talk, and so would one from before the tab was bound again, for the tab's own session has no start at all. Core learns of a message only at its dispatch. There it reads when OpenClaw took it in (`received_at` in OpenClaw's table of updates, `ingress.read_received`) and compares that with the end of the chat's last reset (`ForgetReset.begun`; a forget's is in `core.db` too, as the gateway may run on while Core starts again) and with the time the plugin last bound the tab (`tab_bound_at`). What came before either gets no turn of OpenClaw's: Core runs it itself on the chat's session, with none of the plugin's messages (`old_context_left_out`). When the time cannot be read, that holds for every message of the ten minutes after.
 - **A session that was not there.** A chat's session goes missing only when Core's nightly job deletes one the gateway made (#766). With it goes the reset time that keeps earlier messages out, and the first prompt of the next one brings up to three of them back from the Telegram plugin's cache. So Core writes down what it deletes, before it does (`talk_absent`: agent, chat and topic, since when; at the first start with this table everything that could be missing). Once the chat had a message and is quiet again, Core lists the sessions. One that is there again is reset if something was forgotten since, and the notes are looked through once more for those things; else it is only struck off. Any reset of it strikes it off too.
@@ -5310,10 +5303,9 @@ flowchart LR
   migration live in `klepa_core/migrations/` and import nothing of Klepa's own (`tests/test_db.py` holds them to it),
   so a later change elsewhere never changes what an install that upgrades late gets (#262).
 - **A member's memory, live** (#494 part C). The scripted model reports the prompt tokens a test sets
-  (`FakeModel.prompt_tokens`): an answer at 25,000 of its 32,000 puts the session near compaction, so OpenClaw flushes
-  before the next turn, and one past 31,000 compacts. A flush by transcript size (`forceFlushTranscriptBytes`) aborts
-  on Telegram turns (the spike), so the tests never use it. The gates G1 (a turn's and a flush's prompt), G7 (every
-  request of a turn, a flush, a compaction's summary and a search passes the guard) and G8 (a flush's note found by
+  (`FakeModel.prompt_tokens`): an answer at 25,000 of its 32,000 puts the session near compaction, where OpenClaw
+  would have its flush, were it on, and one past 31,000 compacts. The gates G1 (a turn's prompt), G7 (every
+  request of a turn, a compaction's summary and a search passes the guard) and G8 (a note found by
   the member's fresh session, not by another member, and nothing real in the agent's stored transcript) are
   `test_g<n>_…` in `tests/test_gateway_live.py`. No test downloads the local search's files (`no_asset_download` in
   `tests/conftest.py`): a stand's search is keyword-only, as a family's without them. G5 (#515) runs on files fetched

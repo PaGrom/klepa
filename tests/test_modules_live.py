@@ -29,10 +29,8 @@ from klepa_core.modules.released import RELEASED
 from klepa_core.modules.store import RUNNING, ModuleStore
 from modules_kit import CONNECT, IMAP, serving, write_bundle
 from test_gateway_live import (  # noqa: F401 (two are fixtures)
-    FLUSH_TASK,
     RUNTIME,
     fake_model,
-    flush_note,
     gateway_rows,
     ready,
     stand,
@@ -163,31 +161,17 @@ async def test_the_text_is_nowhere_on_disk(stand_args, fake_model, tmp_path, pla
         assert [row[0] for row in query(live.cfg, "SELECT outcome FROM module_call")] == [OUTCOMES[place]]
 
 
-async def test_the_next_turn_and_a_flush_see_the_stub_only(stand_args, fake_model, tmp_path):  # noqa: F811
-    flushes = []
-    look_once = looking()
-
-    def script(request):
-        if FLUSH_TASK not in request.human:
-            return look_once(request)
-        if request.tool_results:
-            return fakemodel.Say("NO_REPLY")
-        flushes.append(request)
-        return fakemodel.Call("write", {"path": flush_note(request), "content": "- a note\n"})
-
-    fake_model.script = script
+async def test_the_next_turns_see_the_stub_only(stand_args, fake_model, tmp_path):  # noqa: F811
+    fake_model.script = looking()
     async with stand(stand_args, fake_model, before_start=with_module(tmp_path), kept=True) as live:
         await ready(live)
         await look(live)
         after = len(fake_model.raw)
-        for n in range(3):  # as in the flush test: the second answer's count puts the session near compaction
-            fake_model.prompt_tokens = 25000 if n == 1 else 10
+        for n in range(2):
             live.telegram.add_text(MEMBER, f"turn {n}")
             await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=90)
-        await wait_until(lambda: flushes, timeout=90)
         assert seen(fake_model, start=after) == []
         assert seen(fake_model, STUB, start=after)
-        assert STUB in json.dumps([str(message) for message in flushes[0].messages])
 
 
 async def test_the_other_member_is_not_shown_the_tool(stand_args, fake_model, tmp_path):  # noqa: F811
