@@ -228,6 +228,8 @@ FIXED: dict[str, Any] = {
     # completions that before_model_request never sees. Seen live on 2026.10.33 and 2026.12.16 (spike round 3, V4).
     "agents.defaults.utilityModel": "",
     "agents.defaults.contextInjection": "never",
+    # nor its preload of the dated notes after a typed /new or /reset: it would pass Core's gates of the notes (#1031)
+    "agents.defaults.startupContext.enabled": False,
     # Internal hooks (session-memory among them) and ACP: off, whatever OpenClaw's defaults become.
     "hooks.internal.enabled": False,
     "acp.enabled": False,
@@ -398,8 +400,8 @@ def reader_spaces(cfg: Config) -> tuple[str, ...]:
 
 
 # #494 part C: what a member's agent may call besides Core's tools; the adapter narrows it per run (instruction.py)
-# the flush's two (FLUSH_TOOLS), the search, and the answer in the step of a change (#789)
-MEMBER_TOOLS = ("read", "write", "memory_search", "memory_get", ANSWER_NOW)
+# the search, and the answer in the step of a change (#789). No file tool: Core alone writes the notes (#1031)
+MEMBER_TOOLS = ("memory_search", "memory_get", ANSWER_NOW)
 LLAMA_PLUGIN = "llama-cpp"
 
 
@@ -417,7 +419,9 @@ def _memory(settings: HostSettings) -> dict[str, Any]:
     embeddings."""
     values: dict[str, Any] = {
         "plugins.slots.memory": "memory-core",
-        "agents.defaults.compaction.memoryFlush.enabled": True,  # notes are written before a session is compacted
+        # #1031: Core writes the notes (daynotes.py). OpenClaw's own run before a compaction never came in real use, as
+        # a talk begins anew each night, and it read the whole talk, a compaction's summary of a letter too (#932)
+        "agents.defaults.compaction.memoryFlush.enabled": False,
         "memory.search.provider": "none",
     }
     assets = settings.memory_assets
