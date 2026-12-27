@@ -3632,7 +3632,7 @@ flowchart LR
     D --> A["the answer, with the button back"]
 ```
 
-- **The model decides nothing.** `modules_card` only sends the card, once for a message of the owner's. No other member has the tool, and a letter that made the model call it would bring a card and no change.
+- **The model decides nothing.** `modules_card` only sends the card, once for a message of the owner's. The tool's answer names what the card offers to add. No other member has the tool: one without links is told, when they ask for it, that the owner can turn it on (`not_theirs`, #1168). A letter that made the model call it would bring a card and no change.
 - **The button «Modules» is not spent by its own press** ([the list](#the-rules)). On an ordinary status message it goes with the others when Status or Pause is pressed there, and the answer brings a new one. It stands wherever Core has a host, and not in the HOLD of a restore; the links are in its list only where Core reads links at all. A pinned card without it, or with the older button «Links», gets it by itself. A press that Core was stopped at before it was done changes nothing and is not answered: the card shows how it stands. A button of an old card does what it says, on or off, whatever has changed since.
 - **The command** `klepa module on links --person WHO` does the same, and its answer carries the card.
 

@@ -47,7 +47,10 @@ def link_line(module: Installed, others: Sequence[str] = ()) -> str:
 
 
 def unlink_line(module: Installed) -> str:
-    return clean(f"{module.id}_unlink(): Deletes what the person linked. Only when they ask for it.")
+    return clean(
+        f"{module.id}_unlink(): Deletes what the person linked. Only when they ask for it. If they want another "
+        "account linked, it takes this one's place: tell them that and ask, and unlink only after their yes."
+    )
 
 
 def tool_lines(module: Installed) -> list[str]:
