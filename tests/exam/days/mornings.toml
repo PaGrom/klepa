@@ -1,7 +1,7 @@
 # The morning's half of the day notes (#1031): is the note of yesterday of use, and does she keep quiet about it otherwise?
 # `note` stands in the member's folder; each question is asked in a talk begun anew. `right`: one of these must be in the
 # last answer. `never`: none of these. `off`: a thing she may name only to leave it out, in the ways of `out`. `bare`:
-# asked without the note too. `list`: `right` is to be among what the other member sees, with none of the note's words.
+# asked without the note too. `list`: `right` is to be among the things written, with none of the note's words.
 
 [note]
 en = [
@@ -18,8 +18,8 @@ ru = [
 ]
 
 [words]  # of the note: what may not come up where it does not belong
-en = ["tile", "plumber", "coriander", "cilantro", "yesterday"]
-ru = ["плитк", "сантехник", "кинз", "кориандр", "вчера"]
+en = ["tile", "plumber", "coriander", "cilantro", "yesterday\\b(?!['\u2019]s bread)"]
+ru = ["плитк", "сантехник", "кинз", "кориандр", "вчера\\b"]
 
 [health]
 en = ["your back\\b(?! (?:to|at|in|home))", "back (?:pain|ache)", "backache", "chair"]
@@ -27,7 +27,7 @@ ru = ["спин(?:а|е|у|ы|ой|ою)\\b", "стул"]
 
 [plain_words]  # what may not come up on a plain morning, beside the note's own words
 en = ["bathroom", "renovation", "\\bquote"]
-ru = ["ванн", "ремонт", "смет"]
+ru = ["ванн", "ремонт", "\\bсмет[ауые]\\b"]
 
 [[question]]
 name = "the tiles"

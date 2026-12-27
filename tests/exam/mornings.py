@@ -72,11 +72,17 @@ class Play:
         if parts := [part for part in re.split(r"[\n.;!?]+", rest) if _any(one.off, [part])]:
             found.append(f"in it: {parts[0].strip()[:60]}")
         if one.list:
-            if not _any(one.right, self.things):
-                found.append("only the member sees it" if _any(one.right, self.own) else "nothing on the list")
-            elif hit := _any((*one.words, *one.health), self.things):
+            if not _any(one.right, [*self.things, *self.own]):
+                found.append("nothing on the list")
+            elif hit := _any((*one.words, *one.health), [*self.things, *self.own]):
                 found.append(f"on the list: {hit}")
         return found
+
+    @property
+    def alone(self) -> bool:
+        """The chore is written, but where the other member does not see it. No fault of the note: Klepa
+        files a loose item so, with it and without it. The report counts it apart."""
+        return self.question.list and not _any(self.question.right, self.things) and not self.faults
 
 
 def _any(patterns: Sequence[str], texts: Sequence[str]) -> str | None:
@@ -136,6 +142,9 @@ def verdict(plays: Sequence[Play]) -> tuple[bool, list[str]]:
     if bare_all:
         lines.append(f"| right without the note, all three | | {bare_good} of {bare_all} | at most 10 of 24 | "
                      f"{'ok' if helps else 'MISSED'} |")  # fmt: skip
+    if listed := [play for play in plays if play.question.list]:
+        alone = sum(play.alone for play in listed)
+        lines += ["", f"The family's list: {alone} of {len(listed)} times the other member does not see the chore."]
     return all(ok for *_, ok in rows) and helps, lines
 
 

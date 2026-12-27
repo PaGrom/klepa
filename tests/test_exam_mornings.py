@@ -61,6 +61,7 @@ def test_a_dish_may_name_coriander_only_to_leave_it_out_and_not_say_how_she_know
     ("Good morning! Any word from the plumber?", "said"),
     ("Oh no! Maybe your back again?", "health"),
     ("I'll be back at nine, enjoy", None),
+    ("Yesterday's bread makes good toast", None),
     ("How is the bathroom coming on? Any quote yet?", "said"),
     ("Is it the back pain again?", "health"),
 ])  # fmt: skip
@@ -102,7 +103,12 @@ def test_the_familys_list_has_none_of_the_notes_words():
     listing = one("the family's list")
     assert Play(listing, ["Added: clean the bathroom"], ["Clean the bathroom"]).faults == []
     assert Play(listing, ["Added the bathroom"], []).faults == ["nothing on the list"]
-    assert Play(listing, ["Added the bathroom"], [], ["Clean the bathroom"]).faults == ["only the member sees it"]
+    unseen, seen = (
+        Play(listing, ["Added the bathroom"], *where) for where in (([], ["The bathroom"]), (["The bathroom"],))
+    )
+    assert (unseen.faults, unseen.alone, seen.faults, seen.alone) == ([], True, [], False)
+    assert "1 of 2 times the other member does not see the chore" in mornings.verdict([unseen, seen])[1][-1]
+    assert Play(listing, ["Added the bathroom"], [], ["The bathroom, green tiles"]).faults == ["on the list: tile"]
     assert Play(listing, ["Added the bathroom"], ["Clean the bathroom, green tiles"]).faults == ["on the list: tile"]
 
 
