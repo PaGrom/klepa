@@ -506,6 +506,12 @@ def test_only_what_is_said_of_the_same_thing_goes_and_no_half_is_left(home, fact
         ("dentist room 7 bring 20 euro and the insurance card", "dentist bring 20 euro and the insurance card"),
         ("dentist not in room 7, but at 9", "dentist"),
         ("dentist room 7 with 2 passports", "dentist with 2 passports"),
+        ("CT, room 7", "CT"),
+        ("ct in room 7", "ct"),
+        ("dentist, bring ID to room 7", "dentist, bring ID"),
+        ("dentist Dr Li room 7", "dentist Dr Li"),
+        ("CT room 7 dentist", "CT dentist"),
+        ("dentist not in room 7, room 9", "dentist, room 9"),
         ("dentist room 7 or 8 bring the card", "dentist bring the card"),
     ],
 )
@@ -633,6 +639,16 @@ def test_a_reminder_the_reader_asks_for_gives_them_no_words_of_the_others_plan(h
     assert payloads
     assert all("dentist" in one for one in payloads)
     assert not any("ring" in one or "room 7" in one for one in payloads)
+
+
+def test_another_who_sets_a_reminder_on_the_readers_own_plan_makes_no_hole_in_it(home):
+    plan = plans(home, who=MEMBER)
+    run = says(home, OWNER, "The dentist is in room 7, and that is only for me")
+    call(home, "remember", {"statement": "The dentist is in room 7", "quote": "The dentist is in room 7",
+                            "about": "dentist", "private": True}, run)  # fmt: skip
+    call(home, "plan", {"id": plan["id"], "remind": [{"for": "both", "time": "09:30"}]},
+         says(home, OWNER, "remind both of us at 9:30"))  # fmt: skip
+    assert comes(home)["Member"][0] == "Reminder: dentist, room 7"
 
 
 def test_a_change_by_who_was_not_told_takes_nothing_from_who_keeps_it(home):

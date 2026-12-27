@@ -138,7 +138,8 @@ class Unsaid:
         if item is not None:
             source, fact = item["source"], item["fact_key"]
             at = min(at, _set_at(item)) if item["text"] == row["text"] else at
-            own = own and item["created_by"] == self.person  # "remind me too" gives nobody the words of another's plan
+            same = item["text"] == row["text"]  # "remind me too" gives nobody the words of another's plan
+            own = item["created_by"] == self.person and (own or same)
         own = own and source in (None, "person")
         return self.left(str(row["text"]), at, own=own, paper=source == "document", fact=fact)
 
@@ -498,9 +499,11 @@ def _same_number(part: str, number: _Number, one: _Unsaid, about_it: bool, *, on
 
 
 def _leads(word: re.Match[str]) -> bool:
-    """A word of one or two letters that leads to a number; the "no" of "no. 7" is not a "not"."""
-    low = normalize(word[0])
-    return low.isalpha() and len(low) < 3 and (low not in own_words("not") or word.string[word.end() :][:1] == ".")
+    """A small word of one or two letters that leads to a number, not a name ("Dr Li") nor a thing ("bring ID to"); the
+    "no" of "no. 7" is not a "not"."""
+    low = word[0]
+    small = low.isalpha() and low.islower() and len(low) < 3
+    return small and (low not in own_words("not") or word.string[word.end() :][:1] == ".")
 
 
 def _with_its_names(words: Sequence[re.Match[str]], start: int, end: int, one: _Unsaid) -> tuple[int, int]:
@@ -545,12 +548,15 @@ def _with_its_names(words: Sequence[re.Match[str]], start: int, end: int, one: _
     small = _small()
     while end < len(words) and (belongs(end) or one_number(end - 1)):
         end += 1
-    while start and (  # "br. 7", "iz sobe 7"
-        belongs(start - 1)
-        or one_number(start - 1)
-        or normalize(words[start - 1][0]) in small
-        or _leads(words[start - 1])
-    ):
+    led = False
+    while start:
+        word = words[start - 1]
+        if belongs(start - 1) or one_number(start - 1) or normalize(word[0]) in small:
+            led = led or normalize(word[0]) in small
+        elif led or not _leads(word):  # "br. 7", "iz sobe 7"
+            break
+        else:
+            led = True
         start -= 1
     return start, end
 
@@ -608,12 +614,16 @@ def _hangs_on(part: str, denied: bool) -> bool:
     if first is None or _says_something(part[first.end() :]):
         return False
     low = normalize(first[0])
-    return low in own_words("or") or (denied and (low not in day_glue()))
+    return low in own_words("or") or (denied and low not in day_glue() and not kinds_of(low))
 
 
 def _says_something(text: str) -> bool:
     empty = _small() | month_words().keys() | weekday_words()
-    return any(len(low) > 2 and low.isalpha() and low not in empty for low in _WORD.findall(normalize(text)))
+    more = empty | own_words("not") | own_words("or") | own_words("ends") | common_words()
+    return any(
+        low.isalpha() and (low not in empty if len(low) > 2 else len(low) == 2 and low not in more)  # "CT", "ID"
+        for low in _WORD.findall(normalize(text))
+    )
 
 
 def said_anew(
