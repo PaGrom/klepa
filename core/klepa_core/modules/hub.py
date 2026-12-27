@@ -367,7 +367,10 @@ class ModuleHub:
             links = ", ".join(f"{one}_link" for one in first)
             return ToolRefused(f"The account is not linked yet. First: {links}.", reason="module link")
         if name == "link" and any(one.id == module_id and one.connect for one in modules):
-            text = f"An account is linked already. To link another, first {module_id}_unlink."
+            text = (
+                "One account is linked, and there can be no second. Another takes the place of the one linked now: "
+                f"tell the person so and ask whether to go on. After their yes: {module_id}_unlink, then this again."
+            )
             return ToolRefused(text, reason="module link")
         names = f"There is no such tool. This person has: {', '.join(found)}." if found else "They have no modules."
         return ToolRefused(names, reason="module tool")
