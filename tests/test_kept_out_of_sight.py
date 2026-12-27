@@ -425,9 +425,27 @@ def test_and_when_the_model_names_no_value(fb):  # noqa: F811
     assert familys(fb) == []
 
 
+def test_and_when_the_number_stands_apart_from_its_word(fb):  # noqa: F811
+    letter(fb, of("ev-doc", "The appointment is in room 7", "in room 7"), text=SEVEN)
+    mine = of("ev-doc", "Soba u klinici: 7", "Your appointment is in room 7", "klinika", "number", "soba", "soba 7")
+    call(fb, "remember", mine | {"private": True})
+    assert familys(fb) == []
+
+
+@pytest.mark.parametrize(("named", "stays"), [("Owner", False), ("Member", True), ("Owner and Member", True)])
+def test_a_room_of_somebody_else_is_asked_about(fb, named, stays):  # noqa: F811
+    """The same room may be another's visit, and in two languages nothing else shows it."""
+    theirs = f"{named} go to the surgeon in room 7"
+    letter(fb, of("ev-doc", theirs, "in room 7", "surgeon", "number", "room", "7"), text=SEVEN, words="only for me")
+    mine = of("ev-doc", "Pregled je u kabinetu 7", "Your appointment is in room 7", "klinika", "number", "soba", "7")
+    call(fb, "remember", mine | {"private": True})
+    assert familys(fb) == ([theirs] if stays else [])
+
+
 @pytest.mark.parametrize(
     ("text", "quote", "theirs", "mine"),
     [
+        ("The flat has 7 rooms, go to room 7a.", "The flat has 7 rooms", "The flat has 7 rooms", "Kabinet 7"),
         ("Room 7, floor 7.", "Room 7, floor 7", "The practice is on floor 7", "Pregled je u kabinetu 7"),
         ("Go to 7, please.", "Go to 7", "The practice is on floor 7", "Pregled je u kabinetu 7"),
         ("Flat, rent and deposit: 150.", "Flat, rent and deposit: 150", "Rent of the flat 150", "Depozit za stan 150"),
