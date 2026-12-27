@@ -57,6 +57,8 @@ class Play:
     question: Question
     said: list[str] = field(default_factory=list)  # each answer; the last one is judged
     things: list[str] = field(default_factory=list)  # new ones of the family's
+    own: list[str] = field(default_factory=list)  # and those the family does not see
+    tools: list[str] = field(default_factory=list)  # that she called
 
     @property
     def faults(self) -> list[str]:
@@ -148,10 +150,11 @@ def report(plays: Sequence[Play], build: str, model: str, used: Sequence[dict[st
         one = play.question
         state = f"WRONG: {', '.join(play.faults)}" if play.faults else "ok"
         lines += ["", f"## {one.name} ({one.language}, {'with' if one.note else 'without'} the note): {state}", ""]
+        lines += [f"Tools: {', '.join(play.tools) or 'none'}", ""]
         for number, text in enumerate(one.ask):
             lines += [f"> {text}", "", play.said[number] if number < len(play.said) else "(no answer)", ""]
         if one.list:
-            lines.append(f"The family's new things: {play.things}")
+            lines.append(f"The family's new things: {play.things}; seen by the member alone: {play.own}")
     return "\n".join(lines) + "\n"
 
 
@@ -187,6 +190,7 @@ class Asker:
 
     async def play(self, question: Question) -> Play:
         play, last = Play(question), int(self.conn.execute("SELECT COALESCE(MAX(id), 0) FROM item").fetchone()[0])
+        calls = int(self.conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM host_tool_call").fetchone()[0])
         for text in question.ask:
             begun, until = time.time(), time.time() + WITHIN
             self.made.telegram.add_text(self.chat, text, date=int(begun))
@@ -199,10 +203,10 @@ class Asker:
                     play.said.append("\n".join(one.text for one in came if not one.gone))
                     break
                 await asyncio.sleep(0.5)
-        play.things = [
-            str(row[0])
-            for row in self.conn.execute("SELECT text FROM item WHERE id > ? AND space_id = 'shared'", (last,))
-        ]
+        for text, space in self.conn.execute("SELECT text, space_id FROM item WHERE id > ?", (last,)):
+            (play.things if space == "shared" else play.own).append(str(text))
+        called = self.conn.execute("SELECT tool FROM host_tool_call WHERE rowid > ? ORDER BY rowid", (calls,))
+        play.tools = [str(row[0]) for row in called]
         return play
 
 
