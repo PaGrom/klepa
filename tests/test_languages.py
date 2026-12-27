@@ -19,15 +19,17 @@ from klepa_core.called import (
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.kept import day_word, span, timeless, times
 from klepa_core.knowledge import Said
-from klepa_core.locale import available_locales, load_locale
+from klepa_core.locale import NUMBERED, available_locales, load_locale
 from klepa_core.modules import card as card_module
 from klepa_core.modules.bundle import read_bundle
 from klepa_core.modules.card import Card
 from klepa_core.modules.desk import SHIPPED, ships
 from klepa_core.not_told import NOT_TOLD, without
 from klepa_core.search import find, index_names, index_pages
+from klepa_core.set_before import Unsaid
 from klepa_core.spaces import is_private_caption
 from klepa_core.still_says import gives_away, keeps_it_to_themselves, of_a_present, says_more
+from test_memory_tools import OWNER, call, turn
 from test_moved_by_a_filing import filing, texts, there
 from test_notice_after_chat import chat  # noqa: F401  (fixture)
 from test_plan_tools import box, mem  # noqa: F401  (fixtures)
@@ -1719,3 +1721,32 @@ def test_the_modules_card_as_the_owner_reads_it():
     assert ru("module_list_add_button", title="Погода") == "Добавить: Погода"
     assert ru("module_updated", title="Почта") == "Готово. Почта: обновлено."
     assert ru("module_card_now_mail_file") == "Теперь Клепа может открыть файл из письма, когда ты о нём спросишь."
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        ("стоматолог, кабинет 7", "стоматолог"),
+        ("стоматолог в 7 кабинете", "стоматолог"),
+        ("стоматолог, кабинет №7, взять полис", "стоматолог, взять полис"),
+        ("стоматолог, кабинет номер 7", "стоматолог"),
+        ("стоматолог, 7 этаж", "стоматолог, 7 этаж"),
+        ("стоматолог в 7:30", "стоматолог в 7:30"),
+        ("zubar, soba 7", "zubar"),
+        ("зубар у соби 7", "зубар"),
+        ("стоматолог у кабінеті 7", "стоматолог"),
+    ],
+)
+def test_a_plan_in_another_language_than_the_forgotten_fact_loses_the_number_too(mem, text, left):  # noqa: F811
+    """#1153: a letter's room stands in the family's memory in the letter's words, the plan in the person's."""
+    turn(mem, OWNER, "tells", "The dentist is in room 7", 10)
+    room = {"statement": "The dentist is in room 7", "quote": "The dentist is in room 7", "about": "dentist"}
+    fact = call(mem, "remember", room, "tells")["fact"]
+    turn(mem, OWNER, "forgets", "forget that", 11)
+    call(mem, "forget", {"item": fact}, "forgets")
+    assert Unsaid(mem[0].conn, "owner", mem[0].clock()).left(text, 0) == left
+
+
+def test_every_language_has_words_for_what_a_number_is_the_number_of():
+    for code in available_locales():
+        assert all(load_locale(code).own_words[kind] for kind in NUMBERED)

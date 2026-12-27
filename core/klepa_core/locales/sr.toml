@@ -746,6 +746,22 @@ little = [
 # in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;
 # not: one that is lost turns the fact round; ends: what is written after a number; secret: it is no family fact then
 [own_words]
+# what a number is the number of (#1039, #1153): the same kind in every language
+room = [
+    "soba", "sobi", "kabinet", "ordinacija", "sala", "kancelarija", "učionica",
+    "соба", "кабинет", "ординација", "сала", "канцеларија", "учионица",
+]
+floor = ["sprat", "спрат"]
+gate = ["izlaz", "gejt", "излаз", "гејт"]
+seat = ["sedište", "mesto", "седиште", "место"]
+platform = ["peron", "kolosek", "перон", "колосек"]
+carriage = ["vagon", "вагон"]
+row = ["red", "ред"]
+door = ["vrata", "ulaz", "врата", "улаз"]
+flat = ["stan", "стан"]
+house = ["kuća", "zgrada", "кућа", "зграда"]
+shelf = ["polica", "fioka", "ormarić", "полица", "фиока", "ормарић"]
+number = ["broj", "број"]
 me = [
     "ja", "mene", "me", "meni", "mi", "mnom", "moj", "moja", "moje", "moji", "mog", "moga", "mojoj", "mom", "mome",
     "mojim", "mojih", "moju", "ја", "мене", "ме", "мени", "ми", "мном", "мој", "моја", "моје", "моји", "мог", "мога",

@@ -311,6 +311,8 @@ def test_a_plan_that_never_said_it_is_not_named(home):
         ("dentist in room 7", "dentist"),
         ("room 7, dentist", "dentist"),
         ("dentist (room 7)", "dentist"),
+        ("dentist, office number 7", "dentist"),
+        ("dentist, floor 7", "dentist, floor 7"),
         ("dentist (room 7), take the bus", "dentist, take the bus"),
         ("dentist. Room 7. Take the bus", "dentist. Take the bus"),
         ("take the 7 bus to the dentist, room 7", "take the 7 bus to the dentist"),

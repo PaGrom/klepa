@@ -703,6 +703,19 @@ little = [
 # asks: what asks to remember and says nothing itself; knows: with a "not" it is a secret too;
 # others: who it is, a fact that names somebody must not say by itself
 [own_words]
+# what a number is the number of (#1039, #1153): the same kind in every language
+room = ["room", "office", "hall", "ward", "surgery", "classroom"]
+floor = ["floor", "storey"]
+gate = ["gate"]
+seat = ["seat"]
+platform = ["platform", "track"]
+carriage = ["carriage", "coach"]
+row = ["row"]
+door = ["door", "entrance"]
+flat = ["flat", "apartment"]
+house = ["house", "building"]
+shelf = ["shelf", "locker", "drawer"]
+number = ["number"]
 me = ["i", "me", "my", "mine", "myself"]
 you = ["you", "your", "yours", "yourself"]
 links = ["a", "an", "the", "is", "are", "am", "'s", "'re", "'m"]

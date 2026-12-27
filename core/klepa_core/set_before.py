@@ -26,9 +26,9 @@ from .still_says import (
     _beside,
     _called_so,
     _figures,
+    _one_label,
     _one_number,
     _one_word,
-    _same_word,
     _telling,
     _within,
     gives_away,
@@ -236,7 +236,11 @@ def _with_its_names(
         low = normalize(words[at][0])
         if any(called(low, name) for name in (*names, *one.thing)):
             return False
-        return low in days or (dated and low.isdigit()) or any(_same_word(low, name) for name in its if len(low) > 2)
+        return (
+            low in days
+            or (dated and low.isdigit())
+            or (len(low) > 2 and (low in own_words("number") or any(_one_label(low, name) for name in its)))
+        )
 
     def one_number(at: int) -> bool:
         """The word and the next are one number: "89,90", "18.01"."""

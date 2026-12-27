@@ -821,6 +821,19 @@ little = [
 # in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;
 # not: one that is lost turns the fact round; ends: what is written after a number; secret: it is no family fact then
 [own_words]
+# what a number is the number of (#1039, #1153): the same kind in every language
+room = ["кабинет", "каб", "комната", "ком", "зал", "аудитория", "палата", "класс"]
+floor = ["этаж", "эт"]
+gate = ["выход", "гейт"]
+seat = ["место"]
+platform = ["платформа", "путь", "перрон"]
+carriage = ["вагон"]
+row = ["ряд"]
+door = ["дверь", "подъезд", "вход"]
+flat = ["квартира", "кв"]
+house = ["дом", "корпус"]
+shelf = ["полка", "ячейка", "ящик", "шкафчик"]
+number = ["номер"]
 me = [
     "я", "меня", "мне", "мной", "мною", "мой", "моя", "моё", "мое", "мои", "моего", "моей", "моему", "моим", "моих",
     "моими", "моём", "моем", "мою",
