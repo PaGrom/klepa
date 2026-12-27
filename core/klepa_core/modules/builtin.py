@@ -48,18 +48,22 @@ LINKS = Builtin(
 )
 BUILTINS: Mapping[str, Builtin] = {LINKS.id: LINKS}
 
-# Of the owner alone, whether they have the links or not (#1112): it changes nothing, the press on the card does.
-LINKS_CARD = Builtin(
-    ENTRY,
-    "Links",
+# Of the owner alone, whether they have any or not (#1112, #1144): it changes nothing, a press on the card does.
+MODULES_CARD = Builtin(
+    "modules",
+    "Modules",
     "",
     {
         "card": {
             "class": "builtin",
-            "description": "When they want you to look at links for a member, or no longer: puts a card with buttons "
-            "in their service chat. Only their press there changes it.",
-            "logged": (),
-            "schema": {"type": "object", "properties": {}},
+            "description": "Puts a card in their service chat. all: they ask what modules there are. links: they want "
+            "links looked at for a member, or no longer. Only a press changes it.",
+            "logged": ("which",),
+            "schema": {
+                "type": "object",
+                "properties": {"which": {"type": "string", "enum": ["all", "links"]}},
+                "required": ["which"],
+            },
         }
     },
 )

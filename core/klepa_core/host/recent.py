@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 from ..originals import READABLE
 from ..processing.jobs import job_kind
+from .no_longer import left_of
 from .served import Item, clean, label
 
 KEEP = 3  # this many of the latest
@@ -104,7 +105,7 @@ class Recent:
         ).fetchone()
         if member is None:
             return ""
-        return self._started(telegram_id, member[0]) + self._files(telegram_id, member[0], member[1])
+        return self._started(telegram_id, member[0], member[1]) + self._files(telegram_id, member[0], member[1])
 
     def _files(self, telegram_id: int, name: str, person: str) -> str:
         """What the person sent, newest last, as far as it is theirs to see now."""
@@ -137,7 +138,7 @@ class Recent:
     def _before(self, ago: timedelta) -> str:
         return (datetime.fromtimestamp(self.clock(), UTC) - ago).isoformat()
 
-    def _started(self, telegram_id: int, name: str) -> str:
+    def _started(self, telegram_id: int, name: str, person: str) -> str:
         since = (datetime.fromtimestamp(self.clock(), UTC) - WITHIN).isoformat()
         rows = self.conn.execute(
             "SELECT idempotency_key, payload, created_at FROM outbound WHERE bot = 'family' AND origin = 'core' "
@@ -145,12 +146,17 @@ class Recent:
             "ORDER BY created_at DESC, id DESC",
             (telegram_id, since),
         ).fetchall()
-        started = [row for row in rows if str(row[0]).split(":", 1)[0] in STARTED][:KEEP]
-        lines = []
-        for key, payload, created_at in reversed(started):
-            text = _cut(_text(payload))
-            if not text:
+        started: list[tuple[str, str, str]] = []
+        for key, payload, created_at in rows:
+            if len(started) == KEEP:
+                break
+            if str(key).split(":", 1)[0] not in STARTED or not (text := _text(payload)):
                 continue
+            # what was forgotten since, or is kept from them since, is not said again from here (#1142)
+            if text := _cut(left_of(self.conn, person, str(key), text, str(created_at), self.clock())):
+                started.append((str(key), text, str(created_at)))
+        lines = []
+        for key, text, created_at in reversed(started):
             at = datetime.fromisoformat(created_at).astimezone(self.timezone).strftime("%Y-%m-%d %H:%M")
             press = self.conn.execute(
                 "SELECT action FROM button_action WHERE outbound_key = ? AND used_at IS NOT NULL "

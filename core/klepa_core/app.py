@@ -723,7 +723,7 @@ def _host(
     )
     adapter.notes_off = forgetting.notes_off  # #627: after a restore
     forgetting.alert = functools.partial(alerts.raise_, "notes_still_off")
-    adapter.searches = WebSearches(conn, events, zone=ZoneInfo(cfg.timezone))  # #63
+    adapter.searches = WebSearches(conn, events, zone=ZoneInfo(cfg.timezone), month=cfg.web_search_month)  # #63
     adapter.searchers = frozenset(cfg.searchers)
     egress = EgressProxy(cfg.host.proxy_port, cfg.gateway_egress, events, alerts=alerts)
     loops: list[tuple[str, Loop]] = [
@@ -789,7 +789,8 @@ def _modules(
         desk.on_drop, bot.on_module = hub.drop, desk.pressed
         if f"{LINKS.id}_look" in hub.builtins:  # Core reads links here: there is something to give (#1112)
             bot.on_own = desk.own_pressed
-            desk.offer_by_word(hub)
+        bot.on_modules = desk.list_pressed
+        desk.offer_by_word(hub)
         loops.append(("module_desk", desk.run))
     return loops
 

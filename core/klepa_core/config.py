@@ -146,6 +146,7 @@ class Config:
     source: Path | None = None  # the file it was read from: the owner's pick of a model is written back into it
     retention: RetentionConfig = RetentionConfig()
     service_in_family: bool = False  # one-bot mode: the service part lives in the family bot's System tab
+    web_search_month: int = 1000  # #638: the searches the household has in any 31 days
     web_search: tuple[str, ...] = ()  # #63: the people the owner turned web search on for; nobody by default
     # those of them who have it now: nobody while there is no key. Read once, with the config, so that the gateway's
     # config, its proxy and the turns never disagree
@@ -397,6 +398,14 @@ def _brave_key(data_dir: Path) -> Path:
     return _keys_dir(data_dir) / "brave.key"
 
 
+def _web_search_month(raw: object) -> int:
+    """[web_search] month = 1000 (#638): what the household may search in any 31 days."""
+    month = raw.get("month", 1000) if isinstance(raw, dict) else 1000
+    if isinstance(month, bool) or not isinstance(month, int) or month < 1:
+        raise ConfigError("web_search.month must be a whole number of searches, at least 1")
+    return month
+
+
 def _web_search(raw: object, members: tuple[Member, ...]) -> tuple[str, ...]:
     """[web_search] people = ["<person_id>", ...] (#63)."""
     if raw is None:
@@ -629,6 +638,7 @@ def load_config(path: Path) -> Config:
         week_summary_when_empty=week_when_empty,
         source=Path(path),
         web_search=web_search,
+        web_search_month=_web_search_month(raw.get("web_search")),
         searchers=web_search if web_search and _stored(_brave_key(data_dir)) else (),
     )
 

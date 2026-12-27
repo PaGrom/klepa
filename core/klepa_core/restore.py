@@ -37,6 +37,7 @@ from .gatekeeper.outbox import Outbox
 from .host import arrange
 from .host.agents import Agents
 from .host.sessions import RESTORE_MARK
+from .knowledge import newer_value
 from .locale import Locale
 from .matters import moment
 from .merge import resolve
@@ -269,14 +270,8 @@ def _apply(conn: sqlite3.Connection, entry: dict[str, Any]) -> str:
             conn.execute("UPDATE fact SET status = 'hidden' WHERE id = ?", (row["id"],))
             keeping.forgotten(conn, ident, time.time())
             return "applied"
-        if row["field_kind"] is not None and row["conflict_with"] is None:
-            newer = conn.execute(
-                "SELECT 1 FROM fact WHERE entity_id = ? AND field_kind = ? AND space_id = ? AND key != ? "
-                "AND superseded_by IS NULL AND status != 'hidden' AND conflict_with IS NULL",
-                (row["entity_id"], row["field_kind"], row["space_id"], ident),
-            ).fetchone()
-            if newer is not None:
-                return "kept"
+        if row["field_kind"] is not None and row["conflict_with"] is None and newer_value(conn, row) is not None:
+            return "kept"
         shown = "confirmed" if row["source_kind"] == "message" else "extracted"
         conn.execute("UPDATE fact SET status = ? WHERE id = ?", (shown, row["id"]))
         keeping.back(conn, ident)
