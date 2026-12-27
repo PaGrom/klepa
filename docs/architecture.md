@@ -3794,7 +3794,7 @@ flowchart LR
     ST --> HB
     M[model] -->|signed call| TL --> HB
     HB --> BI
-    subgraph box["sandbox-exec: one process for each module and person"]
+    subgraph box["sandbox-exec: one process for each module, person and account"]
         MP["the module's MCP server<br>Core's Python"]
     end
     HB <-->|stdin, stdout| MP
@@ -3878,6 +3878,51 @@ sequenceDiagram
 - **How the module gets it:** in its environment (`KLEPA_ADDRESS`, `KLEPA_APP_PASSWORD`), for that person's process only. It is not started with it: Core writes it as the first line of the process's stdin, and a few lines of Core's put it into the environment before the module's file runs. So it stands in no list of processes.
 - **When it ends:** the person asks to unlink, the module is turned off or removed, or the service refuses the sign-in later: then Core deletes the file, and Klepa tells the person and offers to link again. The app password itself lives on at Google or Yandex until the person deletes it there. Core cannot do that, so the answer to `<id>_unlink` has Klepa remind them, and say where. It matters for the known limit above too: once deleted at the service, bytes left in OpenClaw's database open nothing.
 
+### Several accounts of one person
+
+Code: `klepa_core/modules/accounts.py`, `several.py`, `_which` and `_from_all` in `hub.py` (#1173). A person may link up to five accounts to a module whose manifest says `several = true`, as `mail` does. Each has a number and is known to the person by its address.
+
+```mermaid
+flowchart LR
+    P["a person's call:<br>mail_search {text}"] --> H{"Core: which account?"}
+    H -->|"an id, 2-11.345"| A2["account 2"]
+    H -->|"account: an address"| A1["that one"]
+    H -->|"neither"| ALL["all, at the same time"]
+    A1 & A2 & ALL --> PR["for each account a process,<br>a sandbox and one server"]
+    PR --> M["one answer: a part for each account,<br>ids with their account's number"]
+```
+
+- **Numbers.** What was linked first is number 1, in `keys/modules/<id>/<person>.json` as ever; further ones are `<person>.<n>.json`, with a data folder of their own. A number that worked once is not given again, so an id from an old talk never leads into another mailbox. `module_account` (schema 67) has a row for each; no address and no secret stands there.
+- **Linking.** `<id>_link` stays on offer while there is room. The wait keeps the number its password was stored under, so a password sent twice, or one that is refused, concerns that account alone. An account that is linked already is not linked again.
+- **Calling.** Core puts the number before each id of an answer (not for number 1) and takes it away before the module sees it. Each account is asked with a call's 20 seconds. One that fails or is refused says so in its part, and the others answer. They share the length of one answer and one row of the log.
+- **What the module knows:** its own account, and nothing of the others. The model is told the addresses in the person's own turn; the owner's list of modules says only how many ("Anna (2 accounts)").
+- **A further file without a row** is of a try that Core's stop cut off, or of a database set back by a rollback or a restore. Core deletes it at its start, and after a try that was cut off asks for the password again. An older Core sees number 1 alone.
+
+### What is new
+
+`mail_search {new: true}` gives what came since the person was last told (#1174). Each account has a mark: the last id and when.
+
+```mermaid
+sequenceDiagram
+    participant M as Model
+    participant C as Core
+    participant S as Mail module
+    participant T as Telegram
+    M->>C: mail_search {new: true}
+    C->>S: search {new: true}, _meta: after 11.340, asked_at, room
+    S-->>C: the newest, new: 7, newest: 11.352
+    Note over C: 11.352 is only pending
+    C-->>M: "New since Saturday 19:40: 7." and the mails
+    M->>T: the answer
+    T-->>C: it has arrived
+    Note over C: now 11.352 is the mark
+```
+
+- **The mark moves only when the model's own answer has reached the chat**, and was said after the call. Not with a turn that failed, words of failure, or a "one moment" from before. So at worst a mail is told twice, never missed. A part that was cut moves nothing.
+- **Never asked before**, or a mailbox that was numbered anew: the last 24 hours, or the time since they asked.
+- **Not new:** drafts and what they sent themselves, which Gmail keeps in the same folder. A mail with `List-Unsubscribe` is marked as a newsletter.
+- **For Core itself** `ModuleHub.news` gives the counts of each account, with no word of a mail. It moves no mark, and leaves out an account that is in use.
+
 ### The server of a mailbox
 
 A mailbox may be anywhere, so its server cannot stand in a manifest (#880). A module that says `server = "imap"` has Core find it (`klepa_core/modules/mailserver.py`), and the person confirm it. Their press is the permission: for that address and that server, for their own process of the module only.
@@ -3942,7 +3987,7 @@ flowchart TD
 
 ### Mail
 
-`mail_search` finds mails by words, sender, day and unread; `mail_read` reads one, in parts of 10,000 characters. Nothing in the mailbox changes: the folder is opened with `EXAMINE`, so a mail Klepa read stays unread. `mail_file` gives the text of one attachment ([below](#files-in-a-mail)).
+`mail_search` finds mails by words, sender, day and unread, or [what is new](#what-is-new); `mail_read` reads one, in parts of 10,000 characters. Nothing in the mailbox changes: the folder is opened with `EXAMINE`, so a mail Klepa read stays unread. `mail_file` gives the text of one attachment ([below](#files-in-a-mail)).
 
 IMAP is no HTTP, so the module reaches its server by a port of Core's on this Mac (`klepa_core/modules/forward.py`), which leads to the server the person confirmed and nowhere else. At Gmail it reads all mail, elsewhere the inbox. The connection is encrypted from the module to the mail service: the forwarder sees no word of it.
 
