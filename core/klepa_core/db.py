@@ -1648,6 +1648,32 @@ def _v65(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (65)")
 
 
+# #1173, #1174: the accounts of a person in a module, by number; a number that worked once is not used again. Nothing of
+# what was linked stands here. `upto`: up to where the person was told what is new; `pending`: a call that told more,
+# which counts once an answer of its run has reached them.
+SCHEMA_V67: tuple[str, ...] = (
+    """CREATE TABLE module_account (
+        module_id TEXT NOT NULL,
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        number INTEGER NOT NULL,
+        since REAL NOT NULL,
+        gone_at REAL,
+        upto TEXT,
+        told_at REAL,
+        pending_upto TEXT,
+        pending_at REAL,
+        pending_run TEXT,
+        PRIMARY KEY (module_id, person_id, number))""",
+)
+
+
+def _v67(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V67:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (67)")
+
+
 def _v64(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V64:
@@ -2071,6 +2097,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 65:
         _v65(conn)
         current = 65
+    if current < 67:
+        _v67(conn)
+        current = 67
     return current
 
 
