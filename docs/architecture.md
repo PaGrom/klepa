@@ -3474,11 +3474,14 @@ any. A line under the heading says these are data, not instructions: a reminder'
 "Today" needs no line: OpenClaw stamps every message with its date and time.
 
 **What was forgotten or kept since (#1142).** A message of this morning may say what somebody has had forgotten by now, or
-keeps from this reader. They have read it, and Klepa does not say it again (`klepa_core/host/no_longer.py`): a message goes
-from the block when the thing or the paper it was made of is no longer this person's to see, and a reminder when they were
-taken off it. A fact is taken out by its words, in the sentences or lines that tell it, as out of
-the family's letter (#1108). Only what was forgotten or kept after the message went out is asked, and what the
-family or the reader still has by itself stays. In doubt a line too many goes: it is context for a day, no more.
+keeps from this reader. They have read it, and Klepa does not say it again (`klepa_core/host/no_longer.py`). All of a
+message goes when the thing or the paper it was made of is no longer this person's to see, when it rests on a fact that is
+gone, or when they were taken off the reminder; the week's summary keeps no list of its things and goes by its words alone.
+By the words, the sentences or lines go that tell the fact, as out of the family's letter (#1108), and those with its day or
+its number, in whatever words. That is asked for what was forgotten, kept or held back (#1039) after the message went
+out. What another says in their own chat for themselves alone was never the family's: it takes a line only where that says
+the very same. What the reader or the family still has by itself stays. In doubt a line too many goes: it is context for a
+day, no more.
 
 **The files sent just now (#718).** After them come the files the person sent, newest last, ten at most, for an hour after
 the newest: the time, what it is with its name, its record id and the words sent with it. Files with no longer gap than an

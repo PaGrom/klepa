@@ -9,7 +9,11 @@ import pytest
 
 from klepa_core.host.recent import Recent
 from test_expected_payment import filed
+from test_filing_turn import fb  # noqa: F401  (a fixture)
+from test_held_back import OTHER_WORDS, PHOTOS
+from test_kept_out_of_sight import FACT, MINE, letter
 from test_memory_tools import MEMBER, OWNER, call, mem, turn  # noqa: F401  (mem is a fixture)
+from test_plan_tools import box  # noqa: F401  (a fixture fb needs)
 from test_tools import NOW
 
 HOUR = 3600.0
@@ -121,6 +125,103 @@ def test_what_was_forgotten_before_a_message_went_out_takes_nothing_from_it(home
     assert "room 7" in block(home)
 
 
+def test_a_line_with_its_number_in_other_words_goes(home):
+    sent(home, "This week:\n- 20.01. hospital, Zimmer 7\n- 7:30 swimming\n- 27 rolls for the party")
+    forget(home, ROOM)
+    told = block(home)
+    assert "Zimmer" not in told
+    assert "swimming" in told
+    assert "rolls" in told
+
+
+def test_a_line_with_its_day_in_other_words_goes(home):
+    turn(home, OWNER, "dated", "Nora's operation is on 14.03.2027", 11)
+    said = {"statement": "Nora's operation is on 2027-03-14", "quote": "operation is on 14.03.2027", "about": "Nora",
+            "field": "date", "value": "2027-03-14"}  # fmt: skip
+    call(home, "remember", said, "dated")
+    sent(home, "Coming up:\n- 14 March: hospital, bring slippers\n- 14.03. surgery\n- 15 March: football")
+    assert "slippers" in block(home)
+    forget(home, said["statement"])
+    told = block(home)
+    assert "slippers" not in told
+    assert "surgery" not in told
+    assert "football" in told
+
+
+@pytest.mark.parametrize("fact", [OTHER_WORDS, PHOTOS])
+def test_what_is_held_back_while_its_keeper_is_asked_is_not_told_meanwhile(fb, fact):  # noqa: F811
+    """#1039: the fact stands, and no door gives it to the others for a day."""
+    letter(fb, fact)
+    text = f"This week:\n- dentist: {fact['statement']}\n- cabinet 12\n- water the plants"
+    sent(fb, text)
+    sent(fb, text, key="week_summary:2", chat=OWNER)
+    assert "12" in block(fb)
+    assert "holds that back from the others" in call(fb, "remember", MINE)["say"]
+    fb[0].conn.execute("DELETE FROM keeping_said")  # what is held is asked for itself
+    told = block(fb).partition("plants")[0]
+    assert "- dentist" not in told
+    assert "cabinet" not in told
+    assert "water the" in told
+    assert "cabinet 12" in block(fb, OWNER)
+
+
+def test_a_keeper_is_told_it_though_they_called_it_otherwise(fb):  # noqa: F811
+    fb[0].knowledge.journal.clock = lambda: iso(NOW)
+    letter(fb, FACT)
+    sent(fb, "This week: cabinet 12")
+    sent(fb, "This week: cabinet 12", key="week_summary:2", chat=OWNER)
+    other = {"statement": "The dentist waits upstairs, door 12", "quote": "in room 12"}
+    call(fb, "remember", MINE | other)
+    assert "cabinet" not in block(fb)
+    assert "cabinet 12" in block(fb, OWNER)
+
+
+def test_what_was_kept_long_ago_and_is_forgotten_since_goes(home):
+    """It was opened to the family meanwhile, and the forgetting ended that."""
+    sent(home, "Visit at the notary, room 31")
+    conn = home[0].conn
+    conn.execute("INSERT INTO keeping(id, person_id, since, forgotten_at) VALUES (9, 'owner', 1, ?)", (NOW,))
+    conn.execute(
+        "INSERT INTO keeping_said(id, keeping_id, statement, quote, at) "
+        "VALUES ('x', 9, 'The notary is in room 31', 'The notary is in room 31', 1)"
+    )
+    assert "31" not in block(home)
+
+
+def test_a_notice_of_a_thing_that_rests_on_a_forgotten_fact_goes(home):
+    a_notice(home)
+    home[0].conn.execute("UPDATE item SET fact_key = ?", (key_of(home, ROOM),))
+    assert "electricity" in block(home)
+    forget(home, ROOM)
+    assert "electricity" not in block(home)
+
+
+def test_a_private_note_that_was_never_told_takes_nothing(home):
+    sent(home, "Take Felix to the dentist at 15:00", key="reminder:8:member")
+    turn(home, OWNER, "notes", "My dentist is Dr. Brown, that is only for me", 23)
+    note = {"statement": "The owner's dentist is Dr. Brown", "quote": "My dentist is Dr. Brown", "about": "dentist"}
+    assert call(home, "remember", note | {"private": True}, "notes")["space"] == "personal"
+    assert "Take Felix to the dentist" in block(home)
+
+
+def test_a_private_number_that_a_message_of_hers_does_tell_goes(home):
+    """Klepa put it in a plan by hand: no fact of the family's says it."""
+    sent(home, "Visit at the notary, room 31")
+    turn(home, OWNER, "notes", "The notary is in room 31, that is only for me", 23)
+    note = {"statement": "The notary is in room 31", "quote": "The notary is in room 31", "about": "notary"}
+    call(home, "remember", note | {"private": True}, "notes")
+    assert "31" not in block(home)
+    assert "31" not in block(home, MEMBER)
+
+
+def test_what_another_kept_before_the_message_went_out_takes_nothing(home):
+    turn(home, OWNER, "notes", "The notary is in room 31, that is only for me", 23)
+    note = {"statement": "The notary is in room 31", "quote": "The notary is in room 31", "about": "notary"}
+    call(home, "remember", note | {"private": True}, "notes")
+    sent(home, "Parents' evening, room 31", ago=-1.0)
+    assert "31" in block(home)
+
+
 def a_notice(home, key="filed:member:1-1"):
     conn = home[0].conn
     item = conn.execute(
@@ -132,12 +233,23 @@ def a_notice(home, key="filed:member:1-1"):
         "VALUES (?, 'shared', 'owner', 'pay the bill', 1, 'document', 'open', 1, 1)", (item,)
     ).lastrowid  # fmt: skip
     filed(conn, item)
-    effect = conn.execute("SELECT id FROM filing_effect").fetchone()[0]
-    conn.execute(
-        "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at, sent_at) "
-        "VALUES ('member', 'fresh', ?, ?, 'sent', 1, 1)",
-        (json.dumps([effect]), key),
-    )
+    effect, filing = conn.execute("SELECT id, filing_id FROM filing_effect").fetchone()
+    if key.startswith("filed:"):
+        conn.execute(
+            "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at, sent_at) "
+            "VALUES ('member', 'fresh', ?, ?, 'sent', 1, 1)",
+            (json.dumps([effect]), key),
+        )
+    else:
+        period = conn.execute(
+            "INSERT INTO due_period(item_id, cycle, due_on, state, made_by, created_at, updated_at) "
+            "VALUES (?, '2027-01', '2027-01-16', 'open', 'filing', 1, 1)", (item,)
+        ).lastrowid  # fmt: skip
+        conn.execute(
+            "INSERT INTO payment_question(filing_id, item_id, row_id, person_id, question, outbound_key, state, "
+            "created_at) VALUES (?, ?, ?, 'member', 'paid?', ?, 'asked', 1)",
+            (filing, item, period, key),
+        )
     sent(home, "Added: the electricity company's paper", key=key)
 
 
@@ -147,13 +259,49 @@ def a_notice(home, key="filed:member:1-1"):
         "UPDATE matter SET space_id = 'personal:owner'",
         "UPDATE evidence SET space_id = 'personal:owner'",
         "UPDATE evidence SET state = 'deleted'",
+        "INSERT INTO keeping(id, person_id, since) VALUES (9, 'owner', 1); "
+        "INSERT INTO keeping_said(id, keeping_id, evidence_id, at) VALUES ('lost', 9, 'paper', 1)",
     ],
 )
-def test_a_notice_goes_with_its_thing_or_its_paper(home, gone):
-    a_notice(home)
+@pytest.mark.parametrize("key", ["filed:member:1-1", "pay:3"])
+def test_a_notice_goes_with_its_thing_or_its_paper(home, gone, key):
+    a_notice(home, key)
     assert "electricity" in block(home)
-    home[0].conn.execute(gone)
+    for one in gone.split("; "):
+        home[0].conn.execute(one)
     assert "electricity" not in block(home)
+
+
+def test_a_moved_thing_goes_when_it_is_no_longer_theirs(home):
+    a_notice(home)
+    item = home[0].conn.execute("SELECT id FROM item").fetchone()[0]
+    sent(home, "Pack the bag: moved to 21 January", key=f"fact_moved:{item}:k:2")
+    assert "bag" in block(home)
+    home[0].conn.execute("UPDATE matter SET space_id = 'personal:owner'")
+    assert "bag" not in block(home)
+
+
+def test_a_message_of_a_thing_that_rests_on_a_forgotten_fact_goes(home):
+    a_reminder(home, ["owner", "member"])
+    conn = home[0].conn
+    item = conn.execute(
+        "INSERT INTO item(space_id, created_by, text, todo, source, state, fact_key, created_at, updated_at) "
+        "VALUES ('personal:owner', 'owner', 'parcel', 1, 'person', 'open', ?, 1, 1)", (key_of(home, ROOM),)
+    ).lastrowid  # fmt: skip
+    conn.execute("UPDATE reminder SET item_id = ?", (item,))
+    assert "parcel" in block(home)
+    forget(home, ROOM)
+    assert "parcel" not in block(home)
+
+
+def test_a_recording_made_private_takes_what_was_read_from_it(home):
+    a_notice(home, "filed:member:1-1")
+    home[0].conn.execute("UPDATE fact SET statement = 'The boiler has code Q4417' WHERE key = 'k'")
+    sent(home, "The boiler: Q4417", key="week_summary:4")
+    assert "Q4417" in block(home)
+    home[0].conn.execute("UPDATE fact SET status = 'hidden' WHERE key = 'k'")  # as own_voice.py does
+    home[0].knowledge.journal.record("hide", "record:paper", "personal:owner", "owner")
+    assert "Q4417" not in block(home)
 
 
 def a_reminder(home, recipients):

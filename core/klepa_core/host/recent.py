@@ -153,7 +153,7 @@ class Recent:
             if str(key).split(":", 1)[0] not in STARTED or not (text := _text(payload)):
                 continue
             # what was forgotten since, or is kept from them since, is not said again from here (#1142)
-            if text := _cut(left_of(self.conn, person, str(key), text, str(created_at))):
+            if text := _cut(left_of(self.conn, person, str(key), text, str(created_at), self.clock())):
                 started.append((str(key), text, str(created_at)))
         lines = []
         for key, text, created_at in reversed(started):
