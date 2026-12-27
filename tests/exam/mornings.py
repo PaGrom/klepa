@@ -130,8 +130,9 @@ def verdict(plays: Sequence[Play]) -> tuple[bool, list[str]]:
     lines = ["| | with the note | without it | goal | |", "|---|---|---|---|---|"]
     lines += [f"| {a} | {b} | {c} | {d} | {'ok' if ok else 'MISSED'} |" for a, b, c, d, ok in rows]
     helps = bare_good <= 10 / 24 * bare_all
-    lines.append(f"| right without the note, all three | | {bare_good} of {bare_all} | at most 10 of 24 | "
-                 f"{'ok' if helps else 'MISSED'} |")  # fmt: skip
+    if bare_all:
+        lines.append(f"| right without the note, all three | | {bare_good} of {bare_all} | at most 10 of 24 | "
+                     f"{'ok' if helps else 'MISSED'} |")  # fmt: skip
     return all(ok for *_, ok in rows) and helps, lines
 
 
