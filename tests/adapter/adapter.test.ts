@@ -34,6 +34,7 @@ import {
   canonical,
   coreTool,
   failureKind,
+  limitSeconds,
   pressHandler,
   toolSignature,
   toolAllowed,
@@ -3692,6 +3693,48 @@ test("a refused request: Core decides whether the words of failure leave (#815)"
       } else {
         assert.equal(result?.payload?.text, "Sorry.");
         assert.deepEqual(of("turn_reply").map((m) => [m.error, m.error_kind, m.error_code]), [[true, "request", "string_above_max_length"]]);
+      }
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+const USED_UP = "You have hit your ChatGPT usage limit (plus plan). Try again in ~74 min.";
+
+test("a used-up usage limit is known by its words, with its end when they say it (#1164)", () => {
+  assert.equal(limitSeconds(USED_UP), 74 * 60);
+  assert.equal(limitSeconds("You have hit your ChatGPT usage limit."), 0);
+  assert.equal(limitSeconds("\u26a0\ufe0f The AI service needs a short break. Please try again in ~74 min."), 74 * 60);
+  for (const busy of ["The AI service needs a short break. Please try again in ~30s.", "HTTP 429: rate limit reached", "", undefined]) {
+    assert.equal(limitSeconds(busy), undefined);
+  }
+  assert.equal(failureKind(USED_UP), "rate_limit");
+});
+
+test("a turn that meets the used-up limit: Core decides whether the words of failure leave (#1164)", async () => {
+  const { clock, core, hooks, admit, cleanup } = sending();
+  try {
+    for (const [run, again] of [["limit-kept", true], ["limit-words", false]] as const) {
+      clock.again = again;
+      await admit(run, "333062");
+      core.seen.length = 0;
+      const ctx = { runId: run, conversationId: "telegram:333062" };
+      const error = { role: "assistant", stopReason: "error", errorMessage: USED_UP };
+      await hooks.agent_end({ success: true, messages: [{ role: "user", content: "hello" }, error] }, ctx);
+      // OpenClaw's own words for the person name no time
+      const payload = { text: "\u26a0\ufe0f The AI service needs a short break. Please try again shortly.", isError: true };
+      const result = (await hooks.reply_payload_sending({ payload, runId: run }, ctx)) as { cancel?: boolean; payload?: { text: string } } | undefined;
+      await settle();
+      const of = (type: string) => core.seen.filter((message) => message.type === type);
+      assert.deepEqual(of("turn_end").map((m) => [m.success, m.error_kind, m.limit_seconds]), [[false, "rate_limit", 74 * 60]]);
+      assert.deepEqual(of("turn_refused").map((m) => [m.run_id, m.error_code, m.limit_seconds]), [[run, undefined, 74 * 60]]);
+      if (again) {
+        assert.equal(result?.cancel, true);
+        assert.deepEqual(of("turn_reply"), []);
+      } else {
+        assert.equal(result?.payload?.text, "Sorry.");
+        assert.deepEqual(of("turn_reply").map((m) => [m.error_kind, m.limit_seconds]), [["rate_limit", 74 * 60]]);
       }
     }
   } finally {

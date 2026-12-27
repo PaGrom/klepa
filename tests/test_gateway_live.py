@@ -1040,6 +1040,35 @@ async def test_a_model_that_refuses_the_token_stops_the_host_with_an_alert(stand
         assert not live.cfg.channel_token_path.exists()
 
 
+async def test_a_used_up_usage_limit_stops_nobody_and_the_message_is_answered_later(stand_args, fake_model):
+    """#1164: a start in such an hour stood still until the owner pressed Resume, and who wrote had to write again."""
+    back = asyncio.Event()
+    words = "You have hit your ChatGPT usage limit (plus plan). Try again in ~1 min."
+
+    def script(request):
+        if not back.is_set():
+            return fakemodel.Fail(429, "usage_limit_reached", words)
+        return fakemodel.Say("OK" if "Klepa start check" in request.human else f"STUB: {request.human}")
+
+    fake_model.script = script
+    fake_model.answer_probes = False
+    async with stand(stand_args, fake_model) as live:
+        await wait_until(lambda: live.state() == "RUNNING", timeout=300)
+        await channel_open(live)
+        assert "STOPPED" not in [state["state"] for state in live.states()]
+        live.telegram.add_text(MEMBER, "what is on today?")
+        await wait_until(lambda: any("used up my answers" in text for text in live.sent()), timeout=60)
+        live.telegram.add_text(MEMBER, "are you there?")
+        await wait_until(lambda: events(live.cfg).count("turn_registered") >= 4, timeout=60)  # two probes, two turns
+        back.set()
+        await wait_until(lambda: sum("STUB:" in text for text in live.sent()) >= 2, timeout=300)
+        assert len([text for text in live.sent() if "used up my answers" in text]) == 1
+        assert not [text for text in live.sent() if "something broke" in text or "usage limit" in text]
+        alerts = [alert["params"]["text"] for alert in live.alerts.sent]
+        assert len([text for text in alerts if "usage limit is used up until" in text]) == 1
+        assert not [text for text in alerts if "got no answer" in text]
+
+
 async def test_a_turn_the_model_fails_gives_the_person_cores_words_and_the_owner_an_alert(stand_args, fake_model):
     """OpenClaw sends its English error to the chat whatever errorPolicy says; the person reads Core's text."""
 

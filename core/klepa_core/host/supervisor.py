@@ -12,6 +12,9 @@ States:
 
 RUNNING belongs to one boot of the gateway: a new boot_id passes the gate again. `mono` stops while the Mac
 sleeps, so a sleep never looks like a silent adapter.
+
+A usage limit of the account's that is used up is no state (host/limits.py): the gateway is RUNNING and sends, and only
+people's turns wait (`answers`).
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from ..events import EventLog
 from ..signing import canonical_json
 from .agents import MAIN
 from .ledger import after_pause
+from .limits import Limit, LimitWords, left
 from .queue import HostQueue
 
 log = logging.getLogger(__name__)
@@ -220,28 +224,49 @@ def _refusal(run: asyncio.Task[Any]) -> str | None:
 
 
 # The code OpenClaw appends to a failed run's message ("... | 401": its failover status for the provider's refusal).
-# A string code or none reads as silence (#540)
+# A string code or none reads as silence (#540), but for a limit's: that one proves that the provider answers (#1164)
 _STATUS = re.compile(r"\|\s*(\d{3})\s*$", re.MULTILINE)
 # OpenClaw's failover statuses as Core's kinds, as the plugin maps their reasons (index.ts): auth 401, auth_permanent
 # 403 and session_expired 410 are a sign-in; model_not_found 404 the model's own; the rest the provider's error
 _STATUS_KINDS = {"401": "auth", "403": "auth", "410": "auth", "404": "model"}
 
 
+_RATE_LIMIT = re.compile(r"\|\s*rate_limit_exceeded\s*$|needs a short break", re.MULTILINE)
+
+
+def _limit_left(answer: Mapping[str, Any] | None) -> int | None:
+    """What the model probe's failure says of the account's usage limit (`limits.left`)."""
+    if not isinstance(answer, Mapping):
+        return None
+    if isinstance(answer.get("error"), str):
+        return left(answer["error"])
+    errors = [p.get("text") for p in _payloads(answer) or [] if isinstance(p, Mapping) and p.get("isError") is True]
+    return next((seconds for seconds in map(left, errors) if seconds is not None), None)
+
+
+def _payloads(answer: Mapping[str, Any]) -> list[Any] | None:
+    result = answer.get("result")
+    payloads = answer.get("payloads", result.get("payloads") if isinstance(result, Mapping) else None)
+    return payloads if isinstance(payloads, list) else None
+
+
 def _model_outcome(answer: Mapping[str, Any] | None) -> str:
     """The model probe's outcome from the agent RPC's own answer (deliver: false): "ok" for a text that is no error,
-    "auth" for a run the provider refused for its sign-in, "model" for a missing model, "other" for another error,
-    "silent" for no answer. A failed RPC is the provider's answer only with OpenClaw's status in it: a call that timed
-    out stays silence."""
+    "auth" for a run the provider refused for its sign-in, "model" for a missing model, "limit" for a usage limit that
+    is used up, "other" for another error, "silent" for no answer. A failed RPC is the provider's answer only with
+    OpenClaw's status in it, or the words of a limit: a call that timed out stays silence."""
+    if _limit_left(answer) is not None:
+        return "limit"
     if isinstance(answer, Mapping) and isinstance(answer.get("error"), str):
-        status = _STATUS.search(answer["error"].rsplit(" failed: ", 1)[-1])
+        told = answer["error"].rsplit(" failed: ", 1)[-1]
+        status = _STATUS.search(told)
         if status is None:
-            return "silent"
+            return "rate_limit" if _RATE_LIMIT.search(told) is not None else "silent"
         return _STATUS_KINDS.get(status.group(1), "other")
     if not isinstance(answer, Mapping):
         return "silent"
-    result = answer.get("result")
-    payloads = answer.get("payloads", result.get("payloads") if isinstance(result, Mapping) else None)
-    if not isinstance(payloads, list) or not payloads:
+    payloads = _payloads(answer)
+    if not payloads:
         return "silent"
     if any(isinstance(p, Mapping) and p.get("isError") is True for p in payloads):
         return "other"
@@ -338,6 +363,10 @@ class Supervisor:
         self._channel_failures = 0  # starts of the channel that failed in a row
         self._channel_retry_at = float("-inf")
         self.skip_old: Callable[[float, float], int] | None = None  # Skipped.at_resume (host/skipped.py)
+        self.limit = Limit(conn)  # #1164: the account's usage limit, while it is used up
+        self.limit_words: LimitWords | None = None
+        self._limit_seconds = 0  # what the last model probe that met it said
+        self._limit_look: asyncio.Task[str | None] | None = None
         self._channel_losses: deque[float] = deque()  # when the channel stopped by itself (monotonic)
         self.mono = mono
         row = conn.execute("SELECT value FROM host_setting WHERE key='paused'").fetchone()
@@ -498,6 +527,18 @@ class Supervisor:
         if host_message_id == self.model_probe_id and self._model_reply is None:
             self._model_reply = (ok, kind or "other")
 
+    def limit_used_up(self, seconds: int) -> None:
+        """The provider said that the account's usage limit is used up, to the gate or to a turn (`Limit.used_up`)."""
+        if not self.limit.used_up(seconds):
+            return
+        self.events.log("model_limited", {"minutes": seconds // 60})
+        if self.limit_words is not None:
+            self.limit_words.owner()
+
+    def model_answered(self) -> None:
+        """A turn got its answer: a limit that was used up may be back."""
+        self.limit.look_soon()
+
     def pause(self) -> None:
         """The owner's Pause (spec 9.5): HOLD until Resume, across restarts too."""
         if not self.paused:
@@ -528,13 +569,17 @@ class Supervisor:
         self._repairing = None
         if self._stopped:
             self._start_wanted = True  # a gateway Core stopped is started again
-        self.conn.execute(  # what the pause held is replayed: its ten minutes start now (review of 1b-3)
+        self._spooled_anew(time.time())
+        self._set(GatewayState.STARTING, "resumed")
+
+    def _spooled_anew(self, now: float) -> None:
+        """What was held is replayed: its ten minutes start now (review of 1b-3)."""
+        self.conn.execute(
             "UPDATE host_message SET spooled_at = ? WHERE spooled_at IS NOT NULL AND answered_at IS NULL "
             "AND missed_at IS NULL AND replayed_at IS NULL "
             "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = host_message.id)",
-            (time.time(),),
+            (now,),
         )
-        self._set(GatewayState.STARTING, "resumed")
 
     # ---- decisions -----------------------------------------------------------------------------------------------
     def heartbeat_fresh(self) -> bool:
@@ -547,6 +592,11 @@ class Supervisor:
 
     def turns_blocked(self) -> bool:
         return self.state in (GatewayState.HOLD, GatewayState.STOPPED)
+
+    @property
+    def answers(self) -> bool:
+        """People's turns run: the gateway does, and the account's usage limit is not used up."""
+        return self.state is GatewayState.RUNNING and not self.limit.on
 
     @property
     def gave_up(self) -> bool:
@@ -586,6 +636,7 @@ class Supervisor:
             else:
                 await self._watch()
             await sleep_or_stop(stop, self.timing.tick)
+        self._drop_look()
         # Core stops: nothing polls the family bot until it is back, and its messages wait at Telegram (review I4)
         if self.channel.is_open and not await self._close_channel():
             await self.control.stop()
@@ -658,10 +709,50 @@ class Supervisor:
             self._crashes_told = None
             self._repaired("host_crashes_over" if self._owner_knows else None)
             self._owner_knows = False
+        if self.state is GatewayState.RUNNING and self.limit.on:
+            self._watch_limit()
         if self.paused and self.state is GatewayState.HOLD:
             await self._look_while_paused(now)
         if self.state in (GatewayState.HOLD, GatewayState.STOPPED) and self.on_hold is not None:
             self.on_hold()
+
+    def _watch_limit(self) -> None:
+        """#1164: whoever waits reads until when, and the model is asked whether the limit is back. Beside the loop, for
+        a model that takes its time must not keep the channel open behind a silent plugin."""
+        look = self._limit_look
+        if look is not None and look.done():
+            self._limit_look = None
+            outcome = None if look.cancelled() or look.exception() is not None else look.result()
+            until = self.limit.until
+            if outcome == "limit":
+                self.limit_used_up(self._limit_seconds)
+            elif outcome == "ok" or (outcome is not None and (until is None or self.limit.clock() >= until)):
+                self._limit_over()  # what else is wrong with the model, people's turns tell
+                return
+            else:
+                self.limit.look_later()
+        if self.limit_words is not None:
+            self.limit_words.people()
+        if self._limit_look is None and self.limit.due() and self.heartbeat_fresh():
+            ask = self._ask_model(self.boot_id, GatewayState.RUNNING)
+            self._limit_look = asyncio.get_running_loop().create_task(ask)
+
+    def _drop_look(self) -> None:
+        if self._limit_look is not None:
+            self._limit_look.cancel()
+            self._limit_look = None
+
+    def _limit_over(self) -> None:
+        """The limit is back: what waited for it is answered, as after the owner's Pause (`resume`)."""
+        self._drop_look()
+        with transaction(self.conn):
+            now = time.time()
+            since = self.limit.over()
+            if self.skip_old is not None:
+                self.skip_old(since, now)
+            after_pause(self.conn, since, now)
+            self._spooled_anew(now)
+        self.events.log("model_limit_over", {"minutes": int((now - since) // 60)})
 
     async def _look_while_paused(self, now: float) -> None:
         """No gate runs during the owner's Pause: it comes with Resume. What can be seen without a turn is looked at
@@ -902,7 +993,8 @@ class Supervisor:
             outcome = await self._ask_model(boot)
             if outcome is None:
                 return  # the state or the boot changed
-            if outcome in ("ok", "auth", "model"):  # a missing model does not come back by asking again
+            # a missing model does not come back by asking again, nor does a used-up limit within a start's time
+            if outcome in ("ok", "auth", "model", "limit"):
                 break
         if outcome == "auth":
             await self._fail("model_auth", alert="host_model_auth")
@@ -913,9 +1005,14 @@ class Supervisor:
         if outcome == "silent":
             await self._fail("model_silent")  # a person would meet silence: the hold text is better
             return
+        if outcome == "limit":  # the way to the model works, and she goes on by herself once it is back (#1164)
+            self._drop_look()  # one from before this start says nothing new
+            self.limit_used_up(self._limit_seconds)
+        elif self.limit.since is not None:
+            self._limit_over()
         if outcome == "model" and self.on_model_gone is not None:
             self.model_gone()
-        elif outcome != "ok" and self.alerts is not None:
+        elif outcome not in ("ok", "limit") and self.alerts is not None:
             # The model path works and the provider refuses: the host runs, and people get Core's apology for each
             # message until the provider answers again, without waiting for the owner's Resume.
             self.alerts.raise_("host_model_unavailable", reason=outcome)
@@ -1012,16 +1109,16 @@ class Supervisor:
         finally:
             self._end_probe("probe", run)
 
-    async def _pause(self, seconds: float, boot: str | None) -> bool:
+    async def _pause(self, seconds: float, boot: str | None, state: GatewayState = GatewayState.STARTING) -> bool:
         """Wait, unless the state or the boot changes first."""
         deadline = self.mono() + seconds
         while self.mono() < deadline:
-            if self.state is not GatewayState.STARTING or self.boot_id != boot:
+            if self.state is not state or self.boot_id != boot:
                 return False
             await asyncio.sleep(_GATE_STEP_SECONDS)
-        return self.state is GatewayState.STARTING and self.boot_id == boot
+        return self.state is state and self.boot_id == boot
 
-    async def _ask_model(self, boot: str | None) -> str | None:
+    async def _ask_model(self, boot: str | None, state: GatewayState = GatewayState.STARTING) -> str | None:
         """One model probe: "ok", the kind of the model's error, "silent" after the probe's budget, "refused" when
         OpenClaw took none of its runs, or None when the state or the boot changed meanwhile."""
         self._model_reply = None
@@ -1030,13 +1127,13 @@ class Supervisor:
         run = self._issue_probe("model_probe", self.timing.model_probe)
         try:
             while self._model_reply is None:
-                if self.state is not GatewayState.STARTING or self.boot_id != boot:
+                if self.state is not state or self.boot_id != boot:
                     return None
                 if _refusal(run) == "not_admitted":  # the model was never asked (#706)
                     self.events.log("probe_refused", {"probe": "model", "reason": "not_admitted"})
                     if self.mono() + again >= until:
                         return "refused"
-                    if not await self._pause(again, boot):
+                    if not await self._pause(again, boot, state):
                         return None
                     again = min(2 * again, PROBE_AGAIN_MOST)
                     self._end_probe("model_probe", run)
@@ -1044,6 +1141,7 @@ class Supervisor:
                     run = self._issue_probe("model_probe", self.timing.model_probe)
                     continue
                 if run.done():  # the RPC answered before the plugin told how the turn ended
+                    self._limit_seconds = _limit_left(run.result()) or 0
                     return _model_outcome(run.result())
                 if self.mono() >= deadline:
                     return "silent"

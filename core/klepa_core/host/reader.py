@@ -129,6 +129,7 @@ class Reader:
         self.conn = conn
         self.queue = queue
         self.gate = gate
+        self.limited: Callable[[], bool] = lambda: False  # the account's usage limit is used up: nothing starts (#1164)
         self.reset = reset
         self.launch = launch  # each unit is a job of the gateway's agent RPC (1b-4)
         self.events = events
@@ -587,7 +588,9 @@ class Reader:
         return True
 
     def _may_issue(self) -> bool:
-        if not self.gate.may_release() or self.clock() < max(self.paused_until, self._busy_until):
+        if not self.gate.may_release() or self.limited():
+            return False
+        if self.clock() < max(self.paused_until, self._busy_until):
             return False
         live = self.conn.execute(  # a person's turn: registered or about to be
             "SELECT 1 FROM host_run WHERE expires_at > ? AND ended_at IS NULL "

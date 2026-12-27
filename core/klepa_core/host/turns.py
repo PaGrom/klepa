@@ -520,6 +520,27 @@ class TurnRegistry:
         )
         return message
 
+    def refused(self, run_id: str) -> None:
+        """The provider took the request of this run and refused it, and nobody has read so: its message is open again
+        for Core's own turn."""
+        # what the model was told of the message is known (`Replay._model_saw`)
+        self.conn.execute(
+            "UPDATE host_run SET reached_model_at = COALESCE(reached_model_at, ?) WHERE run_id = ?",
+            (self.clock(), run_id),
+        )
+        self.reopen(run_id)
+        self.once_more(run_id)
+
+    def once_more(self, run_id: str) -> None:
+        """Core's own run of a message brought no answer through no fault of the message's: its second one follows
+        (`Replay`, `FileTurns`)."""
+        if run_id.startswith(REPLAY_PREFIX):
+            self.conn.execute(
+                "UPDATE host_message SET replayed_at = NULL "
+                "WHERE id = (SELECT host_message_id FROM host_run WHERE run_id = ?)",
+                (run_id,),
+            )
+
     def tab_gone(self, run_id: str) -> bool:
         """#719: the tab the answer of a run Core made itself went to is gone, so nobody has it: its message is open
         again, also when the plugin told of the failed send first and it was left as it was (`leave`)."""
@@ -608,6 +629,15 @@ class TurnRegistry:
             f"SELECT 1 FROM host_message WHERE chat_id = ? AND message_id IN ({marks}) AND answered_at IS NULL "
             "AND missed_at IS NULL AND cancelled_at IS NULL LIMIT 1",
             (chat_id, *message_ids),
+        ).fetchone()
+        return row is not None
+
+    def waits_for_answer(self, run_id: str) -> bool:
+        """The run is of a person's message that still wants an answer."""
+        row = self.conn.execute(
+            "SELECT 1 FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? "
+            "AND m.kind IN ('text', 'attachment') AND m.missed_at IS NULL AND m.cancelled_at IS NULL",
+            (run_id,),
         ).fetchone()
         return row is not None
 

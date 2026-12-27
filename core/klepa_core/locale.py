@@ -30,6 +30,9 @@ TEXT_KEYS = (
     "album_left_shared",
     "failed",
     "hold",
+    "limited",  # #1164: the account's usage limit is used up; the owner's words are the service texts
+    "limited_open",
+    "limited_long",
     "closed_channel",  # #557: written to while OpenClaw's channel is closed
     "turn_failed",
     "turn_failed_owner",
@@ -273,6 +276,8 @@ TEXT_KEYS = (
     "workflow_summary_empty",
 )
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
+    "limited": ("until",),
+    "limited_long": ("until",),
     "forget_many": ("when", "lines"),
     "forget_many_button": ("lines",),
     "reminder_changed_by": ("who", "text", "when"),
@@ -462,6 +467,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "upgrade_done": ("version",),
     "upgrade_done_paused": ("version",),
     "upgrade_not_done": ("version", "log"),
+    "upgrade_limited": ("version", "until", "klepa", "config"),
     "upgrade_rolled_back": ("version", "previous", "since", "log"),
     "upgrade_stuck": ("version", "log", "klepa", "config"),
     "button_expired": (),
@@ -554,6 +560,8 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_tabs_unbound": (),
     "alert_host_model_auth": ("klepa", "config"),
     "alert_host_model_unavailable": ("reason",),
+    "alert_host_model_limited": ("until",),
+    "alert_host_model_limited_open": (),
     "alert_host_silent": (),
     "alert_host_slow": (),
     "alert_host_exited": (),

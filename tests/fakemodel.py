@@ -124,6 +124,7 @@ class Calls:
 class Fail:
     status: int  # what the provider answers instead: 401 for a token that stopped working, 529 when it is busy
     code: str | None = None  # the provider's own word for it (#815)
+    message: str = "refused by the test"
 
 
 # The error type a provider gives with each status: OpenClaw's report, and so the failure's kind, depends on it.
@@ -260,7 +261,7 @@ class FakeModel:
         if isinstance(decision, Fail):
             self.failed += 1
             kind = ERROR_TYPES.get(decision.status, "api_error")
-            error = {"error": {"message": "refused by the test", "type": kind, "code": decision.code}}
+            error = {"error": {"message": decision.message, "type": kind, "code": decision.code}}
             return web.json_response(error, status=decision.status)
         if isinstance(decision, (Call, Calls)):
             calls = []

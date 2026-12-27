@@ -30,9 +30,12 @@ from typing import Any, TypeGuard
 from zoneinfo import ZoneInfo
 
 from . import releases
-from .app import AlreadyRunning, acquire_lock
+from .app import AlreadyRunning, _own_gateway, acquire_lock
 from .config import Config, ConfigError, read_service_token
 from .events import utc_now_iso
+from .host import gatewaycall
+from .host.limits import used_up_until
+from .host.runtime import HostRuntimeError
 from .instance import label, program_root
 from .keys import ensure_private_dir
 from .macos import _load
@@ -54,6 +57,7 @@ STATE_VERSION = "state.version"  # host/runtime.py keeps it in the host folder
 LOCK_NAME = "upgrade.lock"
 LOG_NAME = "upgrade.log"
 BUILD_SECONDS = 1800.0  # Python, the locked dependencies and Core's wheel; a slow line takes long
+USAGE_SECONDS = 30.0  # the gateway asks the provider
 STOP_SECONDS = 60.0  # launchd's bootout gives Core 20 s before it kills it
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
@@ -318,6 +322,7 @@ class Outcome(StrEnum):
     CURRENT = "current"  # nothing newer than what runs
     FAILED_EARLY = "failed_early"  # the new version could not be made ready; Core was never stopped
     ROLLED_BACK = "rolled_back"
+    LIMITED = "limited"  # the model's usage limit is used up: it did not begin (#1164)
     STUCK = "stuck"  # the rollback failed too: the owner is needed at the Mac
 
 
@@ -441,6 +446,25 @@ def _download_installer(version: str, work: Path, get: Callable[[str], bytes]) -
     return path
 
 
+def _usage(cfg: Config) -> Mapping[str, Any]:
+    """What the running gateway says of the account's usage limits; it asks the provider, and no turn runs."""
+    return gatewaycall.call_blocking(_own_gateway(cfg), "usage.status", {}, seconds=USAGE_SECONDS)
+
+
+def _used_up_until(
+    cfg: Config, usage: Callable[[Config], Mapping[str, Any]], steps: _Steps, now: float
+) -> float | None:
+    """#1164: the new version's start gate asks the model, and people wait meanwhile: not while its limit is used up.
+    What cannot be told stops no upgrade, for the gate takes a used-up limit too."""
+    if cfg.host is None or cfg.host.model is None:
+        return None
+    try:
+        return used_up_until(usage(cfg), cfg.host.model.split("/", 1)[0], now)
+    except (HostRuntimeError, ConfigError, OSError) as exc:
+        steps(f"the model's usage limit could not be asked for: {type(exc).__name__}")
+        return None
+
+
 def upgrade(
     cfg: Config,
     config_path: Path,
@@ -451,6 +475,7 @@ def upgrade(
     run: Runner = _run,
     get: Callable[[str], bytes] = releases._get,
     send: Callable[..., bool | None] = _send,
+    usage: Callable[[Config], Mapping[str, Any]] = _usage,
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
     agents_dir: Path | None = None,
@@ -476,6 +501,12 @@ def upgrade(
             return Outcome.CURRENT
         steps(f"upgrade {current} -> {to}")
         owner = _Owner(cfg, send, steps)
+        until = _used_up_until(cfg, usage, steps, clock())
+        if until is not None:
+            at = cfg.locale.moment(datetime.fromtimestamp(until, ZoneInfo(cfg.timezone)))
+            steps(f"not begun: the model's usage limit is used up until {at}; Klepa {current} runs as before")
+            owner.tell("upgrade_limited", version=to, until=at)
+            return Outcome.LIMITED
         new_py = (venv or root / f"venv-{to}") / "bin" / "python"
         if venv is None:
             with tempfile.TemporaryDirectory(prefix="klepa-upgrade-") as work:
