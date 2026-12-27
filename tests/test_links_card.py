@@ -113,24 +113,24 @@ def hub(own):
 
 
 async def test_a_sentence_of_the_owners_brings_the_card_and_changes_nothing(own, hub):
-    assert "links_card()" in hub.part("owner")
+    assert "modules_card(" in hub.part("owner")
     for _ in range(2):  # the model tries the same message again: one card
-        said = await hub.call("owner", "run", "links_card", "{}", chat_id=OWNER, row_id=7)
+        said = await hub.call("owner", "run", "modules_card", '{"which": "links"}', chat_id=OWNER, row_id=7)
     assert "service chat" in said.text
     assert len([1 for _, item in own.sent() if "Member: off" in item["text"]]) == 1
     assert own.store.builtin_people("links") == []
 
 
 async def test_nobody_else_can_ask_for_the_card(own, hub):
-    assert "links_card" not in hub.part("member")
+    assert "modules_card" not in hub.part("member")
     with pytest.raises(ToolRefused):
-        await hub.call("member", "run", "links_card", "{}", chat_id=MEMBER, row_id=7)
+        await hub.call("member", "run", "modules_card", '{"which": "links"}', chat_id=MEMBER, row_id=7)
     assert own.sent() == []
 
 
 async def test_with_no_service_chat_the_model_hears_so(own, hub):
     own.conn.execute("DELETE FROM service_binding")
-    said = await hub.call("owner", "run", "links_card", "{}", chat_id=OWNER, row_id=7)
+    said = await hub.call("owner", "run", "modules_card", '{"which": "links"}', chat_id=OWNER, row_id=7)
     assert "no service chat" in said.text
 
 

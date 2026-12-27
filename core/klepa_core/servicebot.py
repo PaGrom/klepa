@@ -42,7 +42,8 @@ _UPGRADE_ACTION = "upgrade:"
 _LATER_ACTION = "upgrade_later:"
 OWN_ACTION = "own:"  # what is a part of Klepa (#1112): own:<entry> shows its card, own:<entry>:<on|off>:<person>
 MODULE_ACTION = "module:"  # a module's card (#635): module:<request>:<hash of what it showed>:<choice>
-MODULE_DETAILS = "more"  # the one choice that decides nothing: the card and its buttons stay
+MODULE_DETAILS = "more"  # the one choice that decides nothing: its button stays, also after another was pressed
+MODULES_ACTION = "modules:"  # what is installed (#1144): the list, or with an id behind it that module's details
 Rows = list[list[tuple[str, str]]]  # of buttons: label, action
 _LABEL_CHARS = 64
 STARTING_HELD_SECONDS = 60.0  # the "upgrading" line waits for the job to start, launchctl's own tries included
@@ -186,7 +187,9 @@ class ServiceBot:
         # A newer release (the installer design, section 6): offered once, and the owner's press starts the upgrade.
         self.on_upgrade: Callable[[str], None] | None = None
         # A module's card (#635): the desk takes the press and gives back what to tell the owner.
-        self.on_module: Callable[[str], Awaitable[str]] | None = None
+        self.on_module: Callable[[str], Awaitable[tuple[str, Rows]]] | None = None
+        # The list of the modules, with a button for each one's details (#1144).
+        self.on_modules: Callable[[str], Awaitable[tuple[str, Rows]]] | None = None
         # What is a part of Klepa and given to one person at a time (#1112): the same, with the buttons to put under it.
         # Set only where there is something to give.
         self.on_own: Callable[[str], Awaitable[tuple[str, Rows]]] | None = None
@@ -371,7 +374,7 @@ class ServiceBot:
                         return
             elif self._starting() or not (
                 card.starting
-                or self._lacks_links(card.key)
+                or self._lacks_button(card.key)
                 or card.slow != self.health.telegram_slow()
                 or (self.outbox.state(card.key) == "UNKNOWN" and self.clock() - self._edited_at >= CARD_AGAIN_SECONDS)
             ):
@@ -381,12 +384,22 @@ class ServiceBot:
         if self._card(chat_id) == card:  # nobody put another one meanwhile
             self._put_card(chat_id, text)
 
-    def _lacks_links(self, key: str) -> bool:
-        """The card was written by a Klepa that had no button for the links yet, or read none."""
-        if self.on_own is None:
+    def _standing_button(self) -> tuple[str, str] | None:
+        """Beside the status at any time: the modules, with the links among them (#1112, #1144)."""
+        if self.on_restore_done is not None:
+            return None
+        if self.on_modules is not None:
+            return self.cfg.locale.service_text("module_list_button"), MODULES_ACTION
+        if self.on_own is not None:
+            return self.cfg.locale.service_text("module_links_button"), f"{OWN_ACTION}links"
+        return None
+
+    def _lacks_button(self, key: str) -> bool:
+        """The card was written by a Klepa that had no such button yet, or another one."""
+        if (standing := self._standing_button()) is None:
             return False
-        asked = "SELECT 1 FROM button_action WHERE outbound_key = ? AND action LIKE ?"
-        return self.conn.execute(asked, (key, f"{OWN_ACTION}%")).fetchone() is None
+        asked = "SELECT 1 FROM button_action WHERE outbound_key = ? AND action = ?"
+        return self.conn.execute(asked, (key, standing[1])).fetchone() is None
 
     async def card_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -430,8 +443,8 @@ class ServiceBot:
         if rows is None:
             say = self.cfg.locale.service_text
             rows = [[(say(f"{action}_button"), action) for action in self._actions()]]
-            if self.on_own is not None and self.on_restore_done is None:
-                rows.append([(say("module_links_button"), f"{OWN_ACTION}links")])
+            if (standing := self._standing_button()) is not None:
+                rows.append([standing])
         buttons = [[(secrets.token_hex(16), label, action) for label, action in row] for row in rows]  # 128 bits each
         keyboard = [
             [{"text": label, "callback_data": callback_data(action_id)} for action_id, label, _ in row]
@@ -468,6 +481,20 @@ class ServiceBot:
         """The same with buttons: rows of (label, action)."""
         chat_id = owner_service_chat(self.conn, self.cfg)
         return chat_id is not None and self._send_with_buttons(key, chat_id, text, rows=rows)
+
+    async def _answer_press(
+        self,
+        key: str,
+        chat_id: int,
+        answers: Callable[[str], Awaitable[tuple[str, Rows]]] | None,
+        action: str,
+        nobody: str,
+    ) -> None:
+        text, rows = await answers(action) if answers is not None else (self.cfg.locale.service_text(nobody), [])
+        if rows:
+            self._send_with_buttons(key, chat_id, text, rows=rows)
+        else:
+            self.outbox.enqueue_text(key, chat_id, text)
 
     def _mark_alert(self, name: str) -> None:
         _mark(self.conn, name, self.clock())
@@ -733,13 +760,16 @@ class ServiceBot:
                 action = str(row["action"])
                 stays = action.startswith(MODULE_ACTION) and action.endswith(f":{MODULE_DETAILS}")
                 stays = stays or (action.startswith(OWN_ACTION) and action.count(":") == 1)
+                stays = stays or action.startswith(MODULES_ACTION)
                 expired = float(row["expires_at"]) <= self.clock()
-                # one press per message: its other buttons are spent with it, and all of them go grey (#183)
+                # one press per message: its other buttons are spent with it, and all of them go grey (#183), but for
+                # a module's details, which decide nothing (#1144)
                 claimed = 1
                 if not stays:
                     claimed = self.conn.execute(
-                        "UPDATE button_action SET used_at=? WHERE outbound_key=? AND used_at IS NULL",
-                        (utc_now_iso(), outbound_key),
+                        "UPDATE button_action SET used_at=? WHERE outbound_key=? AND used_at IS NULL "
+                        "AND (? OR action NOT LIKE ?)",
+                        (utc_now_iso(), outbound_key, expired, f"{MODULE_ACTION}%:{MODULE_DETAILS}"),
                     ).rowcount
                 valid = claimed > 0 and not expired
                 if not on_card and not stays:  # the card gets new ones with its text
@@ -747,6 +777,7 @@ class ServiceBot:
         else:
             self._rejected(sender)
         nobody = action.startswith(OWN_ACTION) and self.on_own is None  # Core reads no links now
+        nobody = nobody or (action.startswith(MODULES_ACTION) and self.on_modules is None)
         if on_card and (nobody or not valid):  # the card never keeps a dead button, it shows the status
             valid, action = True, "status"
         if valid and action.startswith((_UPGRADE_ACTION, _LATER_ACTION)):
@@ -756,19 +787,14 @@ class ServiceBot:
         elif valid and action.startswith(SET_ASIDE_ACTION):
             self._set_aside(action, action_id, int(chat["id"]))
         elif valid and action.startswith(MODULE_ACTION):
-            gone = self.cfg.locale.service_text("module_gone")
-            answer = await self.on_module(action) if self.on_module is not None else gone
             key = f"module:{action_id}:{callback['id']}" if stays else f"module:{action_id}"
-            self.outbox.enqueue_text(key, int(chat["id"]), answer)
+            await self._answer_press(key, int(chat["id"]), self.on_module, action, "module_gone")
+        elif valid and action.startswith(MODULES_ACTION):
+            key = f"modules:{action_id}:{callback['id']}"
+            await self._answer_press(key, int(chat["id"]), self.on_modules, action, "button_expired")
         elif valid and action.startswith(OWN_ACTION):
             key = f"own:{action_id}:{callback['id']}" if stays else f"own:{action_id}"
-            text, own_rows = self.cfg.locale.service_text("button_expired"), None
-            if self.on_own is not None:
-                text, own_rows = await self.on_own(action)
-            if own_rows:
-                self._send_with_buttons(key, int(chat["id"]), text, rows=own_rows)
-            else:
-                self.outbox.enqueue_text(key, int(chat["id"]), text)
+            await self._answer_press(key, int(chat["id"]), self.on_own, action, "button_expired")
         elif valid and action == "restore_done" and self.on_restore_done is not None:
             self.outbox.enqueue_text(
                 f"restore_left:{action_id}", int(chat["id"]), self.cfg.locale.service_text("restore_left")
