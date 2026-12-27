@@ -402,3 +402,51 @@ async def test_a_kill_while_a_card_is_withdrawn_tells_the_owner_nothing(own, mon
     own.stand.desk = own.stand.new_desk()
     await own.stand.desk.look()
     assert own.cfg_text("module_gone") not in [item["text"] for _, item in own.stand.sent()]
+
+
+async def old_card_and_a_newer_version(own):
+    own.install()
+    own.ship()
+    old = leave_own(own)
+    await own.stand.desk.look()
+    (own.shipped / "demo" / "server.py").write_text("newer")
+    own.later(days=1)
+    return old
+
+
+async def test_a_card_whose_request_cannot_be_deleted_stays_alive(own, monkeypatch):
+    old = await old_card_and_a_newer_version(own)
+    forget = own.stand.desk._forget
+
+    async def stuck(path):
+        if path.name == old:
+            own.stand.desk._stuck.add(old)
+        else:
+            await forget(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(own.stand.desk, "_forget", stuck)
+        await own.stand.desk.look()
+    own.stand.desk = own.stand.new_desk()
+    await own.stand.desk.look()
+    assert own.cfg_text("module_gone") not in [item["text"] for _, item in own.stand.sent()]
+    assert old in own.stand.requests()
+
+
+async def test_a_stop_after_the_request_is_deleted_tells_the_owner_nothing(own, monkeypatch):
+    old = await old_card_and_a_newer_version(own)
+    forget = own.stand.desk._forget
+
+    async def stopped(path):
+        await forget(path)
+        if path.name == old:
+            raise asyncio.CancelledError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(own.stand.desk, "_forget", stopped)
+        with pytest.raises(asyncio.CancelledError):
+            await own.stand.desk.look()
+    own.stand.desk = own.stand.new_desk()
+    await own.stand.desk.look()
+    assert own.cfg_text("module_gone") not in [item["text"] for _, item in own.stand.sent()]
+    assert len(own.stand.requests()) == 1  # the newer version's

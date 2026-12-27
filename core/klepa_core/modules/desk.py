@@ -324,6 +324,8 @@ class ModuleDesk:
         if request.name in self._pressed_now or self._card(request) != "waits":
             return
         await self._forget(request.folder)
+        if request.name in self._stuck:  # it could not be deleted: the card stays as it is
+            return
         key, chat_id = f"module_card:{request.name}:{request.modules[-1]}", owner_service_chat(self.bot.conn, self.cfg)
         self.bot.conn.execute(
             "UPDATE button_action SET used_at = ? WHERE outbound_key = ? AND used_at IS NULL", (utc_now_iso(), key)
