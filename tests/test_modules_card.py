@@ -10,9 +10,12 @@ from klepa_core.host.tools import ToolRefused
 from klepa_core.modules import desk as desk_module
 from klepa_core.modules.builtin import MODULES_CARD, builtin_lines
 from klepa_core.modules.bundle import digest, read_bundle
+from klepa_core.modules.card import OWN_MODULES
+from klepa_core.modules.desk import SHIPPED
 from modules_kit import ABOUT, CONNECT, write_bundle
 from test_links_card import new_hub
 from test_module_desk import LISTED, stand  # noqa: F401  the fixture
+from test_module_needs import build, install
 
 pytestmark = pytest.mark.usefixtures("core_db")
 
@@ -99,24 +102,10 @@ async def test_details_show_the_version_that_was_decided_on(desk):
     await desk.desk.look()
     details = desk.buttons()["Details"]
     before, _ = await desk.desk.pressed(details)
-    await desk.press("Update")
+    _, more = await desk.desk.pressed(desk.buttons()["Update"])
+    assert [label for [(label, _)] in more] == ["Details"]  # under the answer, by the clock of the same second
     after, _ = await desk.new_desk().pressed(details)  # after a restart too
     assert after == before
-
-
-async def test_details_of_all_that_came_together(desk, monkeypatch):
-    texts = ["the first", "the second"]
-    monkeypatch.setattr(desk.desk, "_details", lambda *_: _made(texts))
-    desk.ask()
-    await desk.desk.look()
-    details = desk.buttons()["Details"]
-    await desk.press("Only me")
-    said, _ = await desk.desk.pressed(details)
-    assert (desk.last(), said) == ("the first", "the second")
-
-
-async def _made(value):
-    return value
 
 
 async def test_a_press_is_answered_when_its_details_cannot_be_kept(desk, monkeypatch):
@@ -136,13 +125,11 @@ async def test_what_was_kept_for_details_goes_with_its_button(desk):
     await desk.desk.look()
     await desk.press("No")
     kept = desk.store.root / "_details"
-    [old] = kept.iterdir()
-    desk.now += 9 * 86_400
-    desk.ask("again")
     await desk.desk.look()
-    await desk.press("No")
-    [new] = kept.iterdir()
-    assert new.name != old.name
+    assert len(list(kept.iterdir())) == 1
+    desk.now += 9 * 86_400
+    await desk.desk.look()
+    assert list(kept.iterdir()) == []
 
 
 # ---- the answer after a press ----------------------------------------------------------------------------------------
@@ -214,37 +201,37 @@ async def test_the_links_moved_in_there(linked, service_tg, service_api):
 
 
 async def test_a_module_of_klepas_own_is_described_by_klepa(desk, monkeypatch):
-    text, _ = _card_with(desk, monkeypatch, "weather")
+    text, _ = await _card_with(desk, monkeypatch, "weather")
     assert desk.cfg.locale.service_text("module_does_weather") in text
     assert "author" not in text.lower()
 
 
-def _card_with(desk, monkeypatch, module_id):
+async def _card_with(desk, monkeypatch, module_id):
     """The card with one module installed under this name, known as Klepa's own."""
     root = write_bundle(desk.tmp_path / "own", add=ABOUT, change=[('id = "demo"', f'id = "{module_id}"')])
     bundle = read_bundle(root, forbidden_hosts=())
     monkeypatch.setattr(desk_module, "RELEASED", {module_id: {digest(root)}})
     desk.store.stage([bundle])
     desk.store.install([(bundle, {"look": {"class": "query", "description": "Looks.", "schema": {}}})], ["owner"])
-    return desk.desk._list()
+    return await desk.desk._list()
 
 
 async def test_the_mail_without_files_is_not_said_to_open_them(desk, monkeypatch):
-    text, _ = _card_with(desk, monkeypatch, "mail")
+    text, _ = await _card_with(desk, monkeypatch, "mail")
     say = desk.cfg.locale.service_text
     assert say("module_does_mail") in text
     assert say("module_does_mail_files") not in text
     [module] = desk.store.all()
     newer = dataclasses.replace(module, tools={**module.tools, "file": {}})
     monkeypatch.setattr(desk.store, "all", lambda: [newer])
-    assert say("module_does_mail_files") in desk.desk._list()[0]
+    assert say("module_does_mail_files") in (await desk.desk._list())[0]
 
 
 async def test_a_strangers_words_stand_as_a_quotation(desk):
     desk.ask(add=ABOUT)
     await desk.desk.look()
     await desk.press("The whole family")
-    text, rows = desk.desk._list()
+    text, rows = await desk.desk._list()
     assert "The author writes: \u201c" in text
     assert "On for: Owner, Member" in text
     [[(_, action)]] = rows
@@ -258,15 +245,15 @@ async def test_one_that_is_off_for_everyone_and_one_whose_files_are_gone(desk):
     await desk.press("Only me")
     desk.do(action="off", module="demo", person="owner")
     await desk.desk.look()
-    [[(_, action)]] = desk.desk._list()[1]
-    assert "Off for everyone" in desk.desk._list()[0]
+    [[(_, action)]] = (await desk.desk._list())[1]
+    assert "Off for everyone" in (await desk.desk._list())[0]
     (desk.store.get("demo").bundle / "server.py").write_text("other")
-    assert "Demo" in desk.desk._list()[0]
+    assert "Demo" in (await desk.desk._list())[0]
     assert "gone or changed" in (await desk.desk.list_pressed(action))[0]
     desk.do(action="remove", module="demo")
     await desk.desk.look()
     assert (await desk.desk.list_pressed(action))[0] == desk.cfg.locale.service_text("module_unknown")
-    assert desk.desk._list() == (desk.cfg.locale.service_text("module_list_none"), [])
+    assert await desk.desk._list() == (desk.cfg.locale.service_text("module_list_none"), [])
 
 
 async def test_many_modules_still_fit_one_message(desk, monkeypatch):
@@ -275,7 +262,7 @@ async def test_many_modules_still_fit_one_message(desk, monkeypatch):
     await desk.press("Only me")
     module = desk.store.get("demo")
     monkeypatch.setattr(desk.store, "all", lambda: [module] * 60)
-    text, _ = desk.desk._list()
+    text, _ = await desk.desk._list()
     assert len(text) <= 4000
     assert "The author writes" not in text
     assert text.count("On for: Owner") == 60
@@ -347,14 +334,14 @@ async def test_what_can_be_added_stands_at_the_end(shipped):
     shipped.ask()
     await shipped.desk.look()
     await shipped.press("Only me")
-    text, rows = shipped.desk._list()
+    text, rows = await shipped.desk._list()
     does = shipped.cfg.locale.service_text("module_does_weather")
     assert text.endswith(f"On for: Owner\n\nCan be added:\n\nLookout\n{does}")
     assert rows == [[("Details: Demo", "modules:demo")], [("Add: Lookout", "modules:+weather")]]
 
 
 async def test_with_nothing_installed_it_still_says_what_can_be_added(shipped):
-    text, rows = shipped.desk._list()
+    text, rows = await shipped.desk._list()
     assert shipped.cfg.locale.service_text("module_list_none") in text
     assert "Can be added:" in text
     assert [label for [(label, _)] in rows] == ["Add: Lookout"]
@@ -373,7 +360,7 @@ async def test_add_brings_the_install_card_and_nothing_else(shipped, service_tg,
     assert len(shipped.sent()) == before + 1
     await pressed(shipped, service_tg, service_api, "Only me")
     assert shipped.store.people("weather") == ["owner"]
-    text, rows = shipped.desk._list()
+    text, rows = await shipped.desk._list()
     assert "Can be added" not in text
     assert [label for [(label, _)] in rows] == ["Details: Lookout"]
 
@@ -390,7 +377,7 @@ async def test_pressed_again_the_card_comes_anew_and_the_older_one_goes(shipped,
 
 
 async def test_what_was_added_meanwhile_or_never_came_with_klepa(shipped):
-    _, [[(_, action)]] = shipped.desk._list()
+    _, [[(_, action)]] = await shipped.desk._list()
     await shipped.desk.list_pressed(action)
     await shipped.press("Only me")
     said, _ = await shipped.desk.list_pressed(action)
@@ -407,3 +394,44 @@ async def test_one_that_cannot_be_started_is_told(shipped):
     said, _ = await shipped.desk.list_pressed("modules:+weather")
     assert said == shipped.cfg.locale.service_text("module_unusable")
     assert shipped.requests() == []
+
+
+# ---- what the review found -------------------------------------------------------------------------------------------
+def test_klepa_says_of_each_that_comes_with_her_what_it_does():
+    assert {folder.name for folder in SHIPPED.iterdir() if (folder / "plugin.json").is_file()} == OWN_MODULES
+
+
+@pytest.mark.parametrize("short", [False, True])
+async def test_a_stranger_that_calls_itself_klepas_own_is_told_from_it(desk, monkeypatch, short):
+    desk.ask(change=[('id = "demo"', 'id = "mail"'), ('title = "Demo"', 'title = "Mail (comes with Klepa)"')])
+    await desk.desk.look()
+    await desk.press("Only me")
+    if short:  # so many modules that only the shortest list fits
+        monkeypatch.setattr(desk_module, "fits", lambda text: False)
+    text, _ = await desk.desk._list()
+    assert "Mail (comes with Klepa)\nIt is a stranger's module.\nOn for: Owner" in text
+
+
+async def test_one_whose_files_changed_is_not_said_to_work(desk):
+    desk.ask()
+    await desk.desk.look()
+    await desk.press("Only me")
+    [module] = desk.store.all()
+    with (module.bundle / "module.toml").open("a", encoding="utf-8") as file:
+        file.write("# changed\n")
+    text, _ = await desk.desk._list()
+    assert desk.cfg.locale.service_text("module_lost", title="Demo") in text
+
+
+async def test_details_of_two_that_came_together(desk, tmp_path):
+    base = build(tmp_path / "given", "base")
+    await install(desk, base, build(tmp_path / "given", "top", {"base": ">=0.1,<1"}))
+    [name] = [path.name for path in (desk.store.root / desk_module.DETAILS).iterdir()]
+    first, second = desk.desk._kept_details(name)
+    assert "The base" in first
+    assert "The top" in second
+    before = len(desk.sent())
+    [more] = desk.conn.execute("SELECT DISTINCT action FROM button_action WHERE action LIKE '%:more'").fetchall()
+    said, _ = await desk.desk.pressed(more["action"])
+    assert (desk.last(), said) == (first, second)
+    assert len(desk.sent()) == before + 1

@@ -204,6 +204,7 @@ class ModuleDesk:
                 if path.name not in self._stuck and path.name not in self._pressed_now:
                     await self._look_at(path)
             await self._offer_an_update()
+            self._purge_details()
 
     async def pressed(self, action: str) -> tuple[str, Rows]:
         """The owner pressed a card's button; what to tell them, with which buttons. When Core is stopped in the middle
@@ -221,17 +222,15 @@ class ModuleDesk:
                     texts = await self._details(request, shown)
                     return self._told(name, texts) if texts else self._say("module_changed"), []
                 kept = await self._keep_for_later(request, shown)
-                was = self.store.get(request.modules[-1])
+                installed = False
                 try:
-                    text = await self._answer(request, shown, choice)
+                    text, installed = await self._answer(request, shown, choice)
                 except Exception as exc:
                     self.events.log("module_install_failed", {"error": type(exc).__name__})
                     text = self._say("module_failed")
                 await self._forget(request.folder)
-                there = self.store.get(request.modules[-1])
-                done = there is not None and (was is None or was.installed_at != there.installed_at)
                 more = [[(self._say("module_more_button"), f"{MODULE_ACTION}{name}:{shown}:{MODULE_DETAILS}")]]
-                return text, more if done and kept else []
+                return text, more if installed and kept else []
         finally:
             self._pressed_now.discard(name)
 
@@ -268,14 +267,17 @@ class ModuleDesk:
             return []
 
     def _keep_details(self, name: str, texts: Sequence[str]) -> None:
-        """As long as a button lives; what is older goes."""
         folder = self.store.root / DETAILS
         folder.mkdir(mode=0o700, exist_ok=True)
-        for old in folder.iterdir():
-            if self.clock() - old.stat().st_mtime > BUTTON_TTL_SECONDS:
-                old.unlink()
         _write(folder / name, texts)
         os.utime(folder / name, (self.clock(), self.clock()))
+
+    def _purge_details(self) -> None:
+        """They live as long as a button."""
+        with contextlib.suppress(OSError):
+            for old in (self.store.root / DETAILS).iterdir():
+                if self.clock() - old.stat().st_mtime > BUTTON_TTL_SECONDS:
+                    old.unlink()
 
     def _kept_details(self, name: str) -> list[str]:
         try:
@@ -291,7 +293,7 @@ class ModuleDesk:
         module_id = action.removeprefix(MODULES_ACTION)
         try:
             if not module_id:
-                return self._list()
+                return await self._list()
             if module_id.startswith(ADD):
                 async with self._one:
                     return await self._add(module_id.removeprefix(ADD)), []
@@ -300,21 +302,23 @@ class ModuleDesk:
             self.events.log("module_list_failed", {"error": type(exc).__name__})
             return self._say("module_failed"), []
 
-    def _list(self) -> tuple[str, Rows]:
+    async def _list(self) -> tuple[str, Rows]:
         """Each module, what it does and for whom it is on, with a button for its details; the links among them, whose
         details are the card that turns them on and off. Then what comes with Klepa and is not installed."""
-        found = [
-            (module.title, self._does(module), self._on_for(self.store.people(module.id)), module.id)
-            for module in self.store.all()
+        modules = self.store.all()
+        said, more = await asyncio.to_thread(
+            lambda: ([self._does(one) for one in modules], self._not_installed({one.id for one in modules}))
+        )
+        actions = [(module.title, f"{MODULES_ACTION}{module.id}") for module in modules]
+        parts = [
+            ("\n".join([module.title, *mark]), does, self._on_for(self.store.people(module.id)))
+            for module, (mark, does) in zip(modules, said, strict=True)
         ]
-        actions = [(title, f"{MODULES_ACTION}{module_id}") for title, _, _, module_id in found]
-        parts = [(title, does, on) for title, does, on, _ in found]
         if self.bot.on_own is not None:
             title = self._say("module_links_button")
             parts.append((title, self._say("module_does_links"), self._on_for(self.store.builtin_people(LINKS.id))))
             actions.append((title, f"{OWN_ACTION}{LINKS.id}"))
         rows = [[(self._say("module_list_more_button", title=title), action)] for title, action in actions]
-        more = self._not_installed()
         rows += [
             [(self._say("module_list_add_button", title=bundle.title), f"{MODULES_ACTION}{ADD}{bundle.id}")]
             for bundle in more
@@ -330,9 +334,9 @@ class ModuleDesk:
 
         return text(True) if fits(text(True)) else text(False), rows
 
-    def _not_installed(self) -> list[Bundle]:
+    def _not_installed(self, there: Collection[str]) -> list[Bundle]:
         """What comes with Klepa, by the title the owner reads."""
-        there, found = self._there(), []
+        found = []
         for folder in sorted(SHIPPED.iterdir()):
             if folder.name not in there and (folder / "plugin.json").is_file():
                 with contextlib.suppress(BundleRefused, OSError):  # one bad folder does not hide the list
@@ -363,15 +367,20 @@ class ModuleDesk:
         names = [name for person_id, name in self.names.items() if person_id in people]
         return self._say("module_list_on", people=", ".join(names)) if names else self._say("module_list_off")
 
-    def _does(self, module: Installed) -> str:
-        """In one line. Of a stranger's module only its author can say so."""
-        if self._is_own(module):
-            return self._own_does(module.id, module.tools)
+    def _does(self, module: Installed) -> tuple[list[str], str]:
+        """What must stand under its title, whatever the title says; then in one line what it does, which of a
+        stranger's module only its author can say."""
+        mark = [] if self._is_own(module) else [self._say("module_card_details_stranger")]
         try:
-            about = read_bundle(module.bundle, forbidden_hosts=()).said(self.cfg.locale.code)
+            bundle = read_bundle(module.bundle, forbidden_hosts=())
         except (BundleRefused, OSError):
-            return ""
-        return self._say("module_card_author_says", text=about["does"]) if about else ""
+            bundle = None
+        if bundle is None or bundle.sha256 != module.sha256:
+            return [*mark, self._say("module_lost", title=module.title)], ""
+        if not mark:
+            return [], self._own_does(module.id, module.tools)
+        about = bundle.said(self.cfg.locale.code)
+        return mark, self._say("module_card_author_says", text=about["does"]) if about else ""
 
     def _own_does(self, module_id: str, tools: Collection[str]) -> str:
         files = "_files" if module_id == "mail" and "file" in tools else ""
@@ -405,7 +414,7 @@ class ModuleDesk:
         if which == "links" and self.bot.on_own is None:
             return Said("Klepa looks at no links in this home.")
         key = f"own_card:{which}:{row_id}"  # one card for a message, however often the model tries
-        text, rows = self._own_card(LINKS.id) if which == "links" else self._list()
+        text, rows = self._own_card(LINKS.id) if which == "links" else await self._list()
         if not self.bot.queued(key) and not (self.bot.ask(key, text, rows) if rows else self.bot.say(key, text)):
             return Said("There is no service chat yet, so the card cannot be shown.")
         if which == "all":
@@ -706,29 +715,31 @@ class ModuleDesk:
             choices.append("all")
         return [*choices, "no", MODULE_DETAILS], over
 
-    async def _answer(self, request: Request, shown: str, choice: str) -> str:
+    async def _answer(self, request: Request, shown: str, choice: str) -> tuple[str, bool]:
+        """What to say, and whether anything was installed."""
         if choice == "no":
-            return self._say("module_declined" if self.store.get(request.modules[-1]) is None else "module_kept")
+            said = "module_declined" if self.store.get(request.modules[-1]) is None else "module_kept"
+            return self._say(said), False
         try:
             bundles = await asyncio.to_thread(self._bundles, request)
             tools = _read_json(request.folder / _SHOWN)
         except (BundleRefused, RequestRefused):
-            return self._say("module_changed")
+            return self._say("module_changed"), False
         if not secrets.compare_digest(_hash(request, bundles, tools), shown):
-            return self._say("module_changed")
+            return self._say("module_changed"), False
         bundle = bundles[-1]
         if not self._still(bundles):
-            return self._say("module_needs_changed", title=bundle.title)
+            return self._say("module_needs_changed", title=bundle.title), False
         before = self.store.get(bundle.id)
         if choice == "update" and before is None:
-            return self._say("module_gone")
+            return self._say("module_gone"), False
         people = {"all": list(self.names), "me": [self.bot.owner.person_id]}.get(choice, [])
         new = [(one, tools[one.id]) for one in bundles]
         everyone = sorted({*people, *self.store.people(bundle.id)})
         modules = [described(one, its) for one, its in new]
         needed = self._needed(modules)
         if over := self._over([*modules, *needed], everyone):
-            return self._say("module_full", title=bundle.title) + "\n" + self._over_lines(over)
+            return self._say("module_full", title=bundle.title) + "\n" + self._over_lines(over), False
         cards = await asyncio.to_thread(self._cards, request, bundles, tools, self._there())
         await asyncio.to_thread(self.store.stage, bundles)
         needs_before = needs_of(bundle.id, self._there())
@@ -742,7 +753,7 @@ class ModuleDesk:
             text = "\n".join([self._say("module_updated", title=bundle.title), *cards[-1].now()])
         else:
             text = self._installed(bundle, choice, everyone, await asyncio.to_thread(ships, bundle))
-        return text + self._too([*modules[:-1], *needed]) + self._unneeded(needs_before)
+        return text + self._too([*modules[:-1], *needed]) + self._unneeded(needs_before), True
 
     async def _change(self, request: Request) -> str:
         """`on`, `off` and `remove` ask nothing: the owner typed them at the Mac. Each may run twice, after a crash."""
