@@ -14,7 +14,7 @@ from klepa_core.reminders import Reminders
 from klepa_core.week import Week
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
 from test_plan_tools import ZONE
-from test_tools import NOW
+from test_tools import NOW, read_as, store
 
 DAY = 86400.0
 NO_WORDS = "Reminder: something is set for this time, but I can no longer say what it is."
@@ -181,13 +181,13 @@ def test_what_somebody_asked_for_in_their_own_words_is_not_taken_by_what_another
 def test_a_secret_goes_with_the_words_around_it(home):
     """Half a sentence about a secret tells that there is one."""
     plans(home, "Pick up the ring in town. Bring the umbrella", people=("Member",))
-    run = says(home, OWNER, "Only for me: I am buying a ring")
-    call(home, "remember", {"statement": "Owner is buying a ring", "quote": "I am buying a ring", "about": "ring",
-                            "private": True}, run)  # fmt: skip
+    run = says(home, OWNER, "Only for me: I am giving Member a ring")
+    ring = {"statement": "Owner is giving Member a ring", "quote": "I am giving Member a ring", "about": "ring"}
+    call(home, "remember", ring | {"private": True}, run)
     assert comes(home)["Member"][0] == "Reminder: Bring the umbrella"
 
 
-def test_a_word_of_what_is_kept_is_enough(home):
+def test_what_says_most_of_what_is_kept_goes_too(home):
     """Its number is not all of a secret: of a kept thing the rest is not told either."""
     knows(home, "The clinic is in Ring Street 5", about="clinic")
     plans(home, "clinic: chemotherapy, take the bus")
@@ -199,23 +199,36 @@ def test_a_word_of_what_is_kept_is_enough(home):
     assert told["Member"][0] == "Reminder: clinic, take the bus"
 
 
-AFRAID = {"statement": "Owner is afraid of the dentist", "about": "Owner", "private": True,
-          "quote": "I am afraid of the dentist"}  # fmt: skip
-
-
-def test_what_the_family_knows_of_is_no_secret_when_somebody_keeps_a_word_about_it(home):
-    """Nobody may miss the dentist for what another says of the dentist in their own chat."""
-    knows(home, "The dentist takes no cards")
-    plans(home, "dentist, bring cash")
-    call(home, "remember", AFRAID, says(home, OWNER, f"only for me: {AFRAID['quote']}"))
-    assert comes(home)["Member"][0] == "Reminder: dentist, bring cash"
+@pytest.mark.parametrize(
+    ("kept", "text"),
+    [
+        ("I am afraid of the dentist", "take Felix to the dentist"),
+        ("I am afraid of the dentist", "dentist, bring cash"),
+        ("I owe Ann money", "pay the money for the flat"),
+        ("I owe Ann money", "money for the school trip"),
+        ("I do not like the school", "pick up Felix from school"),
+        ("My doctor says I am too heavy", "take Felix to the doctor"),
+        ("I am giving Member a bike for school", "pick up Felix from school"),
+        ("the dentist is not in room 7 any more", "bus 7 to school"),
+    ],
+)
+@pytest.mark.parametrize("about", [None, "dentist", "Owner"])
+def test_a_word_in_common_with_what_another_keeps_empties_no_reminder(home, kept, text, about):
+    """Nobody may miss the dentist for what somebody says of the dentist in their own chat."""
+    plans(home, text)
+    run = says(home, OWNER, f"only for me: {kept}")
+    fact = {"statement": kept.replace("I am", "Owner is"), "quote": kept, "private": True, "about": about}
+    call(home, "remember", {key: one for key, one in fact.items() if one is not None}, run)
+    assert comes(home)["Member"][0] == f"Reminder: {text}"
 
 
 def test_what_a_paper_told_all_of_them_stays_when_another_says_something_alone(home):
-    plans(home, "dentist, bring cash")
+    plans(home, "clinic: chemotherapy, take the bus")
     home[0].conn.execute("UPDATE item SET source = 'document'")
-    call(home, "remember", AFRAID, says(home, OWNER, f"only for me: {AFRAID['quote']}"))
-    assert comes(home)["Member"][0] == "Reminder: dentist, bring cash"
+    run = says(home, OWNER, "only for me: my chemotherapy is at the clinic")
+    mine = {"statement": "Owner's chemotherapy is at the clinic", "quote": "my chemotherapy is at the clinic"}
+    call(home, "remember", mine | {"about": "clinic", "private": True}, run)
+    assert comes(home)["Member"][0] == "Reminder: clinic: chemotherapy, take the bus"
 
 
 def test_words_given_to_the_plan_after_the_forgetting_stay(home):
@@ -225,6 +238,56 @@ def test_words_given_to_the_plan_after_the_forgetting_stay(home):
     run = says(home, OWNER, "call it dentist, room 7, new entrance")
     call(home, "plan", {"id": plan["id"], "text": "dentist, room 7, new entrance"}, run)
     assert comes(home)["Owner"][0] == "Reminder: dentist, room 7, new entrance"
+
+
+def test_the_same_words_given_again_by_the_person_are_said_again(home):
+    room = knows(home)
+    plan = plans(home)
+    forgets(home, room)
+    run = says(home, OWNER, "it is in room 7 after all, put that into the reminder")
+    call(home, "plan", {"id": plan["id"], "text": "dentist, room 7"}, run)
+    assert {one[0] for one in comes(home).values()} == {"Reminder: dentist, room 7"}
+
+
+def test_the_model_alone_does_not_give_the_words_back(home):
+    room = knows(home)
+    plan = plans(home)
+    forgets(home, room)
+    run = says(home, OWNER, "remind us at 11 instead")
+    call(home, "plan", {"id": plan["id"], "text": "dentist, room 7", "time": "11:00"}, run)
+    assert home[0].conn.execute("SELECT text_at FROM item").fetchone()[0] is None
+
+
+def test_a_plan_named_as_it_is_shown_keeps_its_words_for_who_kept_them(home):
+    room = knows(home)
+    plan = plans(home)
+    run = says(home, OWNER, "The dentist is in room 7, and that is only for me")
+    call(home, "remember", {"statement": "The dentist is in room 7", "quote": "The dentist is in room 7",
+                            "about": "dentist", "private": True}, run)  # fmt: skip
+    call(home, "forget", {"item": room}, run)
+    call(home, "plan", {"id": plan["id"], "text": "dentist", "time": "09:30"}, says(home, MEMBER, "make it 9:30"))
+    assert home[0].conn.execute("SELECT text FROM item").fetchone()[0] == "dentist, room 7"
+
+
+def test_a_reminder_that_waited_for_its_press_says_no_more_than_one_that_was_set(home):
+    """The question was asked before the forgetting, the press comes after it."""
+    room = knows(home)
+    run = says(home, OWNER, "what does the letter say?")
+    store(home[0].conn, "ev-letter", "owner", "letter.pdf")
+    read_as(home[0].conn, "ev-letter", "Your visit to the dentist is on 18 January at 10.")
+    call(home, "get", {"id": "ev-letter"}, run)
+    remind = [{"for": "Member", "time": "10:00"}]
+    call(home, "plan", {"text": "dentist, room 7", "date": "2027-01-18", "remind": remind}, run)
+    waits = home[0].conn.execute("SELECT * FROM pending_reminder").fetchone()
+    assert waits is not None
+    home[0].reminders.say_unsaid(older_than=0)
+    forgets(home, room)
+    home[0].ticking.now += 60
+    button = (
+        home[0].conn.execute("SELECT * FROM button_action WHERE action LIKE ?", (f"%{waits['action_id']}",)).fetchone()
+    )
+    assert home[0].reminders.pressed(button, "owner")
+    assert comes(home)["Member"][0] == "Reminder: dentist"
 
 
 def test_a_further_reminder_of_the_plan_brings_the_words_not_back(home):
@@ -311,7 +374,16 @@ def test_a_plan_that_never_said_it_is_not_named(home):
         ("dentist in room 7", "dentist"),
         ("room 7, dentist", "dentist"),
         ("dentist (room 7)", "dentist"),
-        ("dentist, office number 7", "dentist"),
+        ("dentist, room number 7", "dentist"),
+        ("dentist, room no. 7, bring the card", "dentist, bring the card"),
+        ("dentist, not room 7 but room 9", "dentist"),
+        ("dentist, room 7 or 8", "dentist"),
+        ("take bus 7 to room 7 at the dentist", "take bus 7 at the dentist"),
+        ("dentist room 7 at 7:30", "dentist at 7:30"),
+        ("dentist, room 7a", "dentist, room 7a"),
+        ("dentist, 7 pm", "dentist, 7 pm"),
+        ("dentist in 7 days", "dentist in 7 days"),
+        ("dentist (room 7), and at 9 the bank", "dentist, and at 9 the bank"),
         ("dentist, floor 7", "dentist, floor 7"),
         ("dentist (room 7), take the bus", "dentist, take the bus"),
         ("dentist. Room 7. Take the bus", "dentist. Take the bus"),
@@ -344,12 +416,13 @@ def test_a_number_goes_with_its_name_and_the_rest_stays(home, text, left):
          "dentist, 9 am"),
         ("The dentist is on 18 January 2027", {"field": "date", "value": "2027-01-18"}, "dentist, 18.01.", "dentist"),
         ("The fee of the dentist is 89,90 euro", {"field": "number", "what": "fee", "value": "89.90"},
-         "dentist, 89,90 euro in cash", "dentist, in cash"),
+         "dentist, 89,90 euro in cash", "dentist, cash"),
         ("The number of the dentist is 0176 1234567", {"field": "number", "what": "phone", "value": "0176 1234567"},
          "call the dentist, +49 176 123 45 67, about the tooth", "call the dentist, about the tooth"),
         ("The number of the dentist is 0176 1234567", {"field": "number", "what": "phone", "value": "0176 1234567"},
          "call the dentist +49 176 1234567", "call the dentist"),
-        ("The rent of the flat is 1.200,00 euro", {"field": "number", "what": "rent", "value": "1.200,00"},
+        ("The rent of the flat is 1.200,00 euro",
+         {"field": "number", "what": "rent", "value": "1.200,00", "about": "flat"},
          "pay for the flat, 1200 euro", "pay for the flat"),
     ],
 )  # fmt: skip
@@ -358,3 +431,63 @@ def test_words_days_and_sums(home, statement, more, text, left):
     at = home[0].ticking.now
     forgets(home, fact)
     assert set_before.Unsaid(home[0].conn, "owner", home[0].clock()).left(text, at) == left
+
+
+FEE = ("The fee of the dentist is 100 euro", {"field": "number", "what": "fee", "value": "100"}, "dentist")
+SWIMMING = ("Swimming is on 18 January 2027 at 15:30", {"field": "date", "value": "2027-01-18"}, "swimming")
+AT = ("Swimming is at 15:30", {"field": "other", "what": "hour", "value": "15:30"}, "swimming")
+DOSE = ("The dose of ibuprofen is 2 pills", {"field": "number", "what": "dose", "value": "2"}, "ibuprofen")
+STREET = ("The address of the dentist is Ring Street 5", {"field": "address", "value": "Ring Street 5"}, "dentist")
+VET = ("The vet is called Dr. Miller", {"field": "name", "value": "Dr. Miller"}, "vet")
+LETTERED = ("The dentist is in room 7a", {}, "dentist")
+CODE = ("The code of the gate is 4711", {"field": "number", "what": "code", "value": "4711"}, "gate")
+
+
+@pytest.mark.parametrize(
+    ("fact", "text", "left"),
+    [
+        (FEE, "take bus 100 to the airport", None),
+        (FEE, "take bus 100 to the dentist", None),
+        (FEE, "flight LH 100 to Rome", None),
+        (FEE, "drive 100 km to Ann", None),
+        (FEE, "dentist, 100 euro", "dentist"),
+        (FEE, "dentist, 100€ in cash", "dentist, cash"),
+        (AT, "the train leaves at 15:30", None),
+        (AT, "swimming at 15:30", "swimming"),
+        (SWIMMING, "collect the passport by 18 January", None),
+        (SWIMMING, "hand in the tax form before 18.01.2027", None),
+        (SWIMMING, "between 11 and 18 January: feed the cat", None),
+        (SWIMMING, "train to Ann 18.01. 9:40", None),
+        (SWIMMING, "swimming on 18 January, bring the towel", "swimming, bring the towel"),
+        (DOSE, "never more than 2 pills of ibuprofen", "ibuprofen"),
+        (DOSE, "ibuprofen 2 pills in the morning and 1 in the evening", "ibuprofen"),
+        (DOSE, "take 2 pills of ibuprofen after food", "ibuprofen after food"),
+        (DOSE, "2 pills of vitamin D", None),
+        (CODE, "gate code 4711 (or 4712)", "gate"),
+        (CODE, "code 4711", ""),
+        (STREET, "dentist, Ring Street 5", "dentist"),
+        (STREET, "dentist at Ring Street 5, bring cash", "dentist, bring cash"),
+        (STREET, "dentist, 5 minutes early", None),
+        (VET, "vet, Dr. Miller, bring the cat", "vet, bring the cat"),
+        (VET, "vet with the cat", None),
+        (LETTERED, "dentist, room 7a", "dentist"),
+        (LETTERED, "dentist, room 7", None),
+    ],
+)
+def test_only_what_is_said_of_the_same_thing_goes_and_no_half_is_left(home, fact, text, left):
+    statement, more, about = fact
+    key = knows(home, statement, about=about, **more)
+    at = home[0].ticking.now
+    forgets(home, key)
+    told = set_before.Unsaid(home[0].conn, "owner", home[0].clock()).left(text, at)
+    assert told == (text if left is None else left)
+
+
+def test_what_another_keeps_is_not_told_by_the_answer_to_a_forget(home):
+    room = knows(home)
+    plans(home, "dentist, room 7, pick up the ring")
+    ring = {"statement": "Owner is giving Member a ring", "quote": "I am giving Member a ring", "about": "ring"}
+    call(home, "remember", ring | {"private": True}, says(home, OWNER, "Only for me: I am giving Member a ring"))
+    done = forgets(home, room, who=MEMBER)
+    assert "from now on" in done["say"]
+    assert "ring" not in json.dumps(done)

@@ -715,10 +715,11 @@ def _one_few(rest: str) -> Callable[[int], str]:
 
 # CLDR plural categories for whole numbers: rule id -> (categories, rule).
 # #1039, #1153: what a number of few digits is the number of, one kind each: so two languages' words for it are one
-NUMBERED = ("room", "floor", "gate", "seat", "platform", "carriage", "row", "door", "flat", "house", "shelf")
+NUMBERED = ("room", "floor", "gate", "seat", "platform", "carriage", "row", "door", "flat", "house", "locker")
 OWN_WORDS = (
     *NUMBERED,
     "number",
+    "or",
     "me",
     "you",
     "links",

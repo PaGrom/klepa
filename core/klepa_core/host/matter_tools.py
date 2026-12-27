@@ -22,6 +22,7 @@ from ..called import asks, asks_for, called, is_name_of, is_of_noting, only_says
 from ..db import transaction
 from ..filing import still_closed
 from ..kept import timeless
+from ..knowledge import normalize
 from ..links.sent import ENTRY
 from ..locale import common_words
 from ..not_told import NOT_TOLD
@@ -381,6 +382,15 @@ MAYBE_PAID = (
 def _told_text(box: ToolBox, caller: Caller, item: sqlite3.Row) -> str:
     """An item's words for this caller, without what was forgotten or is kept from them since (#1153)."""
     return Unsaid(box.conn, caller.person_id, box.clock()).item(item) or NOT_TOLD
+
+
+def _said_anew(box: ToolBox, caller: Caller, text: str, shown: str) -> bool:
+    """Whether the person's own message gives a plan the words back that it was shown without: "it is in room 7 after
+    all". Its numbers, when it lost one."""
+    lost = set(re.findall(r"\w+", normalize(text))) - set(re.findall(r"\w+", normalize(shown)))
+    lost = {word for word in lost if any(ch.isdigit() for ch in word)} or lost
+    said = {word for one in _own_words(box, caller, ()) for word in re.findall(r"\w+", normalize(one))}
+    return bool(lost) and lost <= said
 
 
 def item_view(box: ToolBox, caller: Caller, item: sqlite3.Row) -> dict[str, Any]:
@@ -2381,7 +2391,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     silenced = params.get("remind") == [] and reminders.on_item(item)
     if silenced or any(row[name] and params.get(name) is False for name in ("nudge", "todo", "in_summary")):
         _not_by_a_mail(box, caller)  # open and silent is as good as closed
-    text = str(params.get("text") or row["text"]).strip()
+    text, shown = str(params.get("text") or row["text"]).strip(), _told_text(box, caller, row)
+    if _same_text(text, shown):  # named as this person was told of it: that is no new text (#1153)
+        text = str(row["text"])
+    anew = shown != row["text"] and "text" in params and _said_anew(box, caller, text, shown)
     _saved_stays(box, caller, str(row["text"]), text)
     rule = Rule.from_json(row["rule"]) if row["rule"] else Rule("once")
     new_rule: Rule | None = None  # another repeat: every reminder takes it in place (#597)
@@ -2632,6 +2645,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     hidden = hidden and (bool(params.get("private")) or into is not None)  # one of a private thing, or asked to be
     with transaction(box.conn):
         matters.update_item(box.conn, item, now, **fields)
+        if anew:
+            box.conn.execute("UPDATE item SET text_at = ? WHERE id = ?", (now, item))
         told = hidden and (not same_text or matter is not None)
         recording = tools.recording_too(box, caller, text) if told else None
         # a paper's month of a bill is no word of the bill itself, nor is its kind or its place
@@ -2645,7 +2660,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 "UPDATE reminder SET run_id = NULL WHERE item_id = ? AND run_id NOT LIKE 'move:%'", (item,)
             )
         box.conn.execute(  # one a press set under an older name keeps it, unless this call gives a new one
-            "UPDATE reminder SET text_at = CASE WHEN text = :text THEN text_at ELSE :now END, text = :text "
+            "UPDATE reminder SET text = :text, "
+            "text_at = CASE WHEN text = :text AND NOT :anew THEN text_at ELSE :now END "
             "WHERE item_id = :item AND state != 'cancelled' AND (:new OR text = :was) "
             "AND id NOT IN (SELECT value FROM json_each(:unasked))",  # nor one whose new words nobody asked for (#793)
             {
@@ -2653,6 +2669,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 "now": now,
                 "item": item,
                 "new": not same_text,
+                "anew": anew,
                 "was": str(row["text"]),
                 "unasked": json.dumps(sorted(unasked.words)),
             },

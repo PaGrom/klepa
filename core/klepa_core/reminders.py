@@ -234,6 +234,7 @@ class Reminders:
                 state = self.conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()[0]
                 if state != "open":
                     raise ItemOver("the thing was dropped") if state == "cancelled" else ItemDone("the thing is over")
+            made = item is None
             item = (
                 item
                 if item is not None
@@ -278,6 +279,10 @@ class Reminders:
                 ),
             )
             reminder = int(cursor.lastrowid or 0)
+            if since is not None:  # its words are those of the question the press answers (#1153)
+                self.conn.execute("UPDATE reminder SET text_at = ? WHERE id = ?", (since, reminder))
+                if made:
+                    self.conn.execute("UPDATE item SET text_at = ? WHERE id = ?", (since, item))
             comes: datetime | None = first
             if rule.kind != "once":
                 comes = self.to_come(self.conn.execute("SELECT * FROM reminder WHERE id = ?", (reminder,)).fetchone())
