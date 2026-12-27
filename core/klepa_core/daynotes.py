@@ -134,6 +134,12 @@ class DayNotes:
                     "UPDATE day_note SET state = 'cancelled', ended_at = ? WHERE person_id = ? AND lines IS NULL",
                     (self.clock(), person),
                 )
+                key = f"{TOLD}{person}:"  # a notice still to be sent has nothing to tell now
+                self.conn.execute(
+                    "UPDATE outbound SET state = 'FAILED', last_error = 'withdrawn', next_attempt_at = NULL "
+                    "WHERE state IN ('PENDING', 'RETRY_WAIT') AND substr(idempotency_key, 1, ?) = ?",
+                    (len(key), key),
+                )
             if self.journal is not None:  # a restore of an older snapshot must not undo a no
                 self.journal.record("unhide" if on else "hide", DAY_NOTES + person, "shared", person)
         self.begin()
@@ -147,7 +153,8 @@ class DayNotes:
     async def on_day(self, day: str) -> None:
         """The daily job: the last days with a talk that have no row yet are queued."""
         today = date.fromisoformat(day)
-        for person in self.people:
+        await self.tell(day)  # the Mac may have slept through the evening
+        for person in filter(self._wanted, self.people):
             if not self._told(person):
                 continue
             row = self.conn.execute("SELECT value FROM host_setting WHERE key = ?", (SINCE + person,)).fetchone()
@@ -162,12 +169,12 @@ class DayNotes:
                 )
 
     async def tell(self, day: str) -> None:
-        """An evening's job: who is to be told and was not has the notice sent, anew when the last one failed.
+        """An evening's job: who was not told yet has the notice sent, and anew when the last one may have failed.
         In quiet hours it waits for the morning."""
         for person in filter(self._wanted, self.people):
             if self.notice is None or self._agent(person) is None or self._told(person):
                 continue
-            if self._sent(person, "state != 'FAILED'") is None:
+            if self._sent(person, "state NOT IN ('FAILED', 'UNKNOWN')") is None:  # twice is milder than never
                 self.notice(person, f"{TOLD}{person}:{day}")
 
     def _sent(self, person: str, where: str) -> sqlite3.Row | None:
@@ -188,13 +195,16 @@ class DayNotes:
         sent = self._sent(person, "state = 'CONFIRMED'")
         if sent is None:
             return False
-        reached = repr(datetime.fromisoformat(str(sent["updated_at"])).timestamp())
+        reached = datetime.fromisoformat(str(sent["updated_at"])).timestamp()
+        since = self.conn.execute("SELECT value FROM host_setting WHERE key = ?", (SINCE + person,)).fetchone()
+        # a restore, or a place in the config taken away and given back, may have begun their days anew since
+        first = reached if since is None else max(reached, float(since[0]))
         with transaction(self.conn):
-            for key in (TOLD + person, SINCE + person):
+            for key, at in ((TOLD + person, reached), (SINCE + person, first)):
                 self.conn.execute(
                     "INSERT INTO host_setting(key, value) VALUES (?, ?) "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (key, reached),
+                    (key, repr(at)),
                 )
         self.events.log("day_notes_told", {})
         return True

@@ -627,6 +627,37 @@ def test_a_notice_on_its_way_is_not_sent_twice_and_one_that_failed_is_sent_again
     assert telling("2026-12-27 19:00") == [(OWNER, "FAILED"), (OWNER, "CONFIRMED")]
 
 
+def test_a_notice_nobody_knows_the_end_of_is_sent_again(day, telling):
+    assert telling("2026-12-25 19:00", "UNKNOWN") == [(OWNER, "UNKNOWN")]
+    assert telling("2026-12-26 19:00") == [(OWNER, "UNKNOWN"), (OWNER, "CONFIRMED")]
+
+
+def test_the_nights_job_tells_too_when_the_mac_slept_through_the_evening(day, telling):
+    day.run("2026-12-26 04:10")
+    assert [tuple(row) for row in day.conn.execute("SELECT chat_id, state FROM outbound")] == [(OWNER, "PENDING")]
+
+
+def test_what_was_told_before_a_restore_brings_no_day_from_before_it(day, telling):
+    """The snapshot was taken before Core noted that they know; the restore began their days anew at noon."""
+    telling("2026-12-25 19:00")
+    day.now[0] = at("2026-12-26 12:00")
+    day.conn.execute("DELETE FROM host_setting WHERE key LIKE 'day_notes_from:%'")
+    day.notes.begin()
+    day.say("2026-12-26 09:00", "We take the green tiles.")
+    day.say("2026-12-27 09:00", "The sofa is broken.")
+    day.run("2026-12-28 04:10")
+    assert [row[1] for row in day.rows()] == ["2026-12-27"]
+
+
+def test_a_no_takes_back_a_notice_that_waits_and_a_yes_has_it_sent(day, telling):
+    day.now[0] = at("2026-12-25 19:00")
+    asyncio.run(day.notes.tell(DAY))
+    day.notes.allow("owner", False)
+    assert telling("2026-12-26 19:00") == [(OWNER, "FAILED")]
+    day.notes.allow("owner", True)
+    assert telling("2026-12-27 19:00") == [(OWNER, "FAILED"), (OWNER, "CONFIRMED")]
+
+
 def test_who_wants_no_notes_is_told_nothing(day, telling):
     day.notes.allow("owner", False)
     assert telling("2026-12-25 19:00") == []

@@ -2163,7 +2163,7 @@ Core's own memory (the facts and habits below, under "Memory") stays apart from 
     and shows none in the morning; a yes begins with the next day.
   - **The one-time notice** is a switch, off (`[reader] day_notes_notice`). On, a job at 19:00 sends each member in
     `day_notes` the text `day_notes_notice` of the locale once, outside quiet hours, and anew the next evening when it
-    failed. No day counts before Telegram has taken it, and the first one is the next whole day (`day_notes_told:<person>`).
+    failed or nobody knows whether it went; the night's job sends it too, for a Mac that slept through the evening. No day counts before Telegram has taken it, and the first one is the next whole day (`day_notes_told:<person>`).
   - **A restart** begins a cut run anew. **After a restore** no day from before it becomes a note, for what was forgotten
     after the snapshot is not known. The same goes for a day that began before its person was named in the config.
     A no said after the snapshot stays a no: it is in the privacy journal (`day_notes:<person>`).
