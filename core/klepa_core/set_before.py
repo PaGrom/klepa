@@ -45,6 +45,9 @@ _BETWEEN = re.compile(r"\s*(?:[,;:]\s+|[.!?\u2026]+\s+|\s[-\u2010-\u2015]\s|[()\
 _CUT_SHORT = re.compile(r"\b\w{1,4}\s*$")  # "no. 7", "br. 7"
 _HOUR = re.compile(r"(?:[01]?\d|2[0-3])[:.][0-5]\d")
 _SIGNS = {"\u20ac": "euro"}
+_A_YEAR = re.compile(r"(?:19|20)\d\d")
+# so called it tells by itself, whatever the text is about, for the plan may be in another language than the fact
+BY_ITSELF = {"room", "floor", "gate", "seat", "platform", "locker"}
 SURELY = 6  # a number of so many digits is no other one by chance, round or not
 
 
@@ -52,7 +55,9 @@ class _Unsaid(NamedTuple):
     fact: Said
     kept: bool  # by another: it takes nothing from what the reader asked for in their own words
     thing: frozenset[str]  # the words of what it is about, but for a person of the family: they never go by themselves
+    about: frozenset[str]  # the same without a person's name: "the passport of Felix" is about the passport
     words: tuple[frozenset[str], ...]  # the telling words of its statement and of its quote
+    says: tuple[frozenset[str], ...]  # those that say it: neither the thing nor a person
     units: frozenset[str]  # those of them that only name a number
     present: bool  # a present's: one word is enough
     since: float
@@ -67,13 +72,16 @@ class Unsaid:
     def __init__(self, conn: sqlite3.Connection, person: str, now: float) -> None:
         self.conn, self.person = conn, person
         self.names = tuple(str(row[0]) for row in conn.execute("SELECT name FROM member"))
+        persons = conn.execute("SELECT name FROM entity WHERE type IN ('person', 'pet') ORDER BY id")
+        self.persons = tuple(str(row[0]) for row in persons)
         self.all = [found for one in gone(conn, person, now) if (found := self._of(one)) is not None]
 
     def _of(self, one: One) -> _Unsaid | None:
         row = self.conn.execute("SELECT name, aliases FROM entity WHERE id = ?", (one.thing,)).fetchone()
         about = () if row is None else (str(row["name"]), *json.loads(row["aliases"] or "[]"))
         kept = one.how != FORGOTTEN
-        found = of_said(one.fact, about, self.names, kept=kept, since=one.since, key=one.key, papers=one.how != PRIVATE)
+        found = of_said(one.fact, about, self.names, kept=kept, since=one.since, key=one.key, papers=one.how != PRIVATE,
+                        persons=self.persons)  # fmt: skip
         return None if self._known(one, found) else found
 
     def _known(self, one: One, unsaid: _Unsaid) -> bool:
@@ -91,12 +99,28 @@ class Unsaid:
         """The text, set at that time, without it; "" when nothing is left that says anything. `own`: the reader's own
         words, which only a forgetting takes something from. `paper`: a document said it to all who may read it, and
         what another says for themselves alone was never in there. `fact`: the one the plan was made from."""
-        words, left = _begin(text), text
-        for one in self.all:
-            if one.since < at or (own and one.kept) or (paper and not one.papers) or not one.marks & words:
-                continue
+        left = text
+        for one in self._of_text(text, at, own=own, paper=paper):
             left = without(left, one, self.names, about_it=fact is not None and one.key == fact)
         return left
+
+    def _of_text(self, text: str, at: float, *, own: bool, paper: bool) -> list[_Unsaid]:
+        words = _begin(text)
+        return [
+            one
+            for one in self.all
+            if not (one.since < at or (own and one.kept) or (paper and not one.papers) or not one.marks & words)
+        ]
+
+    def of_item(self, item: sqlite3.Row | Mapping[str, Any]) -> list[_Unsaid]:
+        """What the plan's text says of all that."""
+        text, source, fact = str(item["text"]), item["source"], item["fact_key"]
+        those = self._of_text(text, _set_at(item), own=self._theirs(item, source), paper=source == "document")
+        return [
+            one
+            for one in those
+            if without(text, one, self.names, about_it=fact is not None and one.key == fact) != text
+        ]
 
     def item(self, item: sqlite3.Row | Mapping[str, Any]) -> str:
         """What this reader is told of a plan's text."""
@@ -126,19 +150,39 @@ def _set_at(row: sqlite3.Row | Mapping[str, Any]) -> float:
 @functools.lru_cache(maxsize=4096)
 def of_said(
     fact: Said, about: tuple[str, ...], names: tuple[str, ...], *, kept: bool = False, since: float = 0.0,
-    key: str | None = None, papers: bool = True,
+    key: str | None = None, papers: bool = True, persons: tuple[str, ...] = (),
 ) -> _Unsaid:  # fmt: skip
     """All that is asked of a fact again and again, worked out once."""
     words = tuple(_tellings(text, names) for text in (fact.statement, fact.quote))
     thing = frozenset().union(*(_tellings(name, names) for name in about))
+    written = set(
+        re.findall(r"\w+", f"{fact.statement} {fact.quote}")
+    )  # "the dentist" may be a person too, by its type
+    people = {low for name in persons for low in _WORD.findall(normalize(name)) if low not in written}
+    says = tuple(
+        frozenset(word for word in some if len(word) > 2 and not _in(word, thing | people)) - own_words("links")
+        for some in words
+    )
     units = {word_after(text, one.end) for text in (fact.statement, fact.quote) for one in _found(text)}
     units |= {word for some in words for word in some if kinds_of(word) or is_number_word(word)}
     present = kept and of_a_present(fact.statement, next(iter(about), None), fact.quote, "", names)
     everyday = common_words() | little_words() | day_glue()
     marks = [word for word in _WORD.findall(normalize(f"{fact.statement} {fact.quote}")) if word not in everyday]
     marks += [fact.value or "", *about]
+    only_of = frozenset(word for word in thing if not _in(word, people)) if any(says) else thing
     return _Unsaid(
-        fact, kept, thing, words, frozenset(units - thing), present, since, key, _begin(" ".join(marks)), papers
+        fact,
+        kept,
+        thing,
+        only_of,
+        words,
+        says,
+        frozenset(units - thing - _small()),
+        present,
+        since,
+        key,
+        _begin(" ".join(marks)),
+        papers,
     )
 
 
@@ -165,12 +209,11 @@ def without(text: str, one: _Unsaid, names: tuple[str, ...], *, about_it: bool =
     about_it = about_it or _is_about(text, one, names)
     parts, tells, named = _parts(text), _tells_words(text, one, names), bool(_thing_in(text, one))
     kept: list[tuple[str, str]] = []
-    cut = False  # the part before was
-    changed = False
+    cut = denied = changed = False  # the part before was
     for before, part in parts:
-        if cut and part and _hangs_on(part):  # "(or 4712)", after "code 4711"
+        if cut and part and _hangs_on(part, denied):  # "(or 4712)", after "code 4711"
             continue
-        left = _less(part, one, names, about_it=about_it, tells=tells, named=named) if part else part
+        left, denied = _less(part, one, names, about_it=about_it, tells=tells, named=named)
         cut = left != part
         changed |= cut
         if left or not part:
@@ -187,11 +230,11 @@ def _is_about(text: str, one: _Unsaid, names: tuple[str, ...]) -> bool:
     """Whether a text is about what the fact is about: it names the thing, or shares words with the fact that do more
     than name a number. A thing with a name in another language than the fact's words is no help there."""
     said = _tellings(text, names)
-    if any(_in(word, said) for word in one.thing):
+    if any(_in(word, said) for word in one.about):
         return True
-    its = frozenset().union(*one.words) - one.units
+    its = frozenset().union(*one.says) - one.units
     shared = sum(_in(word, said) for word in its)
-    return shared > 1 or (shared == 1 and not any(_in(word, its) for word in one.thing))
+    return shared > 1 or (shared == 1 and not any(_in(word, frozenset().union(*one.words)) for word in one.about))
 
 
 def _tells_words(text: str, one: _Unsaid, names: tuple[str, ...]) -> bool:
@@ -201,17 +244,31 @@ def _tells_words(text: str, one: _Unsaid, names: tuple[str, ...]) -> bool:
         return any(_in(word, said) for some in one.words for word in some)
     if (fact.value is not None or _found(fact.quote)) and not one.kept:
         return False
-    its = [some - one.units for some in one.words]
-    return any((many := sum(_in(word, said) for word in some)) > 1 and many > len(some) / 2 for some in its)
+    its = [some - one.units for some in one.says]
+    return any(_shared(some, said, few=_is_few(len(some), one)) > len(some) / 2 for some in its if some)
 
 
-def _less(part: str, one: _Unsaid, names: tuple[str, ...], *, about_it: bool, tells: bool, named: bool) -> str:
-    """A part of a text without what tells the fact. What is said of two numbers at once, or denied, would be wrong
-    with one of them gone: only the thing's name stays of it, when the text has it (`named`)."""
+def _is_few(words: int, one: _Unsaid) -> bool:
+    """So few words that one in another form is no sign of the fact: "the teacher called" is not "call the teacher". Of
+    what somebody keeps two are enough."""
+    return words < (2 if one.kept else 3)
+
+
+def _shared(words: Collection[str], others: Collection[str], *, few: bool) -> int:
+    """How many of the words are among the others, in any form or, when they are few, in the very same."""
+    return sum(word in others if few else _in(word, others) for word in words)
+
+
+def _less(
+    part: str, one: _Unsaid, names: tuple[str, ...], *, about_it: bool, tells: bool, named: bool
+) -> tuple[str, bool]:
+    """A part of a text without what tells the fact, and whether that was denied there ("not in room 7"): then what
+    denies it goes too, and so does a further number that belongs to it ("room 7 or 8"). Of a quantity that is limited
+    or comes with another, only the thing's name stays, when the text has it (`named`): half a dose is a wrong one."""
     if tells and _is_its_words(part, one, names):
-        return "" if one.present else _thing_in(part, one)
-    if not _says_value(part, one, about_it):
-        return part
+        return "" if one.present else _thing_in(part, one), False
+    if not _says_value(part, one, names, about_it):
+        return part, False
     words, its = list(_WORD.finditer(part)), set(_WORD.findall(normalize(f"{one.fact.quote} {one.fact.value or ''}")))
     its = {word for word in its if any(ch.isdigit() for ch in word)} or its
     found = None
@@ -220,36 +277,99 @@ def _less(part: str, one: _Unsaid, names: tuple[str, ...], *, about_it: bool, te
             if not any(_same_figure(word[0], its) for word in words[first : first + many]):
                 continue
             start, end = _with_its_names(words, first, first + many, one)
-            head, tail = part[: words[start].start()], part[words[end - 1].end() :]
-            left = _tidy(head, tail)
-            if left != part and not _says_value(left, one, about_it):
-                found = found or (left, tail)
+            left = _tidy(part[: words[start].start()], part[words[end - 1].end() :])
+            if left != part and not _says_value(left, one, names, about_it):
+                found = found or (start, end)
         if found is not None:
             break
     if found is None:
-        return _thing_in(part, one)
-    left, tail = found
-    others = [number for number in _found(tail) if not number.hour]
-    denied = own_words("not") & set(_WORD.findall(normalize(part)))
-    if (others or denied) and (named or _thing_in(part, one)):
-        return _thing_in(part, one)
-    return left if _says_something(left) else ""
+        return _thing_in(part, one), False
+    start, end = found
+    denied, more = _denied(words, start, one), _belongs_to_it(words, start, end, one)
+    if (denied is not None or more is not None) and _is_quantity(one):
+        if named:
+            return _thing_in(part, one), denied is not None
+    else:
+        start, end = start if denied is None else denied, end if more is None else more
+    left = _tidy(part[: words[start].start()], part[words[end - 1].end() :])
+    return left if _says_something(left) else "", denied is not None
+
+
+def _is_quantity(one: _Unsaid) -> bool:
+    """Its number counts something, and is no name of a place."""
+    fact = one.fact
+    dated = (fact.kind or "").startswith("date")
+    field = _WORD.findall(normalize((fact.kind or "").partition(":")[2]))
+    its = {kind for number in _found(fact.quote) for text in (fact.statement, fact.quote)
+           for kind in kinds(text, number.whole)}.union(*map(kinds_of, field))  # fmt: skip
+    return not dated and not its
+
+
+def _denied(words: Sequence[re.Match[str]], start: int, one: _Unsaid) -> int | None:
+    """Where a "not" begins that is about this very number: "not in room 7", "never more than 2 pills". Not that of
+    "do not forget the card for the dentist in room 7"."""
+    between, limited = 0, False
+    for at in range(start - 1, -1, -1):
+        low = normalize(words[at][0])
+        if low in own_words("not"):
+            return at
+        if _in(low, one.thing):
+            break
+        limited = limited or low in own_words("limit")
+        between += low not in _small() and not kinds_of(low) and low not in own_words("limit")
+        if between > limited:  # "do not take more than 2"
+            break
+    return start if limited and _is_quantity(one) else None  # "at most 2 pills"
+
+
+def _belongs_to_it(words: Sequence[re.Match[str]], start: int, end: int, one: _Unsaid) -> int | None:
+    """Where a further number ends that belongs to the one that goes: "or 8", "/8", "but room 9", "and 1 in the
+    evening". An hour ("at 9") and the number of something else ("Felix from room 3", "20 euro") do not."""
+    text = words[0].string
+    its_kinds = frozenset().union(*(kinds_of(word[0]) for word in words[start:end]))
+    units = {normalize(word[0]) for word in words[start:end]} | one.units
+    glue = label = away = joined = False
+    for at in range(end, len(words)):
+        low = normalize(words[at][0])
+        if low[0].isdigit():
+            after = normalize(words[at + 1][0]) if at + 1 < len(words) else ""
+            alike = not after or after in units or after in _small()
+            hour = _HOUR.match(text, words[at].start()) is not None
+            if hour or (glue and not label) or (away and not (_is_quantity(one) and joined and alike)):
+                return None
+            return at + 1 if alike or not _is_quantity(one) else None
+        joined = low in own_words("or") | own_words("not") | little_words() or len(low) == 1  # "and" may be one letter
+        joined = joined and low not in day_glue()
+        glue = low in day_glue() or (glue and not joined)
+        label = label or bool(kinds_of(low) & its_kinds)
+        away = away or not (joined or glue or label)
+        if away and not _is_quantity(one):
+            return None
+    return None
 
 
 def _same_figure(word: str, its: Collection[str]) -> bool:
     low = normalize(word)
-    return low in its or (low.isdigit() and any(one.lstrip("0") == low.lstrip("0") or low in one for one in its))
+    return low in its or (
+        low.isdigit()
+        and any(
+            one.lstrip("0") == low.lstrip("0") or low in one or (len(one) >= TELLING_DIGITS and one in low)
+            for one in its
+        )
+    )
 
 
 def _is_its_words(part: str, one: _Unsaid, names: tuple[str, ...]) -> bool:
     said = _tellings(part, names)
-    its = frozenset().union(*one.words)
-    shared = frozenset(word for word in said if _in(word, its))
     if one.present:
+        its = frozenset().union(*one.words)
+        shared = frozenset(word for word in said if _in(word, its))
         gift = any(_in(word, one.thing) for word in shared)
         return gift or (bool(shared) and shared == said and min(map(len, one.words)) < 3)
-    shared, said = (frozenset(word for word in some if not _in(word, one.thing)) for some in (shared, said))
-    return len(shared) > 1 or (bool(shared) and shared == said)
+    its = frozenset().union(*one.says) - one.units
+    more = frozenset(word for word in said if not _in(word, one.thing))
+    many = _shared(more, its, few=_is_few(min(map(len, filter(None, one.says)), default=0), one))
+    return many > 0 and (len(more) - many) * 2 < many
 
 
 def _thing_in(part: str, one: _Unsaid) -> str:
@@ -287,26 +407,42 @@ def _labels(text: str, number: _Number) -> set[str]:
     return ({word_before(text, number.start), word_after(text, number.end)} | sign) - {""} - little_words()
 
 
-def _says_value(part: str, one: _Unsaid, about_it: bool) -> bool:
+def _says_value(part: str, one: _Unsaid, names: tuple[str, ...], about_it: bool) -> bool:
     """Whether the part says the fact's number, day or value."""
     fact = one.fact
     dated = (fact.kind or "").startswith("date")
-    if dated and about_it and (_names_its_day(part, fact) or _within(fact.quote, part)):
+    timed = about_it and _is_of_it(part, one, names)
+    if dated and timed and not _is_a_limit(part, fact) and (_names_its_day(part, fact) or _within(fact.quote, part)):
         return True
     value = fact.quote if dated or fact.value is None else fact.value
     its = _found(value)
     if not its:
         return about_it and not dated and fact.value is not None and _within(value, part)
     if not dated and any(
-        _one_number(mine, other) and (about_it or len(mine) >= SURELY or not mine.endswith("00"))
+        _one_number(mine, other) and len(mine) >= SURELY
         for mine in long_numbers(part)[0]
         for other in long_numbers(value)[0]
     ):
         return True
     return any(
-        _same_number(part, number, one, about_it, one_value=len(its) == 1)
+        _same_number(part, number, one, timed if number.hour else about_it, one_value=len(its) == 1)
         for number in _found(part)
         if any(number.whole == other.whole and number.hour == other.hour for other in its if not dated or other.hour)
+    )
+
+
+def _is_of_it(part: str, one: _Unsaid, names: tuple[str, ...]) -> bool:
+    """A day or an hour is the thing's where the part names it or nothing else: not in "pick up Felix at 15:30"."""
+    its = one.thing.union(*one.words)
+    said = _tellings(part, names)
+    return not said or any(_in(word, its) for word in said)
+
+
+def _is_a_limit(part: str, fact: Said) -> bool:
+    """ "Pay for swimming by 18 January" says another day than "swimming is on 18 January"."""
+    by = own_words("by")
+    return bool(by & set(_WORD.findall(normalize(part)))) and not by & set(
+        _WORD.findall(normalize(f"{fact.statement} {fact.quote}"))
     )
 
 
@@ -316,16 +452,19 @@ def _same_number(part: str, number: _Number, one: _Unsaid, about_it: bool, *, on
     fact = one.fact
     if number.hour:
         return about_it
-    if len(number.whole) >= TELLING_DIGITS and not number.whole.endswith("00"):
-        return True
     field = _WORD.findall(normalize((fact.kind or "").partition(":")[2])) if one_value else []
     texts = (fact.statement, fact.quote)
     its_kinds = {kind for text in texts for kind in kinds(text, number.whole)}.union(*map(kinds_of, field))
     there = kinds_of(word_before(part, number.start)) | (kinds_of(word_after(part, number.end)) & AFTER_IT)
-    if there & its_kinds:
+    if there & its_kinds and (about_it or there & BY_ITSELF):
         return True
     names = {name for text in texts for its in _found(text) if its.whole == number.whole for name in _labels(text, its)}
-    return about_it and any(_same_word(mine, name) for mine in _labels(part, number) for name in names.union(field))
+    here = _labels(part, number)
+    alike = any(_same_word(mine, name) for mine in here for name in names.union(field))
+    long = (
+        len(number.whole) >= TELLING_DIGITS and not number.whole.endswith("00") and not _A_YEAR.fullmatch(number.whole)
+    )
+    return (about_it and (alike or long)) or (long and (alike or not here or len(number.whole) >= SURELY))
 
 
 def _with_its_names(words: Sequence[re.Match[str]], start: int, end: int, one: _Unsaid) -> tuple[int, int]:
@@ -344,7 +483,13 @@ def _with_its_names(words: Sequence[re.Match[str]], start: int, end: int, one: _
         low = normalize(words[at][0])
         if _in(low, one.thing):
             return False
-        if low in days or (dated and low.isdigit()) or is_number_word(low) or kinds_of(low) & kinds_there:
+        if (
+            low in one.units
+            or low in days
+            or (dated and low.isdigit())
+            or is_number_word(low)
+            or kinds_of(low) & kinds_there
+        ):
             return True
         return len(low) > 2 and any(_same_word(low, name) for name in names)
 
@@ -415,15 +560,54 @@ def _tidy(head: str, tail: str) -> str:
     return " ".join(filter(None, (head, tail))).strip(" ,;:-/#+\u2116")
 
 
-def _hangs_on(part: str) -> bool:
-    """A part that says something only with the one before it: "or 4712"; but "and at 9" is the plan's own hour."""
+def _hangs_on(part: str, denied: bool) -> bool:
+    """A part that says something only with the one before it: "or 4712", and "but in 9" after "not in room 7"; else
+    "and at 9" is the plan's own hour."""
     first = _WORD.match(part)
-    return first is not None and normalize(first[0]) in own_words("or") and not _says_something(part)
+    if first is None or _says_something(part):
+        return False
+    low = normalize(first[0])
+    return low in own_words("or") or (denied and (low not in day_glue()))
 
 
 def _says_something(text: str) -> bool:
     empty = _small() | month_words().keys() | weekday_words()
     return any(len(low) > 2 and low.isalpha() and low not in empty for low in _WORD.findall(normalize(text)))
+
+
+def said_anew(
+    conn: sqlite3.Connection, item: Mapping[str, Any], said: Sequence[str], caller: str, members: Collection[str],
+    now: float,
+) -> bool:  # fmt: skip
+    """Whether the words of a plan, as `caller` has just given them, count from now: all in them that somebody is not
+    told any more is what the caller is not told either, and says again in their own message. Else an "and milk too"
+    would tell the others what the plan has said without it."""
+    mine = Unsaid(conn, caller, now)
+    lost = [one.fact for one in mine.all]
+    hidden = [one for person in members for one in Unsaid(conn, person, now).of_item(item)]
+    return bool(hidden) and all(
+        one.fact in lost and any(without(text, one, mine.names, about_it=True) != text for text in said)
+        for one in hidden
+    )
+
+
+def with_what_is_kept(conn: sqlite3.Connection, before: Mapping[str, Any], text: str, caller: str, now: float) -> str:
+    """The new text of a plan, with what another keeps in the old one and `caller` was not shown. They could not
+    know that their "bring the card too" takes it out."""
+    mine = Unsaid(conn, caller, now)
+    for one in mine.of_item(before):
+        if not one.kept:
+            continue
+        for _, part in _parts(str(before["text"])):
+            left = without(part, one, mine.names, about_it=True) if part else part
+            if left == part:
+                continue
+            at = re.search(rf"(?<!\w){re.escape(left)}(?!\w)", text) if left else None
+            if at is not None:
+                text = text[: at.start()] + part + text[at.end() :]
+            elif not left and part not in text:
+                text = f"{text.rstrip(' .')}. {part}"
+    return text
 
 
 def comes_without(

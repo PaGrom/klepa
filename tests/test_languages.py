@@ -5,6 +5,7 @@ from datetime import date, datetime
 
 import pytest
 
+from klepa_core import set_before
 from klepa_core.called import (
     asks,
     asks_for,
@@ -27,7 +28,7 @@ from klepa_core.modules.card import Card
 from klepa_core.modules.desk import SHIPPED, ships
 from klepa_core.not_told import NOT_TOLD, without
 from klepa_core.search import find, index_names, index_pages
-from klepa_core.set_before import Unsaid
+from klepa_core.set_before import Unsaid, of_said
 from klepa_core.spaces import is_private_caption
 from klepa_core.still_says import gives_away, keeps_it_to_themselves, of_a_present, says_more
 from test_memory_tools import OWNER, call, turn
@@ -1734,6 +1735,13 @@ def test_the_modules_card_as_the_owner_reads_it():
         ("стоматолог, 7 этаж", "стоматолог, 7 этаж"),
         ("врач, каб. 7, взять полис", "врач, взять полис"),
         ("врач, 7-й кабинет", "врач"),
+        ("врач в кабинете 7 в 9", "врач в 9"),
+        ("врач не в кабинете 7, а в 9", "врач"),
+        ("не забыть полис к врачу в кабинет 7", "не забыть полис к врачу"),
+        ("не есть 6 часов до врача в кабинете 7", "не есть 6 часов до врача"),
+        ("zubar u sobi 7 u 9", "zubar u 9"),
+        ("ne zaboraviti knjižicu za zubara u sobi 7", "ne zaboraviti knjižicu za zubara"),
+        ("лікар у кабінеті 7 о 9", "лікар о 9"),
         ("lekar, soba br. 7", "lekar"),
         ("Феликс: 7 класс, собрание", "Феликс: 7 класс, собрание"),
         ("встать рядом 7 минут", "встать рядом 7 минут"),
@@ -1768,3 +1776,23 @@ def test_a_room_kept_in_the_persons_language_and_known_in_the_letters(mine):
     assert _labelled(theirs, Said(mine, "room 7", "number", "7"))
     floor = Said("The practice is on floor 7", "Please go to room 7", "number:floor", "7")
     assert not _labelled(floor, Said(mine, "room 7", "number", "7"))
+
+
+@pytest.mark.parametrize(
+    ("said", "about", "value", "text", "left"),
+    [
+        ("Ибупрофен давать по 5 мл", "ибупрофен", "5", "ибупрофен 5 мл утром и 3 мл вечером", "ибупрофен"),
+        ("Ибупрофен давать по 5 мл", "ибупрофен", "5", "не больше 5 мл ибупрофена", "ибупрофена"),
+        ("Ибупрофен давать по 5 мл", "ибупрофен", "5", "ибупрофен 5 мл после еды", "ибупрофен после еды"),
+        ("Прививка стоит 100 евро", "прививка", "100", "не забыть 100 евро и карту на прививку",
+         "не забыть и карту на прививку"),
+        ("Прививка стоит 100 евро", "прививка", "100", "автобус 100 на прививку", "автобус 100 на прививку"),
+        ("Я беременна", None, None, "врач, беременна", "врач"),
+        ("Moj sin ima upalu pluća", "sin", None, "sin: upala pluća, lekar", "sin, lekar"),
+        ("Я боюсь стоматолога", "стоматолог", None, "Феликса к стоматологу", "Феликса к стоматологу"),
+    ],
+)  # fmt: skip
+def test_what_goes_out_of_a_plan_with_a_dose_a_sum_or_a_secret(said, about, value, text, left):
+    fact = Said(said, said, None if value is None else "number", value)
+    one = of_said(fact, () if about is None else (about,), (), kept=value is None)
+    assert set_before.without(text, one, ()) == left

@@ -122,6 +122,7 @@ READERS = {
     "host/holds.py": "compares",
     "host/letter.py": "compares: what the others are not told of a letter's text",
     "no_longer.py": "compares: what goes from Klepa's own messages of the day; it only takes lines out",
+    "set_before.py": "compares: what goes from a plan's words; it only takes words out",
     "not_told.py": "the same",
     "keeping.py": "what a person keeps from the others, for comparisons; shows it to nobody",
     "host/out_of_sight.py": "compares",
