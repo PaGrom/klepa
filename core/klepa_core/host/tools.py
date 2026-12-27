@@ -46,6 +46,7 @@ from ..locale import birth_words, common_words, day_parts, weekday_words
 from ..matters import day_of, item_visible
 from ..merge import reindex, resolve
 from ..modules.schema import is_typed, wanted, yes_or_no
+from ..not_told import NOT_TOLD
 from ..nudges import NudgeRefused, Nudges
 from ..originals import READABLE, SENDABLE, original_document, stems
 from ..periods import expected, settled_between, settled_of_fact, settled_of_record
@@ -53,7 +54,7 @@ from ..processing.jobs import KINDS, job_kind
 from ..recurrence import KINDS as REPEAT_KINDS
 from ..recurrence import WEEKDAY_NAMES, next_date
 from ..reminders import Reminders
-from ..search import find, reindex_page
+from ..search import Hit, find, reindex_page
 from ..signing import canonical_json
 from ..still_says import (
     gives_away,
@@ -839,12 +840,14 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     found = []
     for record_id in ids:
         row = rows[record_id]
+        told = _letter_for(box, caller, record_id)
+        name, caption, label = (told.line(row[key]) for key in ("original_name", "caption", "label"))
         result = {
             "id": row["id"],
             "kind": row["kind"],
-            "name": _clean(row["original_name"]),
-            "caption": _clean(row["caption"]),
-            "label": _clean(row["label"]),
+            "name": _clean(name),
+            "caption": _clean(caption),
+            "label": _clean(label),
             "date": day_of(row["received_at"], box.zone),
             "from": box.names.get(row["authenticated_subject"], row["authenticated_subject"]),
         }
@@ -853,6 +856,8 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             result["version"] = version
         if record_id in pages:  # found by its text: which page, and the words around
             result |= {"page": pages[record_id].page, "snippet": _clean(pages[record_id].snippet)}
+            if not _snippet_told(box, told, record_id, pages[record_id]):
+                result |= {"snippet": NOT_TOLD, "not_told": HELD}
         _settle_record(box, caller, result)
         found.append(result)
         _disclose(box, caller, "search", "record", record_id, str(row["space_id"]))
@@ -868,6 +873,39 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             _disclose(box, caller, "search", "fact", fact["id"], _fact_space(box, fact["id"]))
             _settle_fact(box, caller, fact)
     return {"facts": facts, "results": found} | _say_settled([*facts, *found])
+
+
+def _letter_for(box: ToolBox, caller: Caller, record: str) -> Letter:
+    """What the turn is not told of a record (#1108). Core's own work on it reads all: a page could never be read
+    again, and the facts of a sentence that is left out would look gone from the letter. It tells nobody: what it
+    remembers goes through `holds`."""
+    if caller.reading is not None or caller.extraction is not None or caller.arrange is not None:
+        return Letter([], "", ())
+    return letter(box, _in_own_chat(box, caller), record)
+
+
+def _somebody_elses(box: ToolBox, caller: Caller, record: str, said: Said, about: str | None) -> bool:
+    """#1108: whether this fact of the letter is what another member keeps out of it."""
+    kept = [KeptOf("", fact, fact.statement, False) for fact, _, _ in _letter_for(box, caller, record).kept]
+    return holds(box, said, about, kept, reading=False) is not None
+
+
+def _snippet_told(box: ToolBox, told: Letter, record: str, hit: Hit) -> bool:
+    """Whether the words around a match stand in what this reader is told of the page (#1108)."""
+    if not told.kept and not told.wordless:
+        return True
+    text = _page_text(box, record, hit.page)
+    left = told.page(record, hit.page, text)
+    if left is None:
+        return False
+    return normalize((hit.snippet or "").strip("\u2026 ")) in normalize(left)
+
+
+def _page_text(box: ToolBox, record: str, page: int) -> str:
+    row = box.conn.execute(
+        "SELECT text FROM evidence_text WHERE evidence_id = ? AND page = ?", (record, page)
+    ).fetchone()
+    return "" if row is None else str(row["text"])  # a page without text has no row
 
 
 def _disclose(box: ToolBox, caller: Caller, tool: str, kind: str, item: str, space: str) -> None:
@@ -946,12 +984,13 @@ def _unread_pages(box: ToolBox, evidence_id: str) -> list[int]:
 
 def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _record(box, caller, params["id"], "get")
+    told = _letter_for(box, caller, str(row["id"]))
     record: dict[str, Any] = {
         "id": row["id"],
         "kind": row["kind"],
-        "name": _clean(row["original_name"]),
-        "caption": _clean(row["caption"]),
-        "label": _clean(row["label"]),
+        "name": _clean(told.line(row["original_name"])),
+        "caption": _clean(told.line(row["caption"])),
+        "label": _clean(told.line(row["label"])),
         "date": day_of(row["received_at"], box.zone),
         "from": box.names.get(row["authenticated_subject"], row["authenticated_subject"]),
         "mime": _clean(row["mime"]),  # as the sender's app gave it
@@ -973,7 +1012,7 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             {
                 "date": day_of(arrival["received_at"], box.zone),
                 "from": box.names.get(arrival["authenticated_subject"], arrival["authenticated_subject"]),
-                "caption": _clean(arrival["caption"]),
+                "caption": _clean(told.line(arrival["caption"])),
             }
             for arrival in arrivals
         ]
@@ -1007,11 +1046,11 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         return record  # read, and nothing was found in it: a silent recording, a blank scan
     if not 1 <= page <= pages:
         raise ToolRefused(f"no page {page}: the record has {pages}")
-    text_row = box.conn.execute(
-        "SELECT text FROM evidence_text WHERE evidence_id=? AND page=?", (row["id"], page)
-    ).fetchone()
-    text = "" if text_row is None else str(text_row["text"])  # a page without text has no row
+    whole = _page_text(box, str(row["id"]), page)
+    text = told.page(str(row["id"]), page, whole) or ""  # the whole page first, for the end may cut a sentence
     record |= {"page": page, "text": clean(text[:GET_CHARS])}
+    if text != whole:  # #1108
+        record["not_told"] = HELD
     if len(text) > GET_CHARS:
         record["cut"] = True
     return record
@@ -1021,8 +1060,14 @@ def _send_original(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _record(box, caller, params["id"], "send_original")
     if row["state"] == "expired":  # #392: a voice note's audio went after its days; what it said is kept
         texts = box.conn.execute("SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (row["id"],))
-        transcript = "\n".join(str(text[0]) for text in texts)
-        return {"sent": False, "audio_removed_after_days": box.voice_days, "transcript": clean(transcript)}
+        whole = "\n".join(str(text[0]) for text in texts)
+        left = _letter_for(box, caller, str(row["id"])).page(str(row["id"]), 1, whole)
+        held = {} if left == whole else {"not_told": HELD_SAID}
+        return {
+            "sent": False,
+            "audio_removed_after_days": box.voice_days,
+            "transcript": clean(left or ""),
+        } | held
     # a file too large to download has no bytes here, but Telegram still holds it (the owner, 2026-12-05);
     # by Telegram's id for the file, with no upload, as a reply where it came in; the outbox uploads the stored bytes
     # when there is none or Telegram refuses it.
@@ -1036,7 +1081,8 @@ def _send_original(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         document,
         reply_to=int(row["message_id"]) if here else None,
     )
-    return {"sent": True, "name": clean(document["name"])}  # the file keeps its name; the model reads it clean
+    name = _letter_for(box, caller, str(row["id"])).line(clean(document["name"]))  # the file keeps its own
+    return {"sent": True, "name": name}
 
 
 async def _cut_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1070,7 +1116,8 @@ async def _cut_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if document is None:
         raise ToolRefused("the cut has no file to send")
     box.outbox.enqueue_document(f"cut:{caller.run_id}:{result.evidence_id}", caller.chat_id, document)
-    answer = {"sent": True, "record": result.evidence_id, "pages": result.pages, "name": clean(document["name"])}
+    name = _letter_for(box, caller, str(result.evidence_id)).line(clean(document["name"]))
+    answer = {"sent": True, "record": result.evidence_id, "pages": result.pages, "name": name}
     if result.existing and params.get("title"):
         answer["note"] = "these pages were cut before: that PDF was sent, under the name it has, not the new title"
     return answer
@@ -1486,7 +1533,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             kind = _field(params.get("field"), params.get("what"))
             said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
             shared, asked = knowledge.said_of(its, "shared"), bool(params.get("private")) and not caller.background
-            of_theirs = knowledge.kept_of(caller.person_id, [its])
+            of_theirs = knowledge.kept_of(caller.person_id, relatives(box.conn, its))
             kept = None if asked else holds(box, said, params.get("about"), of_theirs, reading=caller.background)
             if asked:
                 space, found = theirs, out_of_sight.look(box, caller, its, said, params.get("about"))
@@ -1503,6 +1550,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                     return back
                 if kept is not None and not by_word:
                     return _it_stays_theirs(params, kept)
+                if kept is None and _somebody_elses(box, caller, its, said, params.get("about")):
+                    return {"status": "withheld", "say": HELD}
                 by_word = by_word and kept is not None
     else:
         source, external = _own_message(box, caller, params), False
@@ -2300,6 +2349,7 @@ async def _view_page(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Pi
     pages = 1 if kind == "image" else _pages_of(box, row)
     if kind == "image" and page != 1:
         raise ToolRefused("a photo has one page")
+    _page_shown(box, caller, str(row["id"]), page)
     if page < 1 or (pages is not None and page > pages):
         raise ToolRefused(f"no page {page}" + (f": the record has {pages}" if pages else ""))
     if pictures.withheld(row, caller.person_id):
@@ -2338,6 +2388,17 @@ def _with_draft_hint(box: ToolBox, caller: Caller, reason: str) -> str:
     )
 
 
+def _page_shown(box: ToolBox, caller: Caller, record: str, page: int) -> None:
+    """#1108: nothing can be left out of a picture. A page that says what somebody keeps, or that nobody has read yet,
+    is not looked at for the others."""
+    told = _letter_for(box, caller, record)
+    if not told.kept and not told.wordless:
+        return
+    text = _page_text(box, record, page)
+    if not text.strip() or told.page(record, page, text) != text:
+        raise ToolRefused(f"this page is not looked at here: {HELD}")
+
+
 async def _view_draft(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Picture:
     from .pictures import OVERVIEW_PAGES, STRIP_PAGES, PictureRefused
 
@@ -2368,6 +2429,8 @@ async def _view_draft(box: ToolBox, caller: Caller, params: dict[str, Any]) -> P
 
     if not usable():
         raise ToolRefused("a page of the draft is no longer the person's to show")
+    for row in chunk:
+        _page_shown(box, caller, str(row["id"]), 1)
     try:
         pictures.check(caller.run_id)
         data = await pictures.sheet(layout, [(_job_kind(row) or "image", row) for row in chunk], first + 1)
@@ -2893,3 +2956,4 @@ def specs(tools: Iterable[Tool] | None = None) -> list[dict[str, Any]]:
 
 from . import matter_tools, one_space, out_of_sight  # noqa: E402  (they build on the names above, and `matter_tools` adds its tools to TOOLS, #286)
 from .holds import holds, open_what_it_says  # noqa: E402
+from .letter import HELD, HELD_SAID, Letter, letter, relatives  # noqa: E402

@@ -396,7 +396,7 @@ def test_what_their_word_took_from_a_family_paper_is_still_of_that_paper(mem):  
         assert box.knowledge._told_by_quote(row, "member")
         assert only_without_it(box.conn, "owner", before, after)
     box.knowledge.forget(["personal:owner"], "owner", f"fact:{key}")
-    assert not box.knowledge._told_by_quote(row, "member")
+    assert box.knowledge._told_by_quote(row, "member")  # forgotten is not told to the others either (#1108)
     assert not only_without_it(box.conn, "owner", before, after)
 
 
@@ -532,11 +532,13 @@ def test_what_the_family_knows_is_not_called_forgotten(mem):  # noqa: F811
     assert (done["status"], done["space"]) == ("same", "shared")
 
 
-def test_the_paper_itself_is_found_and_read_as_before(mem):  # noqa: F811
+def test_the_paper_itself_is_found_by_all_and_read_by_them_as_before(mem):  # noqa: F811
+    """To the others the letter is found and sent, and Klepa does not say that sentence of it (#1108)."""
     kept_and_forgotten(mem)
-    turn(mem, MEMBER, "run-m", "what does the letter say?", 50)
-    assert "operation" in str(call(mem, "get", {"id": "letter"}, run_id="run-m"))
-    assert "letter" in str(call(mem, "search", {"query": "operation"}, run_id="run-m"))
+    for who, run in ((OWNER, "run-o"), (MEMBER, "run-m")):
+        turn(mem, who, run, "what does the letter say?", 50)
+        assert ("operation" in str(call(mem, "get", {"id": "letter"}, run_id=run))) is (who == OWNER)
+        assert "letter" in str(call(mem, "search", {"query": "operation"}, run_id=run))
 
 
 @pytest.mark.parametrize("again", [{}, {"statement": "Something awaits her in March"}])
@@ -559,7 +561,9 @@ def test_what_the_family_had_before_is_named_by_its_own_copy(mem, again):  # noq
 def test_what_another_member_keeps_and_forgot_is_not_named_to_them(mem):  # noqa: F811
     kept_and_forgotten(mem)
     turn(mem, MEMBER, "run-m", "what does the letter say?", 50)
-    assert call(mem, "remember", OPERATION | {"record": "letter"}, run_id="run-m")["space"] == "shared"
+    done = call(mem, "remember", OPERATION | {"record": "letter"}, run_id="run-m")
+    assert (done["status"], "fact" in done) == ("withheld", False)
+    assert familys(mem) == []
 
 
 def test_opened_to_everyone_since_it_is_not_called_forgotten_in_other_words(mem):  # noqa: F811

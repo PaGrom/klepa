@@ -120,6 +120,8 @@ READERS = {
     "still_says.py": "compares",
     "host/one_space.py": "compares",
     "host/holds.py": "compares",
+    "host/letter.py": "compares: what the others are not told of a letter's text",
+    "not_told.py": "the same",
     "keeping.py": "what a person keeps from the others, for comparisons; shows it to nobody",
     "host/out_of_sight.py": "compares",
     "host/messages.py": "compares it with the voice message it is from",

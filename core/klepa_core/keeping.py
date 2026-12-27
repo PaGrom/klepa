@@ -113,9 +113,8 @@ def of(
 
 
 def by_others(conn: sqlite3.Connection, viewer: str | None, record: str) -> list[sqlite3.Row]:
-    """What others than this reader keep to themselves out of this record."""
+    """What others than this reader keep to themselves out of this record, forgotten too: that tells nobody more."""
     return conn.execute(
-        f"SELECT {WORDS} {FROM} WHERE s.evidence_id = ? AND k.person_id IS NOT ? AND k.forgotten_at IS NULL "
-        "ORDER BY k.id, s.rowid",
+        f"SELECT {WORDS} {FROM} WHERE s.evidence_id = ? AND k.person_id IS NOT ? ORDER BY k.id, s.rowid",
         (record, viewer),
     ).fetchall()
