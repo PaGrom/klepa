@@ -3,5 +3,5 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "openclaw": { "extensions": ["./index.ts"], "compat": { "pluginApi": ">=2026.12.16" } }
+  "openclaw": { "extensions": ["./index.ts"], "compat": { "pluginApi": ">=2026.12.20" } }
 }

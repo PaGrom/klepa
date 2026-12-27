@@ -130,6 +130,11 @@ class FakeTelegram:
     def add_text(self, from_id: int, text: str, **kw: Any) -> dict[str, Any]:
         return self.push({"message": self.message(from_id, text=text, **kw)})
 
+    def edit_text(self, update: dict[str, Any], text: str) -> dict[str, Any]:
+        """The person corrects a message they sent."""
+        message = {**update["message"], "text": text, "edit_date": int(time.time())}
+        return self.push({"edited_message": message})
+
     def _register_file(self, data: bytes, name: str | None, size: int | None) -> dict[str, Any]:
         n = len(self.files) + 1
         file_id = f"FILE{n}"
