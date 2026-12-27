@@ -413,16 +413,18 @@ def _day_kept(one: str, other: str, repeat: str | None) -> bool:
     return first[1:] == second[1:] if repeat == "yearly" else first[2] == second[2]
 
 
-def things_called(conn: sqlite3.Connection, names: Collection[str], space: str) -> list[str]:
-    """The things of one of these names that this space may mean, its own before the family's (#1135)."""
-    wanted, found = {normalize(name) for name in names}, []
+def things_called(conn: sqlite3.Connection, names: Collection[str], space: str) -> dict[str, str]:
+    """The thing of one of these names that this space may mean, by the space it is in: its own before the family's
+    (#1135). One of each: two things of one space that share an other name are two things."""
+    wanted = {normalize(name) for name in names}
+    found: dict[str, str] = {}
     for row in conn.execute(
-        "SELECT id, name, aliases FROM entity WHERE status = 'active' AND space_id IN (?, 'shared') "
+        "SELECT id, space_id, name, aliases FROM entity WHERE status = 'active' AND space_id IN (?, 'shared') "
         "ORDER BY space_id = 'shared', id",
         (space,),
     ):
         if any(normalize(name) in wanted for name in _names(row)):
-            found.append(str(row["id"]))
+            found.setdefault(str(row["space_id"]), str(row["id"]))
     return found
 
 
@@ -432,12 +434,14 @@ def _names(thing: sqlite3.Row) -> list[str]:
 
 def newer_value(conn: sqlite3.Connection, fact: sqlite3.Row) -> sqlite3.Row | None:
     """The current value of the field of a hidden fact, when there is another one by now."""
-    thing = conn.execute("SELECT name, aliases FROM entity WHERE id = ?", (fact["entity_id"],)).fetchone()
-    things = [] if thing is None else [fact["entity_id"], *things_called(conn, _names(thing), str(fact["space_id"]))]
+    thing = conn.execute("SELECT id, space_id, name, aliases FROM entity WHERE id = ?", (fact["entity_id"],)).fetchone()
+    things = {}
+    if thing is not None:  # its own thing, and the one of that name in the other space
+        things = {**things_called(conn, _names(thing), str(fact["space_id"])), thing["space_id"]: thing["id"]}
     found: sqlite3.Row | None = conn.execute(
         "SELECT * FROM fact WHERE entity_id IN (SELECT value FROM json_each(?)) AND field_kind = ? AND space_id = ? "
         "AND key != ? AND superseded_by IS NULL AND status != 'hidden' AND conflict_with IS NULL",
-        (json.dumps(things), fact["field_kind"], fact["space_id"], fact["key"]),
+        (json.dumps([*things.values()]), fact["field_kind"], fact["space_id"], fact["key"]),
     ).fetchone()
     return found
 
@@ -993,7 +997,7 @@ class Knowledge:
         """The things of this name, or a new one: a fact is written of the first, and looked for on all."""
         found = things_called(self.conn, [name], space)
         if found:
-            return found
+            return [*found.values()]
         kind = type if type in ENTITY_TYPES else "other"
         entity_id = f"{kind}:{uuid.uuid4().hex[:12]}"
         now = self.clock()

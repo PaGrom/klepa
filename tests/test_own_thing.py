@@ -194,6 +194,80 @@ def test_words_of_no_thing_and_the_same_words_of_a_thing_are_two_facts(memory):
     assert [said(None), said(None), said("dentist"), said("dentist")] == ["remembered", "same", "remembered", "same"]
 
 
+def two_doctors(memory):
+    """Two things of the family's that share an other name are two things all the same."""
+    thing(memory, "other:a", FAMILYS)
+    thing(memory, "other:b", FAMILYS, name="eye doctor")
+    memory.conn.execute("UPDATE entity SET aliases = '[\"doctor\"]' WHERE id IN ('other:a', 'other:b')")
+    told(memory, 14, FAMILYS)
+    return told(memory, 20, FAMILYS, about="eye doctor")
+
+
+def test_a_shared_other_name_joins_no_two_things(memory):
+    two_doctors(memory)
+    assert told(memory, 15, FAMILYS, about="doctor").status == "updated"
+    assert days(memory, FAMILYS) == ["15", "20"]
+
+
+def test_a_fact_comes_back_beside_that_of_a_thing_that_shares_an_other_name(memory):
+    eyes = two_doctors(memory)
+    memory.forget([FAMILYS], "owner", f"fact:{eyes.key}")
+    memory.restore([FAMILYS], "owner", f"fact:{eyes.key}")
+    assert days(memory, FAMILYS) == ["14", "20"]
+
+
+def test_a_private_word_on_the_familys_thing_leaves_the_familys_alone(memory):
+    thing(memory, "other:a", FAMILYS)
+    told(memory, 14, FAMILYS)
+    mine = told(memory, 15)
+    assert (mine.status, days(memory), days(memory, FAMILYS)) == ("remembered", ["15"], ["14"])
+
+
+def test_the_familys_value_does_not_stand_in_the_way_of_a_private_one(memory):
+    thing(memory, "other:a", FAMILYS)
+    mine = told(memory, 15)
+    memory.forget([OWN], "owner", f"fact:{mine.key}")
+    told(memory, 14, FAMILYS)
+    memory.restore([OWN], "owner", f"fact:{mine.key}")
+    assert (days(memory), days(memory, FAMILYS)) == (["15"], ["14"])
+
+
+def test_the_same_words_for_the_family_and_for_oneself_are_two_facts(memory):
+    thing(memory, "other:a", FAMILYS)
+
+    def said(space):
+        text = "the dentist is a kind one"
+        return memory.remember(person="owner", space=space, statement=text, quote=text, entity="dentist",
+                               external=False, source=MessageSource(42, next(numbers), text)).status  # fmt: skip
+
+    assert [said(FAMILYS), said(OWN)] == ["remembered", "remembered"]
+
+
+def test_what_a_paper_says_against_a_word_does_not_keep_the_word_away(memory):
+    record(memory.conn, "ev1", chat_id=42, message_id=1)
+    word = told(memory, 15)
+    against = told(memory, 14, source=RecordSource("ev1", 1, "the dentist is on 14.03.2027"))
+    assert against.status == "conflict"
+    memory.forget([OWN], "owner", f"fact:{word.key}")
+    memory.restore([OWN], "owner", f"fact:{word.key}")
+    assert days(memory) == ["14", "15"]
+
+
+def test_what_was_forgotten_of_one_thing_is_not_of_another(memory):
+    record(memory.conn, "ev1", chat_id=42, message_id=1)
+    page = RecordSource("ev1", 1, "Dentist, 14.03.2027")
+
+    def read(about, statement):
+        return memory.remember(
+            person="owner", space=OWN, statement=statement, quote="Dentist, 14.03.2027", source=page, entity=about,
+            field_kind="date", field_value="2027-03-14", external=True, asked=True,
+        )  # fmt: skip
+
+    first = read("dentist", "the dentist is on 14.03.2027")
+    memory.forget([OWN], "owner", f"fact:{first.key}")
+    assert read("eye doctor", "on 14.03.2027 the eyes are looked at").status == "remembered"
+
+
 def test_things_of_other_names_and_of_others_stay_apart(memory):
     thing(memory, "other:a", "personal:member")
     first = told(memory, 14)
