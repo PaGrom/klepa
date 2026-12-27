@@ -987,7 +987,7 @@ class Knowledge:
             alike = row["type"] == kind or "other" in (row["type"], kind)
             if written or (alike and any(same_across(name, candidate) for candidate in names)):
                 found.append(place)
-            elif member and row["type"] == "person" and any(self.member_called(one) == member for one in names):
+            elif member and row["type"] == "person" and any(self.same_name(member, one) for one in names):
                 by_short_name.append(place)
         if found or by_short_name:
             return min(found or by_short_name)[2]

@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from helpers import OWNER, Clock, reader_of, record
-from klepa_core.called import same_across
+from klepa_core.called import member_of, same_across
 from klepa_core.events import EventLog
 from klepa_core.held import WAS, hold
 from klepa_core.host import known
@@ -233,6 +233,19 @@ def test_somebody_filed_under_the_short_name_itself_comes_before_the_member(mari
     second = paper(maria, "ev2", "Masha, plumber: 550199")
     done = told(maria, second, MASHA, "number:phone", "550199", "550199", entity_type="person", reading=True)
     assert done.status == "remembered"
+
+
+def test_two_short_names_of_one_member_may_be_two_people(memory):
+    """The plumber is filed under one of them; a letter calls the member by the other."""
+    memory.members = [MARIA]
+    marusya = "\u041c\u0430\u0440\u0443\u0441\u044f"
+    assert member_of(marusya, (MARIA,)) == member_of(MASHA, (MARIA,)) == MARIA
+    first = paper(memory, "ev1", "Masha the plumber: 550199")
+    told(memory, first, MASHA, "number:phone", "550199", "550199", entity_type="person")
+    second = paper(memory, "ev2", "Marusya: 550144", received="2026-12-01T10:00:00Z")
+    done = told(memory, second, marusya, "number:phone", "550144", "550144", entity_type="person", reading=True)
+    assert done.status == "remembered"
+    assert values(memory, "number:phone") == {"550144", "550199"}
 
 
 def test_a_pet_of_a_members_name_in_the_other_script_is_no_member(memory):
