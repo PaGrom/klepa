@@ -1631,7 +1631,8 @@ export function requestRefusal(messages: unknown): string | undefined {
 export function limitSeconds(error: unknown): number | undefined {
   const words = typeof error === "string" ? error : "";
   const left = /try again in ~?(\d{1,6}) ?(s|min|h)/i.exec(words);
-  const seconds = left === null ? 0 : Number(left[1]) * { s: 1, min: 60, h: 3600 }[left[2].toLowerCase() as "s" | "min" | "h"];
+  const unit = left?.[2]?.toLowerCase();
+  const seconds = Number(left?.[1] ?? 0) * (unit === "h" ? 3600 : unit === "min" ? 60 : 1);
   if (/usage[ _]limit/i.test(words)) return seconds;
   return /needs a short break/i.test(words) && seconds >= 300 ? seconds : undefined; // a provider that is only busy asks for less
 }
