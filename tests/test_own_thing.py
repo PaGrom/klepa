@@ -130,6 +130,70 @@ def test_a_forgotten_value_does_not_come_back_beside_a_new_one_on_the_other_thin
     assert days(memory) == ["15"]
 
 
+def of(memory, key):
+    row = memory.conn.execute("SELECT entity_id FROM fact WHERE key = ? AND superseded_by IS NULL", (key,)).fetchone()
+    return row["entity_id"]
+
+
+@ORDERS
+def test_a_new_fact_is_written_of_ones_own_thing(memory, own, familys):
+    thing(memory, own, OWN)
+    thing(memory, familys, FAMILYS)
+    assert of(memory, told(memory, 14).key) == own
+    assert memory.entity_id("dentist", "other", OWN) == own
+
+
+@ORDERS
+def test_a_thing_that_was_hidden_is_not_meant(memory, own, familys):
+    thing(memory, own, OWN)
+    thing(memory, familys, FAMILYS)
+    memory.conn.execute("UPDATE entity SET status = 'hidden' WHERE id = ?", (own,))
+    assert of(memory, told(memory, 14).key) == familys
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+def test_a_forgotten_value_stays_so_beside_a_new_one_of_the_same_or_another_name_of_the_thing(memory, hidden):
+    """The other thing has only the alias in common; and the fact's own thing counts though it is hidden itself."""
+    thing(memory, "other:a", OWN)
+    first = told(memory, 14)
+    memory.forget([OWN], "owner", f"fact:{first.key}")
+    if hidden:
+        told(memory, 15)
+        memory.conn.execute("UPDATE entity SET status = 'hidden'")
+    else:
+        thing(memory, "other:b", FAMILYS, name="Dr. Weber")
+        memory.conn.execute("UPDATE entity SET aliases = '[\"Dr. Weber\"]' WHERE id = 'other:a'")
+        hang_on(memory, told(memory, 15, about="Dr. Weber").key, "other:b")
+    with pytest.raises(Refused, match="another value is current now"):
+        memory.restore([OWN], "owner", f"fact:{first.key}")
+
+
+def test_a_fact_is_not_the_newer_value_of_itself(memory):
+    """After a restore an "unhide" may meet a fact that is there already."""
+    first = told(memory, 14)
+    assert _apply(memory.conn, {"item": f"fact:{first.key}", "action": "unhide"}) == "applied"
+    assert days(memory) == ["14"]
+
+
+def test_what_a_paper_says_against_a_person_comes_back_beside_their_word(memory):
+    record(memory.conn, "ev1", chat_id=42, message_id=1)
+    page = RecordSource("ev1", 1, "the dentist is on 14.03.2027")
+    told(memory, 15)
+    against = told(memory, 14, source=page)
+    assert against.status == "conflict"
+    memory.forget([OWN], "owner", f"fact:{against.key}")
+    assert _apply(memory.conn, {"item": f"fact:{against.key}", "action": "unhide"}) == "applied"
+
+
+def test_words_of_no_thing_and_the_same_words_of_a_thing_are_two_facts(memory):
+    def said(about):
+        text = "the dentist is a kind one"
+        return memory.remember(person="owner", space=OWN, statement=text, quote=text, entity=about, external=False,
+                               source=MessageSource(42, next(numbers), text)).status  # fmt: skip
+
+    assert [said(None), said(None), said("dentist"), said("dentist")] == ["remembered", "same", "remembered", "same"]
+
+
 def test_things_of_other_names_and_of_others_stay_apart(memory):
     thing(memory, "other:a", "personal:member")
     first = told(memory, 14)
