@@ -1,5 +1,6 @@
 """Checks of the language data itself. The only test module with non-English text."""
 
+import dataclasses
 from datetime import date, datetime
 
 import pytest
@@ -19,9 +20,11 @@ from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.kept import day_word, span, timeless, times
 from klepa_core.knowledge import Said
 from klepa_core.locale import available_locales, load_locale
+from klepa_core.modules import card as card_module
 from klepa_core.modules.bundle import read_bundle
 from klepa_core.modules.card import Card
 from klepa_core.modules.desk import SHIPPED, ships
+from klepa_core.not_told import NOT_TOLD, without
 from klepa_core.search import find, index_names, index_pages
 from klepa_core.spaces import is_private_caption
 from klepa_core.still_says import gives_away, keeps_it_to_themselves, of_a_present, says_more
@@ -946,6 +949,40 @@ def test_the_links_card_is_the_one_the_owner_agreed_to():
     assert ru("module_links_off", person="Анна") == "Готово. Анна: ссылки выключены. Клепа их больше не открывает."
 
 
+FIRST_TOOLS = {"mail": {"search", "read"}, "weather": {"forecast"}}  # of each module's first version: never news
+
+
+def test_every_tool_of_klepas_own_modules_has_words_for_a_person():
+    """#1138: "New: file." told the owner nothing. A new tool needs words in every locale, and a line of what is new."""
+    for language in available_locales():
+        say = load_locale(language).service_text
+        assert all(say(f"module_tool_{module}_{tool}") for module, tool in card_module.OWN_TOOLS)
+        assert all(say(f"module_card_new_{module}_{tool}") for module, tool in card_module.NEW_TOOLS)
+    for folder in (path for path in SHIPPED.iterdir() if (path / "plugin.json").is_file()):
+        bundle = read_bundle(folder, forbidden_hosts=())
+        tools = {rule.name for rule in bundle.tools}
+        assert {(bundle.id, one) for one in tools} <= card_module.OWN_TOOLS
+        assert {(bundle.id, one) for one in tools - FIRST_TOOLS.get(bundle.id, set())} <= card_module.NEW_TOOLS
+
+
+def test_the_update_card_of_the_mail_says_what_is_new():
+    new = card_of("mail", "ru")
+    old = dataclasses.replace(new.bundle, tools=tuple(one for one in new.bundle.tools if one.name != "file"))
+    update = dataclasses.replace(new, old="0.2.0", before=card_module.Before(old, ()))
+    assert update.text().split("\n") == [
+        "🧩 Почта: обновить?",
+        "",
+        "Новое: Клепа сможет открыть файл из письма, когда ты о нём спросишь.",
+    ]
+    assert "Новое: file." in dataclasses.replace(update, own=False).text()  # a stranger's gets no words of Core's
+    lines = update.details().split("\n")
+    assert [line for line in lines if line.startswith("•")][:3] == [
+        "• ищет письма: по словам, отправителю, дню или только непрочитанные",
+        "• читает письмо и не помечает его прочитанным",
+        "• открывает файл из письма, когда о нём спросят",
+    ]
+
+
 @pytest.mark.parametrize("module", sorted(path.name for path in SHIPPED.iterdir() if (path / "plugin.json").is_file()))
 def test_a_module_of_klepas_own_speaks_every_language(module):
     bundle = read_bundle(SHIPPED / module, forbidden_hosts=())
@@ -1589,6 +1626,43 @@ def test_when_it_arrives_is_no_price(thing, said, held):
     assert where_it_is(said, said, GIVEN[thing], "Nora" if thing == "phone" else "Нора", FAMILY) is held
 
 
+LETTERS = {  # what is kept; the lines that give it away; those that do not (#1108)
+    "ru": (
+        Said("У Норы операция 14 марта", "Ваша операция 14 марта в 9:00", "date:operation", "2027-03-14"),
+        ["Тема: операция, 14.03.2027", "Подтверждаем вашу операцию 14 марта в 9:00.", "Перед операцией не ешьте.",
+         "14 марта в 9:00", "Дата операции: 14 марта"],
+        ["Гости приходят 14 марта.", "Возьмите, пожалуйста, вашу страховую карту.", "Отопление проверят в мае.",
+         "С уважением, клиника на Главной улице"],
+    ),
+    "uk": (
+        Said("У Нори операція 14 березня", "Ваша операція 14 березня о 9:00", "date:operation", "2027-03-14"),
+        ["Тема: операція, 14.03.2027", "Підтверджуємо вашу операцію 14 березня.", "Перед операцією не їжте.",
+         "14 березня о 9:00"],
+        ["Гості приходять 14 березня.", "Візьміть, будь ласка, вашу страхову картку.", "Опалення перевірять у травні."],
+    ),
+    "sr": (
+        Said("Nora ima operaciju 14. marta", "Vaša operacija je 14. marta u 9:00", "date:operation", "2027-03-14"),
+        ["Predmet: operacija, 14.03.2027", "Potvrđujemo vašu operaciju 14. marta.", "Pre operacije ne jedite.",
+         "14. marta u 9:00"],
+        ["Gosti dolaze 14. marta.", "Molimo ponesite vašu zdravstvenu karticu.", "Grejanje se proverava u maju."],
+    ),
+    "de": (  # no language of Klepa's, but one of letters: she does not know its months, so a line with "März" goes too
+        Said("Nora hat eine Operation", "Ihre Operation am 14. März um 9 Uhr", "date:operation", "2027-03-14"),
+        ["Betreff: Operation, 14.03.2027", "Wir bestätigen Ihre Operation am 14. März.", "14.03.2027, 9:00"],
+        ["Die Heizung wird im Mai gewartet."],
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("language", LETTERS)
+def test_a_letter_for_the_others_in_each_language(language):
+    kept, gone, stay = LETTERS[language]
+    for lines, told in ((gone, False), (stay, True)):
+        for line in lines:
+            page = without(f"---\n{line}\n---", [kept], "", ("Нора", "Nora", "Феликс", "Felix"), its_page=False)
+            assert page == (f"---\n{line}\n---" if told else f"---\n{NOT_TOLD}\n---"), line
+
+
 @pytest.mark.parametrize(("text", "why"), [
     ("Какой у нас пароль от вайфая?", "secret"),
     ("Скажи Феликсу код от ворот", "secret"),
@@ -1599,6 +1673,14 @@ def test_when_it_arrives_is_no_price(thing, said, held):
     ("Там было что-то вроде зима2019снег", "code"),
     ("Ремонт обойдётся в 45000 р. с работой", None),
     ("Встречаемся в 14 30 у школы", None),
+    ("Стоматолог завтра 14 30, не забыть бы", None),
+    ("Кафе открывается на следующей неделе", None),
+    ("Домофон опять сломался, никто не чинит", None),
+    ("За ужин отдали 350", None),
+    ("Кафе открывается в 9 утра", None),
+    ("Домофон открывается на 417 теперь", "code"),
+    ("Замок в Чехии стоит два часа пути", None),
+    ("Домофон теперь четыре и потом один", "code"),
     ("Која је лозинка за вајфај", "secret"),
     ("Koja je lozinka za internet", "secret"),
     ("Мой номер 064 123 45 67 для магазина", "code"),

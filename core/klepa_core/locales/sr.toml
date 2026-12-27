@@ -122,6 +122,7 @@ month_head = "🗓 Evo šta je ovog meseca:"
 month_head_late = "🗓 Evo šta je ovog meseca, od prvog:"
 month_empty = "🗓 Ovog meseca ništa nije zakazano."
 fact_moved = "{text}: pomerila sam na {date}."
+kept_lost = "Posle vraćanja iz rezervne kopije ne znam više šta tačno želiš da ne pričam iz ovoga: {papers}. Zato ostalima ništa odatle ne govorim. Ako to više nije tajna, napiši mi da to smeju svi da znaju."
 fact_back_button = "Vrati"
 fact_moved_back = "Vratila sam na {date}."
 fact_reminder_dropped = "Podsetnik sam uklonila: stigao bi posle roka. Reci kad da te podsetim."
@@ -551,6 +552,7 @@ module_card_provider = "Ono što tako sazna dobija i {provider}: Klepa radi na n
 module_card_same = "Klepa će moći isto što i do sada. Povezivaće se na ista mesta."
 module_card_new_hosts = "Novo: moći će da se poveže i sa {hosts}."
 module_card_new_tools = "Novo: {tools}."
+module_card_new_mail_file = "Novo: Klepa će moći da otvori fajl iz pisma kad je pitaš za njega."
 module_card_first_account = "Novo: tražiće podatke za prijavu na nalog."
 module_card_new_account = "Novo: podaci za prijavu su drugačiji, pa nalog treba ponovo povezati."
 module_card_new_words = "Promenilo se ono što je modelu rečeno o njemu: pogledaj „Detaljnije“."
@@ -579,6 +581,10 @@ module_declined = "Dobro, ne uključujem."
 module_kept = "Dobro, ostaje kako jeste."
 module_tool_read = "čita nalog same osobe"
 module_tool_query = "šalje Klepino pitanje svom servisu"
+module_tool_mail_search = "traži pisma: po rečima, pošiljaocu, danu ili samo nepročitana"
+module_tool_mail_read = "čita pismo i ne označava ga kao pročitano"
+module_tool_mail_file = "otvara fajl iz pisma kad neko pita za njega"
+module_tool_weather_forecast = "pita za vreme: servis dobija ime mesta"
 module_card_over = "Ne staje u Klepino uputstvo, preko granice od {limit} tokena:"
 module_over_line = "{person}: tokena viška {over}"
 module_updated = "Modul {title} je ažuriran na {version}."
@@ -637,10 +643,31 @@ secrets = [
     "lozinki", "lozinkama", "sifra", "sifre", "sifru", "sifrom", "sifri", "šifri", "kod za", "kod od", "kod je",
     "лозинки", "шифри",
 ]
+# the words before an hour (#1031)
+at = [
+    "u", "od", "do", "oko", "posle", "pre", "у", "од", "до", "око", "после", "пре", "danas", "sutra", "juče",
+    "данас", "сутра", "јуче",
+]
+# what a code opens; a figure or one of the number words beside it is a code (#1031)
+locks = [
+    "interfon", "interfona", "katanac", "otvara se", "интерфон", "отвара се",
+]
+figures = [
+    "nula", "jedan", "dva", "tri", "četiri", "pet", "šest", "sedam", "osam", "devet",
+]
+# words of a wish to forget that say nothing of what it is about (#1031)
+saying = [
+    "rekla", "rekao", "kazala", "kazao", "pričala", "pričao", "ispričala", "ispričao", "pisala", "pisao",
+    "napisala", "napisao", "pomenula", "pomenuo", "zaboravi", "zaboraviti", "obriši", "izbriši", "beleška",
+    "beleške", "zapamti", "stvar", "stvari", "molim", "juče", "danas", "ranije", "samo", "poruka", "poruku",
+    "reči", "рекла", "рекао", "причала", "причао", "заборави", "обриши", "молим", "јуче", "данас",
+    "koji", "koje", "koju", "šta", "više", "nigde", "nikome", "prosto", "ovo", "toga", "tome",
+]
 # what a sum or a measure is counted in (#1031)
 units = [
     "evra", "evro", "din", "dinar", "dinara", "rsd", "евра", "евро", "дин", "динар", "динара",
     "km", "kg", "m", "metara", "koraka", "км", "кг", "метара",
+    "godina", "godine", "година",
 ]
 # how a paper says that its day comes back (#1046)
 repeats = [

@@ -33,10 +33,12 @@ from .buttons import callback_data
 from .db import transaction
 from .durable import replace_atomically
 from .knowledge import KEPT, Refused, normalize
+from .privacy import LINE, line_print
 from .recurrence import in_quiet_hours, quiet_end
 
 if TYPE_CHECKING:
     from .gatekeeper.outbox import Outbox
+    from .privacy import PrivacyJournal
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +85,7 @@ class Forgetting:
         self.question = question
         self.held: Callable[[], bool] = lambda: False  # a restore's reset of the talks is still to come
         self.alert: Callable[[], object] | None = None  # a member's notes stay off after a restore
+        self.journal: PrivacyJournal | None = None  # set by the app
         self.clock = clock
 
     # ---- what a person asks for --------------------------------------------------------------------------------------
@@ -206,6 +209,7 @@ class Forgetting:
                 "AND removed_at IS NOT NULL",
                 (self.clock(), row["look_id"], path, row["line"], row["nth"]),
             )
+        self._journal("unhide", agent, rows)  # one that stands there already too: it is wanted
         for row in added:  # an equal line a later look took was counted without this one
             self.conn.execute(
                 "UPDATE note_line SET equal = equal + 1 WHERE look_id > ? AND path = ? AND line = ? "
@@ -256,6 +260,26 @@ class Forgetting:
                 f"(SELECT 'm' || k FROM member_mask WHERE person_id NOT IN ({here}))",
                 tuple(self.members),
             )
+        self._journal_missed()
+
+    def _journal_missed(self) -> None:
+        """#1031: a line that left its note while its entry was not written, by a crash between the two or by a Klepa
+        from before the entries, has it now."""
+        if self.journal is None:
+            return
+        for row in self.conn.execute(
+            "SELECT l.path, l.line, f.agent, f.asker FROM note_line l JOIN note_forget f ON f.id = l.forget_id "
+            "WHERE l.removed_at IS NOT NULL AND l.returned_at IS NULL ORDER BY l.id"
+        ).fetchall():
+            agent, line = str(row["agent"]), str(row["line"])
+            last = self.conn.execute(
+                "SELECT action FROM privacy_journal WHERE item = ? ORDER BY seq DESC LIMIT 1",
+                (LINE + line_print(self.journal.key, agent, line),),
+            ).fetchone()
+            there = self._lines(self.host_dir / f"workspace-{agent}" / row["path"]) or []
+            if (last is None or last["action"] != "hide") and line not in there:
+                with transaction(self.conn):
+                    self.journal.lines("hide", agent, [line], str(row["asker"]))
 
     def next_look(self) -> int | None:
         """The next part to show the model, its lines read now; None when nothing is due. Notes with no line need no
@@ -491,8 +515,26 @@ class Forgetting:
         for path, named in files.items():
             note = self.host_dir / f"workspace-{agent}" / path
             whole = self._rewrite(note, functools.partial(self._without, named, sure)) and whole
+            with transaction(self.conn):
+                self._journal("hide", agent, named)
             self._renumber(agent, path, named)
         return whole
+
+    def _journal(self, action: str, agent: str, rows: Sequence[sqlite3.Row]) -> None:
+        """#1031: what left a note now, or came back, for a restore of an older snapshot. Once the note is written: one
+        that was changed anew several times is told once. In the caller's transaction."""
+        if self.journal is None:
+            return
+        each: dict[str, list[str]] = defaultdict(list)
+        for row in rows:
+            now = self.conn.execute(
+                "SELECT l.removed_at, f.asker FROM note_line l JOIN note_forget f ON f.id = l.forget_id WHERE l.id = ?",
+                (row["id"],),
+            ).fetchone()
+            if now is not None and (action == "unhide" or now["removed_at"] is not None):
+                each[str(now["asker"])].append(str(row["line"]))
+        for asker, lines in each.items():
+            self.journal.lines(action, agent, lines, asker)
 
     def _renumber(self, agent: str, path: str, named: Sequence[sqlite3.Row]) -> None:
         """A line that waits for a press is known by its text and by which of its equals it is. Those that went just
@@ -875,10 +917,43 @@ def after_restore(
     return [item for item, (hidden, _) in last.items() if not hidden]
 
 
+def take_out_again(conn: sqlite3.Connection, host_dir: Path, key: bytes, entries: Sequence[Mapping[str, Any]]) -> int:
+    """#1031: once a restore has put the notes back: the lines that had left them after the snapshot leave them again.
+    A forget by words is known to core.db alone, so no look would come for it. An OSError at the end when a note could
+    not be read or written; the others are done."""
+    last = {str(entry["item"]): entry["action"] for entry in entries if str(entry["item"]).startswith(LINE)}
+    hidden = {item.removeprefix(LINE) for item, action in last.items() if action == "hide"}
+    if not hidden:
+        return 0
+    gone, failed = 0, 0
+    for row in conn.execute("SELECT k FROM member_mask ORDER BY k").fetchall():
+        agent = f"m{int(row['k'])}"
+        workspace = host_dir / f"workspace-{agent}"
+        for name in notes.names(workspace):
+            lines = Forgetting._lines(workspace / name)
+            if lines is None:
+                failed += 1
+                continue
+            kept = [line for line in lines if line_print(key, agent, line) not in hidden]
+            if len(kept) == len(lines):
+                continue
+            try:
+                replace_atomically(workspace / name, "\n".join(kept).encode())
+            except OSError:
+                failed += 1
+                continue
+            gone += len(lines) - len(kept)
+    if failed:
+        raise OSError(f"{failed} notes cannot be read or written")
+    return gone
+
+
 def _restored_items(conn: sqlite3.Connection, entry: Mapping[str, Any]) -> list[str]:
     """The things of the restored db that a journal entry is about. None for one newer than the snapshot: nothing there
     says what it was."""
     kind, _, ident = str(entry["item"]).partition(":")
+    if kind not in ("fact", "habit"):  # a "keep" too (#1120): the notes of its keeper may know it
+        return []
     if kind == "fact":
         rows = conn.execute("SELECT key FROM fact WHERE key = ? AND superseded_by IS NULL", (ident,)).fetchall()
     else:

@@ -164,12 +164,10 @@ def put(conn: sqlite3.Connection, journal: InboundJournal, person: str, chat: in
             _spoken(conn, person, chat, number, update, rows[-1], one.text)
         if one.mark == "refused":
             conn.execute(
-                "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, "
-                "registered_at, expires_at, ended_at) VALUES (?, 'exam', ?, ?, ?, ?, ?, 0, ?)",
-                (f"exam-{number}", chat, chat, time.time(), rows[-1], time.time(), time.time()),
+                "INSERT INTO host_tool_effect(host_message_id, tool, arguments_sha256, result, run_id, done_at) "
+                "VALUES (?, 'forget:refused', 'x', ?, 'exam', ?)",
+                (rows[-1], json.dumps({"words": one.text}), time.time()),
             )
-            conn.execute("INSERT INTO host_tool_call(run_id, tool_call_id, tool, used_at) VALUES (?, 'x', 'forget', ?)",
-                         (f"exam-{number}", at))  # fmt: skip
         if tool := {"held": "plan", "wish": "forget"}.get(one.mark):
             conn.execute(
                 "INSERT INTO host_tool_effect(host_message_id, tool, arguments_sha256, result, run_id, done_at) "

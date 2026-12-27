@@ -17,6 +17,7 @@ import secrets
 import shutil
 import sqlite3
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, tzinfo
@@ -24,13 +25,14 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import cards, notes, statuscard
+from . import cards, keeping, notes, statuscard
 from .config import Config
+from .daynotes import OFF
 from .db import VOICE_SUFFIXES, connect, migrate, owner_service_chat, seed, transaction
 from .durable import fsync_dir, sha256_of
 from .events import EventLog, utc_now_iso
 from .evidence import ingest_key
-from .forgetting import Forgetting, after_restore
+from .forgetting import Forgetting, after_restore, take_out_again
 from .gatekeeper.outbox import Outbox
 from .host import arrange
 from .host.agents import Agents
@@ -66,6 +68,7 @@ class Chain:
     broken_at: int | None = None  # the first seq that does not verify
     extra_hides: list[dict[str, Any]] = field(default_factory=list)  # signed hides after the break
     beyond: list[Path] = field(default_factory=list)  # mirror files past the verified chain
+    refused: list[dict[str, Any]] = field(default_factory=list)  # what may be back: hidden there, and not taken over
 
 
 def parse_typed(generation: str, head: str) -> Typed:
@@ -111,6 +114,9 @@ def check_chain(key: bytes, documents_dir: Path, start: dict[str, Any] | None) -
         if obj.get("action") == "hide" and _signed_alone(key, obj):
             chain.extra_hides.append(obj)
     if chain.broken_at is not None:
+        last = {str(obj.get("item")): obj for obj in later}
+        taken = {str(obj["item"]): obj["action"] for obj in [*chain.apply, *chain.extra_hides]}
+        chain.refused = [obj for item, obj in last.items() if obj.get("action") == "hide" != taken.get(item)]
         chain.beyond = sorted(
             folder / mirror_name(obj["seq"]) for obj in later if obj["seq"] > chain.verified_to["seq"]
         )
@@ -247,15 +253,21 @@ def _apply(conn: sqlite3.Connection, entry: dict[str, Any]) -> str:
     """One journal entry on the restored db: 'applied', 'unmatched' (no such item there), 'kept' (an unhide that would
     put two current values of one field side by side), or 'later' (`_make_private`)."""
     kind, _, ident = str(entry["item"]).partition(":")
-    if kind == "record":
+    if kind in ("record", "line"):  # a line of the notes, once they are back (`_take_out`)
         return "later"
     hide = entry["action"] == "hide"
+    if kind == "day_notes":  # #1031: somebody's word that they want no notes of their days
+        conn.execute("DELETE FROM host_setting WHERE key = ?", (f"{OFF}{ident}",))
+        if hide:
+            conn.execute("INSERT INTO host_setting(key, value) VALUES (?, ?)", (f"{OFF}{ident}", str(entry["at"])))
+        return "applied"
     if kind == "fact":
         row = conn.execute("SELECT * FROM fact WHERE key = ? AND superseded_by IS NULL", (ident,)).fetchone()
         if row is None:
             return "unmatched"
         if hide:
             conn.execute("UPDATE fact SET status = 'hidden' WHERE id = ?", (row["id"],))
+            keeping.forgotten(conn, ident, time.time())
             return "applied"
         if row["field_kind"] is not None and row["conflict_with"] is None:
             newer = conn.execute(
@@ -267,7 +279,11 @@ def _apply(conn: sqlite3.Connection, entry: dict[str, Any]) -> str:
                 return "kept"
         shown = "confirmed" if row["source_kind"] == "message" else "extracted"
         conn.execute("UPDATE fact SET status = ? WHERE id = ?", (shown, row["id"]))
+        keeping.back(conn, ident)
         return "applied"
+    if kind == "keep":  # #1120
+        source, at = entry.get("source"), moment(str(entry["at"])) or time.time()
+        return keeping.after_restore(conn, entry, source and resolve(conn, str(source)), at)
     if kind == "habit" and ident.isdigit():
         changed = conn.execute(
             "UPDATE habit SET status = ? WHERE id = ?", ("hidden" if hide else "active", int(ident))
@@ -550,7 +566,17 @@ def prepare(
     except (OSError, sqlite3.Error) as exc:
         report.notes = notes.Taken(failed=1, why=type(exc).__name__)
     _put_back(cfg, shown, report)
+    _take_out(cfg, key, [*chain.apply, *chain.extra_hides], report)
     return report
+
+
+def _take_out(cfg: Config, key: bytes, entries: Sequence[dict[str, Any]], report: Report) -> None:
+    """#1031: the notes' lines that were forgotten after the snapshot."""
+    try:
+        with contextlib.closing(connect(cfg.core_db_path)) as conn:
+            take_out_again(conn, cfg.host_dir, key, entries)
+    except (OSError, sqlite3.Error) as exc:
+        report.notes = replace(report.notes, failed=report.notes.failed + 1, why=report.notes.why or type(exc).__name__)
 
 
 def _put_back(cfg: Config, shown: Sequence[str], report: Report) -> None:
@@ -672,6 +698,29 @@ _PROBLEMS = {
 }
 
 
+_REFUSED = {
+    "fact": "forgotten fact",
+    "habit": "forgotten habit",
+    "record": "recording made private",
+    "keep": "thing kept from the others",  # #1120
+}
+
+
+def _not_taken(refused: Sequence[dict[str, Any]]) -> str:
+    """#1131: which kinds, never what: the entry does not say it."""
+    kinds = Counter(_REFUSED.get(str(entry.get("item")).partition(":")[0], "other hidden thing") for entry in refused)
+    told = ", ".join(f"{count} {_many(kind) if count > 1 else kind}" for kind, count in kinds.items())
+    return (
+        f"Not taken over, for their signature does not hold: {told}. If you go on, these may be back and shown again "
+        "to everyone who saw them before: forget or hide them once more. A newer snapshot may already have them."
+    )
+
+
+def _many(kind: str) -> str:
+    first, _, rest = kind.partition(" ")
+    return f"{first}s {rest}" if first in ("recording", "thing") else f"{kind}s"
+
+
 def run_cli(
     cfg: Config,
     key: bytes,
@@ -713,6 +762,8 @@ def run_cli(
         found = problems(manifest, typed, chain, start)
         for problem in found:
             say(_PROBLEMS[problem])
+        if chain.refused:
+            say(_not_taken(chain.refused))
         if found:
             if (
                 ask("This can bring back what was changed since. To go on anyway, type ROLLBACK: ").strip()

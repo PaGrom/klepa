@@ -2438,6 +2438,21 @@ async def test_a_members_turn_ends_with_their_memory_part_after_cores_instructio
     assert "PART" not in on_main["instruction"]
 
 
+async def test_a_members_own_turn_has_their_day_before_after_the_memory_part(channel):
+    """#1031: at the very end, on a member's own agent alone, and never while their notes are off."""
+    adapter_server, adapter, _, _ = channel
+    adapter_server.turns.agents = Agents({MEMBER: "m1"})
+    adapter_server.memory_part = lambda agent: "PART"
+    adapter_server.morning = lambda agent: f"DAY of {agent}"
+    built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
+    assert built["instruction"].endswith("\n\nPART\n\nDAY of m1")
+    on_main = (await adapter.send("prompt_built", run_id="run-2", **CHANNEL_IDS))[1]
+    assert "DAY of" not in on_main["instruction"]
+    adapter_server.notes_off = lambda agent: True
+    built = (await adapter.send("prompt_built", run_id="run-3", **MEMBER_IDS))[1]
+    assert "DAY of" not in built["instruction"]
+
+
 async def test_an_internal_run_of_another_kind_gets_no_tool_and_is_refused_quietly(channel):
     """The review of PR C: an internal session with a trigger Core does not run (here "user") is no person's turn: no
     tool, no ledger row, no text for anyone; Core's answer says internal, so the plugin lets nothing out."""
