@@ -3,22 +3,30 @@ each (#1174)."""
 
 import asyncio
 import json
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from helpers import MEMBER
 from hub_stand import CUT, HEAD, FakeProcess
 from klepa_core.host.tools import ToolRefused
-from klepa_core.modules.accounts import Mark
+from klepa_core.modules import hub as hub_module
+from klepa_core.modules.accounts import MOST, Mark
+from klepa_core.modules.budget import ACCOUNTS_CHARS, accounts_line
 from klepa_core.modules.bundle import pinned, read_bundle
 from klepa_core.modules.link import WAIT_SECONDS
 from klepa_core.modules.mailserver import Found
 from klepa_core.modules.process import Answer, ModuleFailed
-from klepa_core.modules.several import News
+from klepa_core.modules.released import RELEASED
+from klepa_core.modules.several import News, news_line
+from klepa_core.servicebot import MODULES_ACTION
 from modules_kit import IMAP, NO_HOSTS, write_bundle
 from test_channel_intake import NOW
 from test_channel_intake import intake as intake  # the fixture
 from test_module_accounts import API, LISTED, READ, RULES
+from test_module_desk import stand as service_stand  # noqa: F401 - the fixture
 from test_module_link import REFUSED
 from test_module_link_server import Stand as ServerStand
 
@@ -96,7 +104,7 @@ async def test_what_the_model_is_told_of_them(stand):
     await stand.link_box("ann")
     part = stand.hub.part("member")
     assert "demo_look(place?: text, new?: true|false)" in part
-    assert "demo_link(address: text, server?: text): Links one more account of theirs." in part
+    assert "demo_link(address: text, server?: text): Links a further account." in part
     assert "demo_unlink():" in part
     assert "takes this one's place" not in part
     assert "ann@example.org" not in part
@@ -106,7 +114,7 @@ async def test_what_the_model_is_told_of_them(stand):
     assert "demo_look(place?: text, new?: true|false, account?: text)" in part
     assert "demo_read(id: text):" in part
     assert "demo_unlink(account: text)" in part
-    assert "demo: linked are 2 accounts: ann@example.org, work@example.org." in part
+    assert "demo: 2 accounts are linked: ann@example.org, work@example.org." in part
     assert "example.org" not in stand.hub.part("owner")
 
 
@@ -231,6 +239,32 @@ async def test_an_id_leads_to_its_mailbox(two):
     assert (await two.look(tool="demo_read", id="2-11.5")).text == HEAD + "work's"
     assert two.calls()["work"] == ("read", {"id": "11.5"})
     assert (await two.look(tool="demo_read", id="11.5")).text == HEAD + "ann's"
+
+
+async def test_a_file_is_fetched_from_the_mailbox_its_mail_is_in(two, monkeypatch):
+    """And is known by its whole id: the other mailbox may have a mail of that number too."""
+    opened = []
+
+    class Reads:
+        async def open(self, person, attempt, args, fetch, deadline):
+            opened.append(args)
+            return await fetch(two.store.root / "file")
+
+    monkeypatch.setattr(hub_module, "HANDS_OVER", ("demo", "read"))
+    monkeypatch.setitem(RELEASED, "demo", {two.store.get("demo").sha256})
+    two.hub.opener = Reads()
+    two.boxes |= {"ann": Answer("ann's", error=True), "work": Answer("work's", error=True)}
+    assert "work's" in (await two.look(tool="demo_read", id="2-11.5")).text
+    assert "ann's" in (await two.look(tool="demo_read", id="11.5")).text
+    assert opened == [{"id": "2-11.5"}, {"id": "11.5"}]
+
+    deadline = asyncio.get_running_loop().time() + 40
+    fetched = await two.hub.fetched("member", {"id": "2-11.5"}, two.store.root / "file", deadline)
+    assert fetched.text == "work's"
+    assert two.calls()["work"] == ("read", {"id": "11.5"})
+    assert two.hub.mail_server("member", "2-11.5") == "imap.work.example.org"
+    assert two.hub.mail_server("member", "11.5") == "imap.ann.example.org"
+    assert two.hub.mail_server("member", "3-11.5") == ""
 
 
 async def test_only_an_id_at_the_start_of_a_line_gets_the_number(two):
@@ -417,3 +451,33 @@ async def test_the_count_gives_way_to_the_person(two, monkeypatch):
     go.set()
     assert set((await counting)["demo"]) == {2}
     await asked
+
+
+def test_what_everybody_is_told_of_the_news():
+    zone = ZoneInfo("Europe/Berlin")
+    since = Mark("1.1", datetime(2026, 12, 19, 18, 40, tzinfo=UTC).timestamp())
+    line = news_line(News(7, "1.9", None), since, 7, zone, among=False)
+    assert line == "New since Saturday, 2026-12-19 19:40: 7."
+    assert (
+        news_line(News(0, "1.9", None), since, 0, zone, among=False) == "Nothing new since Saturday, 2026-12-19 19:40."
+    )
+
+
+@pytest.mark.parametrize("several", [True, False])
+async def test_the_owners_list_says_how_many_and_the_update_what_is_new(service_stand, several):  # noqa: F811
+    desk = service_stand.desk
+    source = write_bundle(service_stand.tmp_path / "s", change=[API, RULES, NO_HOSTS], add=READ + SEVERAL)
+    bundle = read_bundle(source, forbidden_hosts=())
+    desk.store.stage([bundle])
+    desk.store.install([(bundle, pinned(bundle, LISTED))], ["member", "owner"])
+    for number in (1, 2) if several else (1,):
+        desk.store.link("demo", "member", {"address": f"n{number}@gmail.com", "app_password": "x"}, number)
+        desk.store.worked("demo", "member", number)
+    text, _ = await desk.list_pressed(MODULES_ACTION)
+    assert ("(2 accounts)" in text) is several
+    assert "@" not in text
+
+
+def test_the_longest_line_of_accounts_is_in_the_budget():
+    longest = [f"{n}{'a' * 63}@{'b' * 100}" for n in range(MOST)]
+    assert len(accounts_line(SimpleNamespace(id="mail"), longest)) + 1 <= ACCOUNTS_CHARS

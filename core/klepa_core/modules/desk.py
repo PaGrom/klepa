@@ -313,7 +313,7 @@ class ModuleDesk:
         )
         actions = [(module.title, f"{MODULES_ACTION}{module.id}") for module in modules]
         parts = [
-            ("\n".join([module.title, *mark]), does, self._on_for(self.store.people(module.id)))
+            ("\n".join([module.title, *mark]), does, self._on_for(self.store.people(module.id), module.id))
             for module, (mark, does) in zip(modules, said, strict=True)
         ]
         if self.bot.on_own is not None:
@@ -365,8 +365,13 @@ class ModuleDesk:
             await self._withdraw(one)
         return ""
 
-    def _on_for(self, people: Collection[str]) -> str:
-        names = [name for person_id, name in self.names.items() if person_id in people]
+    def _on_for(self, people: Collection[str], module_id: str = "") -> str:
+        """Beside who has linked more than one account, how many: never which, as this is the owner's chat."""
+        names = []
+        for person_id, name in self.names.items():
+            if person_id in people:
+                linked = len(self.store.accounts(module_id, person_id)) if module_id else 0
+                names.append(f"{name} ({self.cfg.locale.count('accounts', linked)})" if linked > 1 else name)
         return self._say("module_list_on", people=", ".join(names)) if names else self._say("module_list_off")
 
     def _does(self, module: Installed) -> tuple[list[str], str]:

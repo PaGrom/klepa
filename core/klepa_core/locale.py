@@ -626,6 +626,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_card_new_hosts": ("hosts",),
     "module_card_new_tools": ("tools",),
     "module_card_new_mail_file": (),
+    "module_card_new_mail_several": (),
     "module_card_first_account": (),
     "module_card_new_account": (),
     "module_card_new_words": (),
@@ -672,6 +673,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_lost": ("title",),
     "module_card_details_stranger": (),
     "module_card_now_mail_file": (),
+    "module_card_now_mail_several": (),
     "module_does_mail": (),
     "module_does_mail_files": (),
     "module_does_weather": (),
@@ -721,6 +723,7 @@ COUNT_FIELDS: dict[str, tuple[str, ...]] = {
     "paid": ("n", "month"),
     "dates": ("n",),
     "birthdays": ("n",),
+    "accounts": ("n",),
 }
 _CODE = re.compile(r"^[a-z]{2,3}$")
 

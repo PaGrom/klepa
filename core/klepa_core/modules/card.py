@@ -136,6 +136,8 @@ class Card:
             said = [name for name in tools if (new.id, name) in NEW_TOOLS]
             found += [self._say(f"{'now' if done else 'new'}_{new.id}_{name}") for name in said]
             tools = [name for name in tools if name not in said]
+            if new.id == "mail" and _several(new) and not _several(old):
+                found.append(self._say(f"{'now' if done else 'new'}_mail_several"))
         if tools:
             found.append(self._say("new_tools", tools=", ".join(tools)))
         if new.connect is not None and old.connect is None:
@@ -164,6 +166,10 @@ class Card:
 
     def _say(self, key: str, **fields: Any) -> str:
         return self.locale.service_text(f"module_card_{key}", **fields)
+
+
+def _several(bundle: Bundle) -> bool:
+    return bundle.connect is not None and bundle.connect.several
 
 
 def _by_server(bundle: Bundle) -> bool:

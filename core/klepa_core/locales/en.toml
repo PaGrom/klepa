@@ -279,6 +279,7 @@ bills = { one = "I will remind of {n} bill", other = "I will remind of {n} bills
 paid = { one = ", {n} of them is paid{month} already", other = ", {n} of them are paid{month} already" }
 dates = { one = "{n} date", other = "{n} dates" }
 birthdays = { one = "{n} birthday", other = "{n} birthdays" }
+accounts = { one = "{n} account", other = "{n} accounts" }
 
 # #680: how the words that call a day a birthday begin; lower case
 [birthday]
@@ -551,6 +552,7 @@ module_card_same = "Klepa will be able to do the same as before. It connects to 
 module_card_new_hosts = "New: it can connect to {hosts} too."
 module_card_new_tools = "New: {tools}."
 module_card_new_mail_file = "New: Klepa can open a file of a mail when you ask about it."
+module_card_new_mail_several = "New: each of you can link several mailboxes, and Klepa can say what is new since you last asked."
 module_card_first_account = "New: it asks for an account of yours."
 module_card_new_account = "New: it asks for an account in another way, so it has to be linked anew."
 module_card_new_words = "What the model is told of it has changed: see Details."
@@ -597,6 +599,7 @@ module_list_more_button = "Details: {title}"
 module_lost = "The files of {title} are gone or changed, so Klepa does not use it. Install it anew."
 module_card_details_stranger = "It is a stranger's module."
 module_card_now_mail_file = "Klepa can now open a file of a mail when you ask about it."
+module_card_now_mail_several = "Each of you can now link several mailboxes, and Klepa can say what is new since you last asked."
 module_does_mail = "Klepa finds and reads mails when she is asked to."
 module_does_mail_files = "Klepa finds and reads mails and opens the files in them when she is asked to."
 module_does_weather = "Klepa looks up the weather forecast for the place you ask about."

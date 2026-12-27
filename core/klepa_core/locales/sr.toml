@@ -279,6 +279,7 @@ bills = { one = "Podsećaću na {n} račun", few = "Podsećaću na {n} računa",
 paid = { one = ", {n} od njih je već plaćen{month}", few = ", {n} od njih su već plaćena{month}", other = ", {n} od njih je već plaćeno{month}" }
 dates = { one = "{n} datum", few = "{n} datuma", other = "{n} datuma" }
 birthdays = { one = "{n} rođendan", few = "{n} rođendana", other = "{n} rođendana" }
+accounts = { one = "{n} nalog", few = "{n} naloga", other = "{n} naloga" }
 
 # #680: how the words that call a day a birthday begin; lower case
 [birthday]
@@ -574,6 +575,7 @@ module_card_same = "Klepa će moći isto što i do sada. Povezivaće se na ista 
 module_card_new_hosts = "Novo: moći će da se poveže i sa {hosts}."
 module_card_new_tools = "Novo: {tools}."
 module_card_new_mail_file = "Novo: Klepa će moći da otvori fajl iz pisma kad je pitaš za njega."
+module_card_new_mail_several = "Novo: svako će moći da poveže više sandučića, a Klepa da kaže šta je stiglo otkad je poslednji put pitana."
 module_card_first_account = "Novo: tražiće podatke za prijavu na nalog."
 module_card_new_account = "Novo: podaci za prijavu su drugačiji, pa nalog treba ponovo povezati."
 module_card_new_words = "Promenilo se ono što je modelu rečeno o njemu: pogledaj „Detaljnije“."
@@ -620,6 +622,7 @@ module_list_more_button = "Detaljnije: {title}"
 module_lost = "Fajlovi modula {title} su nestali ili su promenjeni, pa ga Klepa ne koristi. Instaliraj ga ponovo."
 module_card_details_stranger = "Ovo je tuđ modul."
 module_card_now_mail_file = "Klepa sada može da otvori fajl iz pisma kad je pitaš za njega."
+module_card_now_mail_several = "Svako sada može da poveže više sandučića, a Klepa da kaže šta je stiglo otkad je poslednji put pitana."
 module_does_mail = "Klepa nalazi i čita pisma kad je neko to zamoli."
 module_does_mail_files = "Klepa nalazi i čita pisma i otvara fajlove iz njih kad je neko to zamoli."
 module_does_weather = "Klepa gleda vremensku prognozu za mesto za koje je pitaju."

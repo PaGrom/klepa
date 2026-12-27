@@ -33,7 +33,7 @@ def tokens(text: str) -> int:
 
 
 # the longest line of accounts there can be, which the budget keeps free: five addresses of 165 characters
-ACCOUNTS_CHARS = 1_000
+ACCOUNTS_CHARS = 920
 
 
 def link_line(module: Installed, others: Sequence[str] = (), *, further: bool = False) -> str:
@@ -49,7 +49,7 @@ def link_line(module: Installed, others: Sequence[str] = (), *, further: bool = 
         )
         helps += "mean it, and Klepa asks them with a button."
     names = ", ".join((module.title, *others))
-    does = "Links one more account of theirs" if further else f"Links the person's account, needed first for: {names}"
+    does = "Links a further account" if further else f"Links the person's account, needed first for: {names}"
     return clean(f"{module.id}_link({fields}): {does}.{helps}")
 
 
@@ -65,8 +65,7 @@ def unlink_line(module: Installed, *, more: bool = False) -> str:
 
 def accounts_line(module: Installed, names: Collection[str]) -> str:
     return clean(
-        f"{module.id}: linked are {len(names)} accounts: {', '.join(names)}. account: one of these, only when they "
-        "mean that one; left out, all are asked."
+        f"{module.id}: {len(names)} accounts are linked: {', '.join(names)}. account: only if they mean that one alone."
     )
 
 
@@ -85,7 +84,7 @@ def module_lines(module: Installed) -> list[str]:
     if module.connect is None:
         return [*tool_lines(module), hint]
     more = module.connect.several
-    return [link_line(module), *tool_lines(module, more=more), unlink_line(module, more=more), hint]
+    return [link_line(module, further=more), *tool_lines(module, more=more), unlink_line(module, more=more), hint]
 
 
 def accounts_room(modules: Iterable[Installed]) -> str:
