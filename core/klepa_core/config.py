@@ -134,6 +134,7 @@ class Config:
     quiet_hours: tuple[time_of_day, time_of_day] = (time_of_day(23), time_of_day(8))  # stage 4a, the owner's
     archive_per_hour: int = 12  # #419: the archive's background turns an hour (its readings, groups and extractions)
     day_notes: tuple[str, ...] = ()  # #1031: whose days become a note of their own sentences, by person id
+    day_notes_notice: bool = False  # each of them is told once, before the first night
     reminders_for_others: bool = True  # stage 4a: members may set reminders for each other (spec 6.3)
     # stage 4b part 3: an empty week's summary is not sent (the owner, 2026-12-14; on 2026-12-06 it was, "but I may
     # change my mind"); a person's own choice, by a message to Klepa, wins over it
@@ -145,6 +146,7 @@ class Config:
     source: Path | None = None  # the file it was read from: the owner's pick of a model is written back into it
     retention: RetentionConfig = RetentionConfig()
     service_in_family: bool = False  # one-bot mode: the service part lives in the family bot's System tab
+    web_search_month: int = 1000  # #638: the searches the household has in any 31 days
     web_search: tuple[str, ...] = ()  # #63: the people the owner turned web search on for; nobody by default
     # those of them who have it now: nobody while there is no key. Read once, with the config, so that the gateway's
     # config, its proxy and the turns never disagree
@@ -396,6 +398,14 @@ def _brave_key(data_dir: Path) -> Path:
     return _keys_dir(data_dir) / "brave.key"
 
 
+def _web_search_month(raw: object) -> int:
+    """[web_search] month = 1000 (#638): what the household may search in any 31 days."""
+    month = raw.get("month", 1000) if isinstance(raw, dict) else 1000
+    if isinstance(month, bool) or not isinstance(month, int) or month < 1:
+        raise ConfigError("web_search.month must be a whole number of searches, at least 1")
+    return month
+
+
 def _web_search(raw: object, members: tuple[Member, ...]) -> tuple[str, ...]:
     """[web_search] people = ["<person_id>", ...] (#63)."""
     if raw is None:
@@ -588,6 +598,9 @@ def load_config(path: Path) -> Config:
     for person in day_notes:
         if person not in {member.person_id for member in members}:
             raise ConfigError(f"reader.day_notes: nobody is called {person}")
+    day_notes_notice = reader.get("day_notes_notice", False)
+    if not isinstance(day_notes_notice, bool):
+        raise ConfigError("reader.day_notes_notice must be true or false")
     web_search = _web_search(raw.get("web_search"), members)
     return Config(
         bot_api=bot_api,
@@ -609,6 +622,7 @@ def load_config(path: Path) -> Config:
         album_quiet_seconds=album_quiet_seconds,
         archive_per_hour=archive_per_hour,
         day_notes=tuple(day_notes),
+        day_notes_notice=day_notes_notice,
         retention=RetentionConfig(voice_days=voice_days),
         snapshot_at=snapshot_at,
         full_path_at=full_path_at,
@@ -624,6 +638,7 @@ def load_config(path: Path) -> Config:
         week_summary_when_empty=week_when_empty,
         source=Path(path),
         web_search=web_search,
+        web_search_month=_web_search_month(raw.get("web_search")),
         searchers=web_search if web_search and _stored(_brave_key(data_dir)) else (),
     )
 

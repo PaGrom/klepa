@@ -234,6 +234,7 @@ def test_the_tools_learn_what_core_reads_now(make_config, short_dir, tmp_path):
     section = (
         f'\n[host]\nmodel = "anthropic/claude-test"\n'
         f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+        "\n[web_search]\nmonth = 300\n"
     )
     cfg = make_config(text=channel_host(BASE_CONFIG + section).replace('locale = "en"', 'locale = "uk"'))
     app.init_layout(cfg)
@@ -253,6 +254,8 @@ def test_the_tools_learn_what_core_reads_now(make_config, short_dir, tmp_path):
         assert host.tools.put_back == cfg.locale.text("fact_back_button")  # #1039: in the family's language
         assert isinstance(host.supervisor.upgrading, app.upgrade_job.UnderWay)  # #840
         assert host.queue.replies is not None  # a reply is served with its chain (the owner, 2026-12-02)
+        assert host.adapter.searches is not None
+        assert host.adapter.searches.month == 300  # #638: the config's
         assert host.queue.burst_seconds == 1.0  # a comment and its forwards are one message (the owner, 2026-12-09)
     finally:
         journal.close()

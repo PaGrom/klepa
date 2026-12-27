@@ -62,7 +62,6 @@ MEMBER_EXTRA = (*NOTES_TOOLS, "skill_workshop:list", "skill_workshop:view")  # t
 # #789: the plugin's own tool, for a person's own turn: the answer in the same step as the change. Not `say`, as it was:
 # that word stands all over the instruction, and in Core's answers it is the field with what is to be told
 ANSWER_NOW = "answer_now"
-FLUSH_TOOLS = ("read", "write")  # the memory flush: OpenClaw gives it these two, the adapter only memory/*.md
 REVIEW_TOOLS = ("skill_workshop:list", "skill_workshop:view", "skill_workshop:draft")  # the Workshop review: drafts
 
 _READER = """\
@@ -475,18 +474,15 @@ def instruction(locale_code: str) -> str:
 
 
 _INTERNAL = {
-    "flush": "the notes of {member}: before older turns are compacted, keep in memory/ what is worth remembering, "
-    "one thing a line",
     "workshop_review": "the learned skills of {member}: propose a draft only where a conversation showed a skill",
 }
 
 
 def internal_instruction(kind: str, agent: str) -> str:
-    """#494 part C (spec 5.3): the system prompt of OpenClaw's memory flush and Skill Workshop review on a member's
-    agent. OpenClaw's own task is in the run's user message (V7); this says what the run is for and what it must
-    never do. A flush has no other word of Core's: OpenClaw tells it that the session's prompt, the member's memory part
-    in it, is removed, and since 2026.12.20 leaves that out (#516, #977). The member is named by their stand-in, as
-    everything the run sees and writes."""
+    """#494 part C (spec 5.3): the system prompt of OpenClaw's Skill Workshop review on a member's agent. OpenClaw's own
+    task is in the run's user message (V7); this says what the run is for and what it must never do. It has no other
+    word of Core's: OpenClaw tells it that the session's prompt is removed, and since 2026.12.20 leaves that out (#516,
+    #977). The member is named by their stand-in, as everything the run sees and writes."""
     member = "member" + agent.removeprefix("m")
     return (
         f"# Klepa: an internal run\n\nYou maintain {_INTERNAL[kind].format(member=member)}. No person is present and "

@@ -25,12 +25,12 @@ from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
 from .config import NO_HOST, Config, ConfigError, SameBot, read_service_token, read_token, set_model
-from .daynotes import DAY_AT, DayNotes
+from .daynotes import DAY_AT, NOTICE_AT, DayNotes
 from .documents import DocumentsFolder
 from .events import EventLog, utc_now_iso
 from .evidence import EvidenceStore
 from .fact_moves import FactMoves
-from .forgetting import Forgetting, Question, unsure
+from .forgetting import Forgetting, Question, after_quiet, unsure
 from .gatekeeper.attachments import Attachments
 from .gatekeeper.drafts import Drafts
 from .gatekeeper.outbox import Outbox, tell_failed_original
@@ -686,6 +686,13 @@ def _host(
         conn, tools.messages, layout.host_dir, ZoneInfo(cfg.timezone), chats, cfg.day_notes, forgetting, events
     )
     tools.days, queue.day_text = days, days.prompt
+    if cfg.day_notes_notice:
+        days.notice = lambda person, key: outbox.enqueue_text(
+            key,
+            chats[person],
+            cfg.locale.text("day_notes_notice"),
+            not_before=after_quiet(time.time(), cfg.quiet_hours, ZoneInfo(cfg.timezone)),
+        )
     forgetting.journal = days.journal = knowledge.journal
     queue.forget_text = forgetting.prompt
     queue.replies = ReplyChain(conn, journal, cfg.members_by_telegram_id())  # a reply's chain (the owner, 2026-12-02)
@@ -717,7 +724,7 @@ def _host(
     )
     adapter.notes_off = forgetting.notes_off  # #627: after a restore
     forgetting.alert = functools.partial(alerts.raise_, "notes_still_off")
-    adapter.searches = WebSearches(conn, events, zone=ZoneInfo(cfg.timezone))  # #63
+    adapter.searches = WebSearches(conn, events, zone=ZoneInfo(cfg.timezone), month=cfg.web_search_month)  # #63
     adapter.searchers = frozenset(cfg.searchers)
     egress = EgressProxy(cfg.host.proxy_port, cfg.gateway_egress, events, alerts=alerts)
     loops: list[tuple[str, Loop]] = [
@@ -783,7 +790,8 @@ def _modules(
         desk.on_drop, bot.on_module = hub.drop, desk.pressed
         if f"{LINKS.id}_look" in hub.builtins:  # Core reads links here: there is something to give (#1112)
             bot.on_own = desk.own_pressed
-            desk.offer_by_word(hub)
+        bot.on_modules = desk.list_pressed
+        desk.offer_by_word(hub)
         loops.append(("module_desk", desk.run))
     return loops
 
@@ -1840,6 +1848,8 @@ async def run_service(
                     if host.reader is not None and host.tools.days is not None:  # #1031: a reader names the sentences
                         host.tools.days.begin()
                         scheduler.jobs.append(DailyJob("day_notes", DAY_AT, host.tools.days.on_day))
+                        if cfg.day_notes_notice:
+                            scheduler.jobs.append(DailyJob("day_notes_notice", NOTICE_AT, host.tools.days.tell))
                     host.queue.week_text, host.tools.week = week.turn_text, week
                     host.queue.nudge_text, host.tools.nudges = nudges.turn_text, nudges
                     if host.reader is not None:  # a reader writes it; without one Core's template goes at once
