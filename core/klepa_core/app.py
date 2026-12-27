@@ -654,6 +654,7 @@ def _host(
     tools.blocked = supervisor.turns_blocked
     tools.put_back = cfg.locale.text("fact_back_button")  # #1039
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
+    knowledge.members = list(names.values())
     # a person's hides are journalled (stage 4c part 4A), signed with the key a restore checks them by (#1131)
     knowledge.journal = PrivacyJournal(conn, load_or_create_key(cfg.signing_key_path))
     with db.transaction(conn):

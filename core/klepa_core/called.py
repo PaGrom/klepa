@@ -30,6 +30,7 @@ _CLAUSE = re.compile(r"[,;:.!?()\u2026\u2013\u2014]|\s-\s")
 _CLAUSE_OF_TEXT = re.compile(r"[,;:.!?()\u2026\u2013\u2014](?=\s|$)|\s-\s")  # but no point inside "1.5"
 _EDGES = " .,;:!?()\"'\u00ab\u00bb\u201c\u201d\u201e\u2018\u2019\u2026\u2013\u2014"
 _WORD = re.compile(r"[^\W\d_]+")
+_NUMBER = re.compile(r"\d+|\b[IVXLCDM]+\b")
 _INSIDE = re.compile(
     r"[\w,;)\"'\u00bb\u201d\u2019-]\s*[\"'(\u00ab\u201c\u201e\u2018]?$"
 )  # what stands before a word inside a sentence
@@ -149,6 +150,27 @@ def is_name_of(given: str, name: str) -> bool:
     names, rest = _forms_of(name).names, {_sound(word) for word in _words(name)}
     sounds = [_sound(word) for word in _words(given)]
     return any(sound in names for sound in sounds) and all(sound in names or sound in rest for sound in sounds)
+
+
+def sounds(text: str) -> list[str]:
+    """The words of a text by their sound, so that one written in either script is the same."""
+    return [_sound(word) for word in _words(text)]
+
+
+def same_across(one: str, other: str) -> bool:
+    """Whether two names of anything are the same one in two scripts. In one script a letter more is another name, and
+    a number is the same one in either, a Roman one too: by its sound "II" would be "I"."""
+    if has_cyrillic(one) == has_cyrillic(other) or _NUMBER.findall(one) != _NUMBER.findall(other):
+        return False
+    heard = sounds(one)
+    return heard == sounds(other) and len("".join(heard)) >= SHORTEST_ACROSS
+
+
+@functools.lru_cache(maxsize=4096)
+def member_of(given: str, names: tuple[str, ...]) -> str | None:
+    """The one of these names a name given alone is; None when it is nobody's, or could be two people's."""
+    found = [name for name in names if is_name_of(given, name)]
+    return found[0] if len(found) == 1 else None
 
 
 def called_all(said: str) -> bool:

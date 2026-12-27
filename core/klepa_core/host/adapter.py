@@ -610,8 +610,8 @@ class AdapterServer:
                 return {"ok": True, "instruction": filing_instruction(self.locale.code),
                         "tools_allow": list(FILING_TOOLS), "failure": ""}  # fmt: skip
             if kind == "extraction":  # stage 3b
-                return {"ok": True, "instruction": extractor_instruction(), "tools_allow": list(EXTRACTOR_TOOLS),
-                        "failure": ""}  # fmt: skip
+                return {"ok": True, "instruction": extractor_instruction(self.locale.code),
+                        "tools_allow": list(EXTRACTOR_TOOLS), "failure": ""}  # fmt: skip
             return {
                 "ok": True,
                 "instruction": self.reader_instruction,

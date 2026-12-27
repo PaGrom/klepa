@@ -1695,7 +1695,7 @@ async def test_a_job_run_on_its_own_session_is_admitted_with_its_units_instructi
     built = (await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]
     instruction, tools = {
         "reading": (reader_instruction(), READER_TOOLS),
-        "extraction": (extractor_instruction(), EXTRACTOR_TOOLS),
+        "extraction": (extractor_instruction(adapter_server.locale.code), EXTRACTOR_TOOLS),
         "week": (week_instruction(adapter_server.locale.code), WEEK_TOOLS),
         "filing": (filing_instruction(adapter_server.locale.code), FILING_TOOLS),
         "nudge": (nudge_instruction(adapter_server.locale.code), NUDGE_TOOLS),
