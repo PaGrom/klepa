@@ -374,7 +374,7 @@ def _web_search_status(cfg: Config) -> int:
     print(f"  the household: {month} of {cfg.web_search_month} searches in the last {MONTH_DAYS} days")
     for member in cfg.members:
         on = member.person_id in cfg.web_search
-        today = f", {counts.get(member.person_id, 0)} searches today" if on else ""
+        today = f", searches today: {counts.get(member.person_id, 0)}" if on else ""
         print(f"  {member.person_id}: {'on' if on else 'off'}{today}")
     return 0
 

@@ -196,11 +196,11 @@ def test_what_was_used_comes_back_day_by_day(scene):
     scene.clock.now = NOW + MONTH_DAYS * DAY - 1
     searches.forget_old()  # what still counts is not dropped
     assert searches.ask("member", "run-2", "call", "weather") == "month_limit"
-    assert "2027-02-15" in searches.reason("month_limit")  # 31 days after the first one
+    assert "from 2027-02-15 09:00." in searches.reason("month_limit")  # 31 days after the first one
     scene.clock.now += 1
     assert searches.ask("member", "run-3", "call", "weather") is None
     assert searches.ask("member", "run-4", "call", "weather") == "month_limit"
-    assert "2027-02-16" in searches.reason("month_limit")
+    assert "from 2027-02-16 09:00." in searches.reason("month_limit")
 
 
 def test_a_smaller_month_names_the_day_it_has_room_again(scene):
@@ -210,7 +210,7 @@ def test_a_smaller_month_names_the_day_it_has_room_again(scene):
         assert scene.searches.ask("member", f"run-{day}", "call", "weather") is None
     fewer = month_of(scene, 2)
     assert fewer.ask("member", "run-x", "call", "weather") == "month_limit"
-    assert "2027-02-17" in fewer.reason("month_limit")  # the third of four has to go too
+    assert "from 2027-02-17 09:00." in fewer.reason("month_limit")  # the third of four has to go too
 
 
 def test_the_words_go_before_the_count(scene):

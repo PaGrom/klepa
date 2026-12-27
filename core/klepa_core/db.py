@@ -1241,8 +1241,8 @@ def _v50(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (50)")
 
 
-# Web search (#63): every query Core was asked about. A refused one keeps its reason and never its words; a row goes
-# after 30 days (host/websearch.py).
+# Web search (#63): every query Core was asked about. A refused one keeps its reason and never its words; the
+# words go after 30 days, the row after 32 (host/websearch.py).
 SCHEMA_V51: tuple[str, ...] = (
     """CREATE TABLE web_search_log (
         id INTEGER PRIMARY KEY,

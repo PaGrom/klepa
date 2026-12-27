@@ -104,7 +104,7 @@ Optional (#63). [Architecture](architecture.md#web-search) says what a search ma
 | Key | Default | Meaning |
 |---|---|---|
 | `people` | `[]` | The `person_id`s of the members who may search the web through Klepa. `klepa web-search on` and `off` write it. Search needs Brave's key too, in `keys/brave.key` (`klepa web-search key`); without it nobody searches. The gateway may then reach `api.search.brave.com:443` besides `egress_allow`. |
-| `month` | `1000` | How many searches the household may make in any 31 days, all people together (#638). A whole number, at least 1. Used up, Klepa says so, and on which day she can search again. |
+| `month` | `1000` | How many searches the household may make in any 31 days, all people together (#638). A whole number, at least 1. Used up, Klepa says so, and from when she can search again. |
 
 ## `[schedule]`
 

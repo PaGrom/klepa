@@ -121,7 +121,7 @@ def test_status_says_who_has_it_and_never_what_was_searched(path, capsys, monkey
     assert run(path, "status") == 0
     out = capsys.readouterr().out
     assert "owner: off" in out
-    assert "member: on, 1 searches today" in out
+    assert "member: on, searches today: 1" in out
     assert "the household: 1 of 1000 searches in the last 31 days" in out
     assert "a Brave key is stored" in out
     assert "tide" not in out

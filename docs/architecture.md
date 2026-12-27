@@ -3585,7 +3585,7 @@ sequenceDiagram
 | a number of 7 digits or more, however it is spaced | a phone, a document, an account. Dates, times and years beside it are not counted, unless it starts as a phone number does |
 | more than 200 characters | a query is a few words, not a text |
 | more than 5 searches in one turn | the outside text in one turn stays bounded |
-| more than the household's month (`[web_search] month`, 1000), counted over the last 31 days at each query | the bill stays bounded, wherever the provider's month begins; what was used comes back day by day, and the refusal names the day. A query counts when Core lets it go, also if it then fails |
+| more than the household's month (`[web_search] month`, 1000), counted over the last 31 days at each query | the bill stays bounded, wherever the provider's month begins; what was used comes back day by day, and the refusal says from when. A query counts when Core lets it go, also if it then fails |
 | more than 100 in a person's day | no talk empties the month for the others |
 
 - **Only what Core said yes to.** The options a search may carry are the count (5 at most), a country and a language of two letters, and a freshness of a day, week, month or year. The plugin clears every other one: free text in it would pass Core's check. No answer from Core within five seconds is a no.

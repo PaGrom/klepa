@@ -7,6 +7,7 @@ in, not meaning: a query can still say something private in plain words (docs/ar
 
 from __future__ import annotations
 
+import math
 import re
 import sqlite3
 import time
@@ -39,7 +40,7 @@ REASONS = {
     "digits": "The query holds a long number (7 digits or more), which may not leave. Search without it.",
     "changed": "This call was already answered for other words. Search again in a new call.",
     "day_limit": "This person has used up today's searches. Say you can search again tomorrow.",
-    "month_limit": "The household has used up its searches. Say so, and that you can search again on {day}.",
+    "month_limit": "The household has used up its searches. Say so, and that you can search again from {when}.",
     "run_limit": "That is enough searches for one answer. Answer from what you found, or say what is missing.",
     "off": "Web search is not available in this turn.",
 }
@@ -119,7 +120,7 @@ class WebSearches:
 
     def ask(self, person_id: str, run_id: str, tool_call_id: str, query: object) -> str | None:
         """Whether this query may leave: None, or a key of REASONS. A yes is for these words only: the same call asked
-        again gets the same answer once, and other words under its id none."""
+        again gets the same answer and counts once, and other words under its id get none."""
         with transaction(self.conn):
             known = self.conn.execute(
                 "SELECT query, refused FROM web_search_log WHERE run_id = ? AND tool_call_id = ?",
@@ -140,7 +141,7 @@ class WebSearches:
 
     def reason(self, refused: str) -> str:
         """What the model reads of a refusal `ask` gave."""
-        return REASONS[refused].format(day=self._again()) if refused == "month_limit" else REASONS[refused]
+        return REASONS[refused].format(when=self._again()) if refused == "month_limit" else REASONS[refused]
 
     def in_month(self) -> int:
         """The searches the household was allowed in the last MONTH_DAYS. One that failed counts too: the provider bills
@@ -198,10 +199,11 @@ class WebSearches:
         return self.clock() - MONTH_DAYS * 86400
 
     def _again(self) -> str:
-        """The day the household may search again: when so many of its searches are MONTH_DAYS old that one is free."""
+        """The minute from which the household may search again: when so many of its searches are MONTH_DAYS old that
+        one is free."""
         row = self.conn.execute(
             "SELECT at FROM web_search_log WHERE at > ? AND refused IS NULL ORDER BY at DESC LIMIT 1 OFFSET ?",
             (self._month_start(), self.month - 1),
         ).fetchone()
         at = self.clock() if row is None else float(row["at"]) + MONTH_DAYS * 86400
-        return datetime.fromtimestamp(at, self.zone).date().isoformat()
+        return f"{datetime.fromtimestamp(math.ceil(at / 60) * 60, self.zone):%Y-%m-%d %H:%M}"
