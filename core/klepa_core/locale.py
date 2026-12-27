@@ -133,6 +133,7 @@ TEXT_KEYS = (
     "month_head_late",
     "month_empty",
     "fact_moved",  # bills PR 2a: a deadline moved with its document
+    "kept_lost",  # #1120
     "fact_back_button",
     "fact_moved_back",
     "fact_reminder_dropped",
@@ -360,6 +361,7 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "draft_name_titled": ("title", "date"),
     "draft_name_titled_version": ("title", "date", "version"),
     "fact_moved": ("text", "date"),
+    "kept_lost": ("papers",),
     "fact_moved_back": ("date",),
     "catchup_header": ("n",),
     "catchup_paid_one": ("month",),
@@ -593,6 +595,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_card_same": (),
     "module_card_new_hosts": ("hosts",),
     "module_card_new_tools": ("tools",),
+    "module_card_new_mail_file": (),
     "module_card_first_account": (),
     "module_card_new_account": (),
     "module_card_new_words": (),
@@ -621,6 +624,10 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_kept": (),
     "module_tool_read": (),
     "module_tool_query": (),
+    "module_tool_mail_search": (),
+    "module_tool_mail_read": (),
+    "module_tool_mail_file": (),
+    "module_tool_weather_forecast": (),
     "module_card_over": ("limit",),
     "module_over_line": ("person", "over"),
     "module_updated": ("title", "version"),
@@ -762,6 +769,10 @@ class Locale:
     day_parts: tuple[str, ...] = ()  # #781: how a text names a time of the day
     repeats: tuple[str, ...] = ()  # #1046: how a paper says that a day comes back
     secrets: tuple[str, ...] = ()  # #1031: words a message about a secret has: password, code
+    at: tuple[str, ...] = ()  # #1031: the words before an hour
+    locks: tuple[str, ...] = ()  # #1031: a figure beside one of these is a code
+    figures: tuple[str, ...] = ()  # #1031: the figures as words
+    saying: tuple[str, ...] = ()  # #1031: words of a wish to forget that name nothing
     units: tuple[str, ...] = ()  # #1031: what a sum or a measure is counted in
     day_glue: tuple[str, ...] = ()  # #943: small words that stand before a day or an hour
     weekdays: tuple[str, ...] = ()  # and more forms of the weekdays, the short ones too
@@ -879,6 +890,30 @@ def secret_words() -> frozenset[str]:
 
 
 @functools.cache
+def lock_words() -> frozenset[str]:
+    """#1031: every locale's words of what a code opens, a phrase as one."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).locks)
+
+
+@functools.cache
+def figure_words() -> frozenset[str]:
+    """#1031: every locale's words of the figures from nought to nine."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).figures)
+
+
+@functools.cache
+def saying_words() -> frozenset[str]:
+    """#1031: every locale's words of telling, noting and forgetting: a wish has them whatever it is about."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).saying)
+
+
+@functools.cache
+def at_words() -> frozenset[str]:
+    """#1031: every locale's words that stand before an hour."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).at)
+
+
+@functools.cache
 def unit_words() -> frozenset[str]:
     """#1031: every locale's names and signs of what a number counts."""
     return frozenset(word for code in available_locales() for word in load_locale(code).units)
@@ -987,8 +1022,17 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     repeats = (raw.get("common") or {}).get("repeats") or []
     if not isinstance(repeats, list) or not all(is_text(word) and word == word.lower() for word in repeats):
         raise fail("common.repeats must be a list of lower-case words")
-    secrets, units = ((raw.get("common") or {}).get(key) or [] for key in ("secrets", "units"))
-    for key, some in (("secrets", secrets), ("units", units)):
+    secrets, units, at, locks, figures, saying = (
+        (raw.get("common") or {}).get(key) or [] for key in ("secrets", "units", "at", "locks", "figures", "saying")
+    )
+    for key, some in (
+        ("secrets", secrets),
+        ("units", units),
+        ("at", at),
+        ("locks", locks),
+        ("figures", figures),
+        ("saying", saying),
+    ):
         if not isinstance(some, list) or not all(is_text(word) and word == word.lower() for word in some):
             raise fail(f"common.{key} must be a list of lower-case words")
     day_parts = (raw.get("day_parts") or {}).get("words") or []  # as common
@@ -1078,6 +1122,10 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         repeats=tuple(repeats),
         secrets=tuple(secrets),
         units=tuple(units),
+        at=tuple(at),
+        locks=tuple(locks),
+        figures=tuple(figures),
+        saying=tuple(saying),
         own_words={key: tuple(words_of) for key, words_of in own.items()},
         day_parts=tuple(day_parts),
         day_glue=tuple(day_glue),

@@ -9,6 +9,7 @@ import pytest
 from helpers import MEMBER, OWNER
 from klepa_core.forgetting import Forgetting
 from klepa_core.host.answers import QuickAnswers
+from klepa_core.host.letter import HELD
 from klepa_core.host.tools import ToolRefused
 from test_filing_turn import fb, filing_run  # noqa: F401  (fb is a fixture)
 from test_memory_tools import call, mem, read_as, turn  # noqa: F401  (mem is a fixture box needs)
@@ -226,7 +227,7 @@ def test_a_new_reading_does_not_bring_it_back(fb):  # noqa: F811
     letter(fb, FACT)
     call(fb, "remember", MINE)
     turn(fb, MEMBER, "run-m", "what is in the letter?", 20)
-    assert call(fb, "remember", FACT, run_id="run-m")["status"] == "forgotten"
+    assert call(fb, "remember", FACT, run_id="run-m")["status"] == "withheld"  # it is kept, not forgotten (#1108)
     assert "room 12" not in heard(fb, "member")
 
 
@@ -864,7 +865,7 @@ def test_forgotten_altogether_it_is_still_theirs_alone_to_bring_back(fb):  # noq
     assert mine in call(fb, "forget", {"item": shared}, run_id="run-2")["note"]  # theirs stays till they say so
     turn(fb, MEMBER, "run-m", "remember the room from the letter", 20)
     answer = call(fb, "remember", FACT, run_id="run-m")
-    assert answer == {"status": "forgotten", "space": "shared"}  # and no id of it
+    assert answer == {"status": "withheld", "say": HELD}  # and no id of it
     with pytest.raises(ToolRefused, match="no such fact"):
         call(fb, "forget", {"item": shared, "undo": True}, run_id="run-m")
     assert familys(fb) == []
