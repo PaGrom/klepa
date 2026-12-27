@@ -169,6 +169,10 @@ SASHA = "\u0421\u0430\u0448\u0430"
         ("Aleksandra Gromova", "Gromov", False),
         ("Aleksandr Gromov", "Gromov", True),
         ("Aleksandr Winter", "Winter", False),  # says nothing of who bears it
+        ("Aleksandar Winter", "Winter", False),
+        ("Aleks Winter", "Winter", False),
+        ("Aleksandr Gromova", "Gromova", False),
+        ("Aleksandr Medina", "Medina", False),
         ("Sasha Winter", "Winter", True),
     ],
 )

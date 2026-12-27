@@ -31,8 +31,8 @@ _CLAUSE_OF_TEXT = re.compile(r"[,;:.!?()\u2026\u2013\u2014](?=\s|$)|\s-\s")  # b
 _EDGES = " .,;:!?()\"'\u00ab\u00bb\u201c\u201d\u201e\u2018\u2019\u2026\u2013\u2014"
 _WORD = re.compile(r"[^\W\d_]+")
 _NUMBER = re.compile(r"\d+|\b[IVXLCDM]+\b")
-# by their sound: a surname that says whether a man or a woman bears it, and a patronymic
-_BEARER = re.compile(r"(?:ov|ev|ova|eva|ina|aia)$")
+# by their sound: a surname that says that a man bears it, or a woman, and a patronymic
+_HIS, _HERS = re.compile(r"(?:ov|ev)$"), re.compile(r"(?:ova|eva|ina|aia)$")
 _FATHERS = re.compile(r"(?:[oe]vic|ic|[oe]vna|icna)$")
 _INSIDE = re.compile(
     r"[\w,;)\"'\u00bb\u201d\u2019-]\s*[\"'(\u00ab\u201c\u201e\u2018]?$"
@@ -169,8 +169,16 @@ def is_full_name_of(given: str, name: str, surnames: Collection[str]) -> bool:
         first = first[:1] if _FATHERS.search(first[1]) else []
     if len(first) != 1 or first[0] not in names:
         return False
-    other = first[0][:-1] if first[0].endswith("a") else first[0] + "a"
-    return first[0] in own or other not in names or any(_BEARER.search(sound) for sound in theirs[0])
+    woman = first[0].endswith("a")
+    twins = [name for name in names if name.endswith("a") != woman and _alike(name, first[0])]
+    says = _HERS if woman else _HIS
+    return first[0] in own or not twins or any(says.search(sound) for sound in theirs[0])
+
+
+def _alike(one: str, other: str) -> bool:
+    """Whether two first names differ in their endings alone: Aleksandar and Aleksandra, Eugene and Eugenia."""
+    shared = max(3, min(len(one), len(other)) - 2)
+    return one[:shared] == other[:shared]
 
 
 def sounds(text: str) -> list[str]:
