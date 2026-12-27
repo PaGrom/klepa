@@ -31,7 +31,9 @@ _CLAUSE_OF_TEXT = re.compile(r"[,;:.!?()\u2026\u2013\u2014](?=\s|$)|\s-\s")  # b
 _EDGES = " .,;:!?()\"'\u00ab\u00bb\u201c\u201d\u201e\u2018\u2019\u2026\u2013\u2014"
 _WORD = re.compile(r"[^\W\d_]+")
 _NUMBER = re.compile(r"\d+|\b[IVXLCDM]+\b")
-_BEARER = re.compile(r"(?<=\w{3})(?:aia|oi|a|i)$")  # by its sound, how a surname ends for a woman or a man
+# by their sound: a surname that says whether a man or a woman bears it, and a patronymic
+_BEARER = re.compile(r"(?:ov|ev|ova|eva|ina|aia)$")
+_FATHERS = re.compile(r"(?:[oe]vic|ic|[oe]vna|icna)$")
 _INSIDE = re.compile(
     r"[\w,;)\"'\u00bb\u201d\u2019-]\s*[\"'(\u00ab\u201c\u201e\u2018]?$"
 )  # what stands before a word inside a sentence
@@ -144,17 +146,31 @@ def called(said: str, name: str) -> bool:
     return False
 
 
-def is_name_of(given: str, name: str, surnames: Collection[str] = ()) -> bool:
+def is_name_of(given: str, name: str) -> bool:
     """Whether a name given alone, not in a sentence, is this member's, as written or a short form, in either script.
     Never by its cases: "Aleksandra" is a woman's name as well as a case of "Aleksandar". Nothing else may stand beside
-    it but the rest of their name, so neither "Kate Jones" nor "Kate's aunt" is Kate Smith; or one of these surnames,
-    in the form of a woman's or a man's."""
+    it but the rest of their name, so neither "Kate Jones" nor "Kate's aunt" is Kate Smith."""
     names, rest = _forms_of(name).names, {_sound(word) for word in _words(name)}
-    family = {_BEARER.sub("", sound) for surname in surnames for sound in sounds(surname)}
+    sounds = [_sound(word) for word in _words(given)]
+    return any(sound in names for sound in sounds) and all(sound in names or sound in rest for sound in sounds)
+
+
+def is_full_name_of(given: str, name: str, surnames: Collection[str]) -> bool:
+    """Whether a full name, as a paper has it, is this member's: a first name of theirs with one of these surnames, and
+    a patronymic at the most. The short forms of a man's and a woman's name may be the same, and then the surname has to
+    tell which of them it is: neither her father Aleksandr nor her brother is Sasha."""
+    names, own = _forms_of(name).names, {_sound(word) for word in _words(name)}
     heard = sounds(given)
-    return any(sound in names for sound in heard) and all(
-        sound in names or sound in rest or _BEARER.sub("", sound) in family for sound in heard
-    )
+    theirs = [each for each in map(sounds, surnames) if each and all(sound in heard for sound in each)]
+    if not theirs:
+        return False
+    first = [sound for sound in heard if sound not in theirs[0]]
+    if len(first) == 2:  # the patronymic stands behind the first name
+        first = first[:1] if _FATHERS.search(first[1]) else []
+    if len(first) != 1 or first[0] not in names:
+        return False
+    other = first[0][:-1] if first[0].endswith("a") else first[0] + "a"
+    return first[0] in own or other not in names or any(_BEARER.search(sound) for sound in theirs[0])
 
 
 def sounds(text: str) -> list[str]:
@@ -171,13 +187,19 @@ def same_across(one: str, other: str) -> bool:
     return heard == sounds(other) and len("".join(heard)) >= SHORTEST_ACROSS
 
 
+Surnames = tuple[tuple[str, tuple[str, ...]], ...]
+
+
 @functools.lru_cache(maxsize=4096)
-def member_of(given: str, names: tuple[str, ...], surnames: tuple[tuple[str, tuple[str, ...]], ...] = ()) -> str | None:
+def member_of(given: str, names: tuple[str, ...], surnames: Surnames = ()) -> str | None:
     """The one of these names a name given alone is; None when it is nobody's, or could be two people's. `surnames`: by
-    the name, those known beside it. Whose own is not known may have that of another member."""
-    known = {name: [*dict(surnames).get(name, ()), *_rest(name)] for name in names}
-    everyones = [surname for own in known.values() for surname in own]
-    found = [name for name in names if is_name_of(given, name, known[name] or everyones)]
+    the name, those that member has beside it."""
+    known = dict(surnames)
+    found = [
+        name
+        for name in names
+        if is_name_of(given, name) or is_full_name_of(given, name, [*known.get(name, ()), *_rest(name)])
+    ]
     return found[0] if len(found) == 1 else None
 
 
@@ -185,6 +207,42 @@ def _rest(name: str) -> list[str]:
     """What a member's name has beside the first name."""
     first = _forms_of(name).names
     return [word for word in _words(name) if _sound(word) not in first]
+
+
+def written_as(text: str, name: str, names: tuple[str, ...], surnames: Surnames) -> str | None:
+    """How a page calls this member: the longest name on it that is theirs. A first name is not theirs alone beside
+    another word with a capital, for that may be a stranger's surname."""
+    words, firsts = list(_WORD.finditer(text)), _forms_of(name).names
+
+    def beside(at: int) -> bool:
+        """The word at this place and the one before it stand in one name."""
+        return 0 < at < len(words) and not text[words[at - 1].end() : words[at].start()].strip(" ") and (
+            words[at].group()[0].isupper() and words[at - 1].group()[0].isupper()
+        )  # fmt: skip
+
+    for at, word in enumerate(words):
+        if _sound(_folded(word.group())) not in firsts:
+            continue
+        begin, end = at, at
+        while beside(begin) and at - begin < 2:
+            begin -= 1
+        while beside(end + 1) and end - at < 2:
+            end += 1
+        for start, stop in sorted(
+            ((one, two) for one in range(begin, at + 1) for two in range(at, end + 1)),
+            key=lambda span: span[0] - span[1],
+        ):
+            if start == stop and begin != end:
+                continue
+            found = text[words[start].start() : words[stop].end()]
+            if member_of(found, names, surnames) == name:
+                return found
+    return None
+
+
+def stands_in(text: str, name: str) -> bool:
+    """Whether a text has each word of this name as it is written."""
+    return set(_words(name)) <= set(_words(text))
 
 
 def called_all(said: str) -> bool:

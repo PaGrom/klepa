@@ -22,7 +22,7 @@ from datetime import UTC, date, datetime, tzinfo
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from . import held, keeping
-from .called import member_of, same_across
+from .called import Surnames, member_of, same_across, written_as
 from .db import transaction
 from .events import EventLog
 from .locale import birth_words, month_words
@@ -1057,8 +1057,14 @@ class Knowledge:
 
     def member_called(self, name: str) -> str | None:
         """The member of this name, as Klepa has them; None when it is nobody's, or could be two of them."""
-        surnames = tuple((one, tuple(theirs)) for one, theirs in self.surnames().items())
-        return member_of(name, tuple(self.members), surnames)
+        return member_of(name, tuple(self.members), self._surnames())
+
+    def _surnames(self) -> Surnames:
+        return tuple((one, tuple(theirs)) for one, theirs in self.surnames().items())
+
+    def called_on(self, page: str, name: str) -> str | None:
+        """How the page calls the member of this name."""
+        return written_as(page, name, tuple(self.members), self._surnames())
 
     def _things(self, name: str, type: str, space: str, field_kind: str | None = None, reading: bool = False) -> Things:
         """The things of this name, or a new one. By a short name, or the full one with a surname, a member is found

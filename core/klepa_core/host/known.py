@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Collection
 from datetime import datetime
 
-from ..called import sounds
+from ..called import sounds, stands_in
 from ..knowledge import Knowledge, _plain
 from .served import clean
 
@@ -83,9 +83,18 @@ def may_renew(knowledge: Knowledge, record: str, space: str, text: str) -> list[
     return [row for _, row in sorted(found, key=lambda one: -one[0])[:MOST]]
 
 
-def _one(row: sqlite3.Row, came: str) -> str:
+def _about(knowledge: Knowledge, row: sqlite3.Row, page: str) -> str | None:
+    """The name of the fact's thing. That of a member stands in Klepa's memory as the config has it, perhaps for a paper
+    that has another: then the provider reads it as this page writes it, and of a member not on the page nothing."""
+    name = str(row["entity_name"])
+    if name not in knowledge.members or stands_in(f"{row['quote'] or ''} {row['statement']} {page}", name):
+        return name
+    return knowledge.called_on(page, name)
+
+
+def _one(row: sqlite3.Row, about: str, came: str) -> str:
     kind, _, what = str(row["field_kind"]).partition(":")
-    given = {"about": row["entity_name"], "field": kind, "what": what, "value": row["field_value"], "came": came}
+    given = {"about": about, "field": kind, "what": what, "value": row["field_value"], "came": came}
     return json.dumps({key: clean(str(value)) for key, value in given.items() if value}, ensure_ascii=False)
 
 
@@ -95,10 +104,13 @@ def for_the_reader(knowledge: Knowledge, record: str, space: str, text: str) -> 
     said = f" Today is {today.isoformat()}." + PEOPLE
     facts: list[str] = []
     for row in may_renew(knowledge, record, space, text):
-        shown = [str(row[one]) for one in ("entity_name", "field_value")]
+        about = _about(knowledge, row, text)
+        if about is None:
+            continue
+        shown = [about, str(row["field_value"])]
         if max(map(len, shown)) > SHOWN or not all(map(_plain, shown)):
             continue  # cut short it would be another name; and a name with marks in it is no name
-        facts.append(_one(row, knowledge._date(row["created_at"])))
+        facts.append(_one(row, about, knowledge._date(row["created_at"])))
         if sum(map(len, facts)) > LONGEST:
             facts.pop()
             break

@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from helpers import OWNER, Clock, reader_of, record
-from klepa_core.called import member_of, same_across
+from klepa_core.called import member_of, same_across, written_as
 from klepa_core.events import EventLog
 from klepa_core.held import WAS, hold
 from klepa_core.host import known
@@ -125,11 +125,13 @@ def filed(memory, given, record="ev1", kind="person", reading=True):
     ).fetchone()[0]
 
 
-@pytest.mark.parametrize("given", ["Nora Winter", "WINTER NORA", NORA_WINTER, "Nora"])
-@pytest.mark.parametrize("whose", ["Nora", "Felix"])  # her profile has the surname, or only another member's has
-def test_a_paper_calls_a_member_by_their_full_name(memory, given, whose):
-    memory.surnames = lambda: {whose: ["Winter"]}
-    assert filed(memory, given) == "Nora"
+@pytest.mark.parametrize(
+    "given", ["Nora Winter", "WINTER NORA", NORA_WINTER, "Nora", "Nora Sergeevna Winter", "Winter Nora Ilinichna"]
+)
+@pytest.mark.parametrize(("name", "surnames"), [("Nora", {"Nora": ["Winter"]}), ("Nora Winter", {})])
+def test_a_paper_calls_a_member_by_their_full_name(memory, given, name, surnames):
+    memory.members, memory.surnames = [name, "Felix"], lambda: surnames
+    assert filed(memory, given) == name
 
 
 @pytest.mark.parametrize(
@@ -137,7 +139,9 @@ def test_a_paper_calls_a_member_by_their_full_name(memory, given, whose):
     [
         ("Nora Winter", {}),  # nobody told Klepa a surname
         ("Nora Smith", {"Nora": ["Winter"]}),
-        ("Nora Smith", {"Nora": ["Winter"], "Felix": ["Smith"]}),  # her own is known, and it is another
+        ("Nora Smith", {"Felix": ["Smith"]}),  # his mother may have her first name
+        ("Nora Wintera", {"Nora": ["Winter"]}),
+        ("Nora Olga Winter", {"Nora": ["Winter"]}),
         ("Olga Winter", {"Nora": ["Winter"]}),
         ("Mrs Winter", {"Nora": ["Winter"]}),
         ("Nora Felix Winter", {"Nora": ["Winter"]}),
@@ -154,12 +158,59 @@ def test_only_a_reading_finds_a_member_by_the_full_name_and_only_as_a_person(mem
     assert filed(memory, "Nora Winter", kind=kind, reading=reading) == "Nora Winter"
 
 
-def test_a_surname_has_the_form_of_its_bearer(memory):
-    """A woman's surname in the papers, and her husband's in his profile, which is all Klepa has."""
-    memory.surnames = lambda: {"Felix": ["Ivanov"]}
-    assert filed(memory, "Nora Ivanova") == "Nora"
-    memory.surnames = lambda: {"Felix": ["\u0417\u0438\u043c\u0441\u043a\u0438\u0439"]}
-    assert filed(memory, "Nora Zimskaya", "ev2") == "Nora"
+SASHA = "\u0421\u0430\u0448\u0430"
+
+
+@pytest.mark.parametrize(
+    ("given", "surname", "theirs"),
+    [
+        ("Aleksandr Gromov", "Gromova", False),  # her father
+        ("Aleksandra Gromova", "Gromova", True),
+        ("Aleksandra Gromova", "Gromov", False),
+        ("Aleksandr Gromov", "Gromov", True),
+        ("Aleksandr Winter", "Winter", False),  # says nothing of who bears it
+        ("Sasha Winter", "Winter", True),
+    ],
+)
+def test_a_short_name_of_men_and_women_is_told_by_the_surname(memory, given, surname, theirs):
+    memory.members, memory.surnames = [SASHA], lambda: {SASHA: [surname]}
+    assert filed(memory, given) == (SASHA if theirs else given)
+
+
+FELIKS = "\u0424\u0435\u043b\u0438\u043a\u0441"
+
+
+@pytest.mark.parametrize("space", ["shared", "personal:owner"])
+def test_the_reader_is_shown_a_member_as_the_page_writes_them(memory, space):
+    """The name in the config stands in no paper, and is the provider's to know from none."""
+    memory.members, memory.surnames = [FELIKS], lambda: {FELIKS: ["Winter"]}
+    page = "Certificate of Felix Winter, Smith Office. Passport 550144"
+    more = {"entity_type": "person", "reading": True, "space": space}
+    told(memory, paper(memory, "ev1", page), "Felix Winter", "id:passport", "550144", "Passport 550144", **more)
+    assert FELIKS in [row[0] for row in memory.conn.execute("SELECT name FROM entity")]
+    again = page.replace("550144", "550199")
+    assert [one["about"] for one in shown(memory, "ev2", again, space)] == ["Felix Winter"]
+    source = paper(memory, "ev2", again, received="2026-12-01T10:00:00Z")
+    done = told(memory, source, "Felix Winter", "id:passport", "550199", "Passport 550199", **more)
+    assert done.status == "updated"
+    # a page that calls somebody else so, or nobody
+    for other in ("Certificate of Felix Smith. Passport 550199", "The certificate. Passport 550199"):
+        said = known.for_the_reader(memory, "ev3", space, other)
+        assert not [one for one in (FELIKS, '"550199"') if one in said]
+
+
+def test_a_member_whose_name_somebody_wrote_is_shown_so(memory):
+    memory.members = [FELIKS]
+    said = MessageSource(OWNER, 7, f"{FELIKS}: passport 550144")
+    told(memory, said, FELIKS, "id:passport", "550144", f"{FELIKS}: passport 550144", entity_type="person")
+    assert [one["about"] for one in shown(memory, "ev2", "Certificate of the passport 550144")] == [FELIKS]
+
+
+def test_a_first_name_beside_an_unknown_surname_is_not_the_members(memory):
+    names, surnames = ("Nora",), (("Nora", ("Winter",)),)
+    assert written_as("Pupil: Nora Smith", "Nora", names, surnames) is None
+    assert written_as("Pupil: Nora, class 2", "Nora", names, surnames) == "Nora"
+    assert written_as("Nora Smith and Nora Winter", "Nora", names, surnames) == "Nora Winter"
 
 
 def test_two_members_of_one_first_name_are_told_apart_by_the_surname_or_not_at_all(memory):
