@@ -5500,6 +5500,47 @@ async def test_g7_every_request_of_a_turn_a_compaction_and_a_search_passes_the_g
             assert str(OWNER).encode() not in raw
 
 
+async def test_a_long_talk_is_shortened_without_a_fault_and_an_older_note_is_still_found(stand_args, fake_model):
+    """#1031: OpenClaw's own run for notes came right before it shortened a long talk. Without it the talk is shortened
+    all the same: each message has its one answer, the next turn goes on from the summary with less in front of it, and
+    what a note held before is found."""
+
+    def script(request):
+        if "context checkpoint" in request.human:
+            return fakemodel.Say("SUMMARY77: they talked about a parcel.")
+        if "FIND" in request.human and not request.tool_results:
+            return fakemodel.Call("memory_search", {"query": "spare key"})
+        if request.tool_results:
+            return fakemodel.Say("FOUND: " + request.tool_results[-1])
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    async with stand(stand_args, fake_model, kept=True) as live:
+        await ready(live)
+        note = noted(live, MEMBER, "- the spare key is in the blue tin ZEBRA42\n")
+        began = len(fake_model.requests)
+        for n, tokens in enumerate((10, 25000, 31500, 10, 10)):  # near the limit, over it, and on
+            fake_model.prompt_tokens = tokens
+            words = "" if n > 2 else " and where it lies" * 180
+            live.telegram.add_text(MEMBER, f"turn {n}: the parcel{words}")
+            await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=120)
+        requests = fake_model.requests[began:]
+        assert sum("context checkpoint" in request.human for request in requests) >= 1  # it was shortened
+        assert not [request for request in requests if FLUSH_TASK in request.human]
+        before, after = (
+            next(request for request in requests if f"turn {n}:" in request.human and "checkpoint" not in request.human)
+            for n in (2, 4)
+        )
+        assert "SUMMARY77" in after.body
+        assert len(after.body) < len(before.body)
+        live.telegram.add_text(MEMBER, "FIND the spare key")
+        await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=90)
+        assert "ZEBRA42" in next(text for text in live.sent() if "FOUND:" in text)
+        assert len(live.sent()) == 6  # one answer each, and no word of a fault
+        assert not {"turn_failed", "internal_run", "internal_run_refused"} & set(events(live.cfg))
+        assert [path.name for path in note.parent.iterdir()] == [note.name]
+
+
 async def test_g1_a_members_turn_is_cores_instruction_then_stand_ins_and_no_host_detail(stand_args, fake_model):
     """G1: Core's instruction first and unchanged, the member's memory part after it; what follows holds stand-ins and
     OpenClaw's task text only: no path of this Mac, no Mac or account name (the canary test's host part)."""
