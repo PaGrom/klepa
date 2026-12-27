@@ -32,7 +32,7 @@ from ..host.websearch import MAX_QUERY, REASONS, problem, unhidden
 from ..processing.removal import remove as remove_folder
 from ..processing.sandbox import MODULE_FILE_BYTES, sandbox_available, usage
 from .budget import link_line, modules_part, tool_lines, unlink_line
-from .builtin import BUILTINS, Ask, Builtin, builtin_lines
+from .builtin import BUILTINS, LINKS, NO_LINKS, Ask, Builtin, builtin_lines
 from .bundle import OWN_TOOLS, Bundle, BundleRefused, pinned, read_bundle
 from .files import OUT, FileRefused, empty, prepare, take
 from .link import Linking
@@ -166,6 +166,12 @@ class ModuleHub:
             return [*tool_lines(module), *unlink, *now, clean(module.hint)]
 
         return modules_part(modules, lines, [line for one in self._builtins(person_id) for line in builtin_lines(one)])
+
+    def not_theirs(self, person_id: str) -> str:
+        """What a member is told of what they have not, but the owner can give them (#1168)."""
+        if self.of_owner is None or self.of_owner[0] == person_id or f"{LINKS.id}_look" not in self.builtins:
+            return ""
+        return "" if LINKS.id in self.store.builtins_of(person_id) else NO_LINKS
 
     def _waits(self, person_id: str, modules: Sequence[Installed]) -> dict[str, list[str]]:
         """The modules that cannot work yet, each with those the person must link first."""

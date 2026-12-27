@@ -56,8 +56,8 @@ MODULES_CARD = Builtin(
     {
         "card": {
             "class": "builtin",
-            "description": "Puts a card in their service chat. all: they ask what modules there are. links: they want "
-            "links looked at for a member, or no longer. Only a press changes it.",
+            "description": "A card in their service chat. all: they ask what modules there are, or for a new one. "
+            "links: turn them on or off for a member. Only a press changes it.",
             "logged": ("which",),
             "schema": {
                 "type": "object",
@@ -67,6 +67,9 @@ MODULES_CARD = Builtin(
         }
     },
 )
+
+# To a member without links, who else hears only that she cannot (#1168).
+NO_LINKS = "\n\nLinks are not looked at for them yet. If they want it, say that the owner can turn it on by asking you."
 
 
 def builtin_lines(entry: Builtin) -> list[str]:
