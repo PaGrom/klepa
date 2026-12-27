@@ -3700,6 +3700,7 @@ test("a refused request: Core decides whether the words of failure leave (#815)"
   }
 });
 
+// the words, code and type of a live gateway's log (2026-12-27), there of the start gate's probes
 const USED_UP = "You have hit your ChatGPT usage limit (plus plan). Try again in ~74 min.";
 
 test("a used-up usage limit is known by its words, with its end when they say it (#1164)", () => {
@@ -3740,7 +3741,7 @@ test("a turn that meets the used-up limit: Core decides whether the words of fai
       await admit(run, "333062");
       core.seen.length = 0;
       const ctx = { runId: run, conversationId: "telegram:333062" };
-      const error = { role: "assistant", stopReason: "error", errorMessage: USED_UP, errorCode: "usage_limit_reached" };
+      const error = { role: "assistant", stopReason: "error", errorMessage: USED_UP, errorCode: "usage_limit_reached", errorType: "usage_limit_reached" };
       await hooks.agent_end({ success: true, messages: [{ role: "user", content: "hello" }, error] }, ctx);
       // OpenClaw's own words for the person name no time
       const payload = { text: "\u26a0\ufe0f The AI service needs a short break. Please try again shortly.", isError: true };

@@ -20,7 +20,8 @@ from test_supervisor import FULL, AgentProbes, FakeAlerts, failed_call, make, ru
 
 NOW = 1_800_000_000.0
 ZONE = ZoneInfo("Europe/Belgrade")
-# OpenClaw 2026.12.16's answer to the agent RPC when ChatGPT's limit was used up, as a live gateway gave it
+# OpenClaw 2026.12.16's answer to the agent RPC when ChatGPT's limit was used up, as a live gateway's log has it from
+# 2026-12-27: sixteen model probes, all in these words, with the provider's status 429, code and type usage_limit_reached
 USED_UP = failed_call(
     "\u26a0\ufe0f You have hit your ChatGPT usage limit (plus plan). Try again in ~74 min. | usage_limit_reached"
 )
