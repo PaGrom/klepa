@@ -16,7 +16,7 @@ from ..called import called
 from ..knowledge import Said, _backs, _comes_back, _same_day, _value_key, normalize
 from ..locale import available_locales, day_glue, load_locale
 from ..spaces import is_private_caption
-from ..still_says import _forms, _within, only_without_one_of, says_all, tells
+from ..still_says import _beside, _forms, _numbered, _within, only_without_one_of, says_all, tells
 from . import one_space
 from .tools import NAMED_BY_A_WORD, Caller, ToolBox, ToolRefused, _own_message, names
 
@@ -294,8 +294,9 @@ def _names_two(place: str, one: Sequence[str], other: Sequence[str]) -> bool:
 
 def _labelled(one: Said, said: Said) -> bool:
     """The number stands once in that place, and both facts call it by the same word, which is the name of the field in
-    one of them: "room 12". Any other word may stand before two numbers: "costs 1500"."""
-    value = normalize(said.value or "")
+    one of them: "room 12"; or by two words for the same kind of thing, in whatever languages, as that place does too.
+    Any other word may stand before two numbers: "costs 1500"."""
+    value = normalize(said.value or "") or _one_number(one, said)
     if (said.kind or "").startswith("date") or not any(ch.isdigit() for ch in value):
         return False
     here = rf"(?<![\w.,:]){re.escape(value)}(?![.,:]?\w)"
@@ -305,9 +306,25 @@ def _labelled(one: Said, said: Said) -> bool:
         return [word for found in before.findall(normalize(text)) for word in _words(found)]
 
     place = max(one.quote, said.quote, key=len)
+    if len(re.findall(here, normalize(place))) != 1:
+        return False
+    after = re.compile(rf"{here}\.?\s+([^\W\d_]+)")  # "in 7. kabinetu"
+    kinds = [
+        {kind for word in (*_beside(text, {value}), *after.findall(normalize(text))) for kind in _numbered(word)}
+        for text in (one.statement, said.statement, place)
+    ]
+    if set.intersection(*kinds):
+        return True
     both = [word for word in label(one.statement) if any(_bent(word, its) for its in label(said.statement))]
     fields = [word for fact in (one, said) for word in _words((fact.kind or "").partition(":")[2])]
-    return len(re.findall(here, normalize(place))) == 1 and any(_bent(word, field) for word in both for field in fields)
+    return any(_bent(word, field) for word in both for field in fields)
+
+
+def _one_number(one: Said, said: Said) -> str:
+    """The number that is the only one in what both say and quote; "" when there are more."""
+    found = {number for text in (one.statement, one.quote, said.statement, said.quote)
+             for number in re.findall(r"\d+", normalize(text))}  # fmt: skip
+    return found.pop() if len(found) == 1 else ""
 
 
 def _alike(one: Said, said: Said, things: Sequence[str]) -> bool:

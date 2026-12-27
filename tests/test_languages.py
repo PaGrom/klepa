@@ -16,6 +16,7 @@ from klepa_core.called import (
     says_for_all,
     speaks_for,
 )
+from klepa_core.host.out_of_sight import _labelled
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.kept import day_word, span, timeless, times
 from klepa_core.knowledge import Said
@@ -1750,3 +1751,14 @@ def test_a_plan_in_another_language_than_the_forgotten_fact_loses_the_number_too
 def test_every_language_has_words_for_what_a_number_is_the_number_of():
     for code in available_locales():
         assert all(load_locale(code).own_words[kind] for kind in NUMBERED)
+
+
+@pytest.mark.parametrize(
+    "mine", ["Приём в клинике в кабинете 7", "Кабинет №7", "приём в 7 кабинете", "прийом у кабінеті 7"]
+)
+def test_a_room_kept_in_the_persons_language_and_known_in_the_letters(mine):
+    """#1039: the exam's Nora was asked with a press, though both facts are the letter's one room."""
+    theirs = Said("The appointment is in room 7.", "Please go to room 7", "number:room", "7")
+    assert _labelled(theirs, Said(mine, "room 7", "number", "7"))
+    floor = Said("The practice is on floor 7", "Please go to room 7", "number:floor", "7")
+    assert not _labelled(floor, Said(mine, "room 7", "number", "7"))
