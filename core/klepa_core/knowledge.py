@@ -480,7 +480,7 @@ class Knowledge:
         with transaction(self.conn):
             if first is not None:
                 first()
-            entity_id = None if entity is None else self._entity_id(entity, entity_type, space, field_kind)
+            entity_id = None if entity is None else self._entity_id(entity, entity_type, space, field_kind, reading)
             if isinstance(source, RecordSource):
                 hidden = self._forgotten(source.evidence_id, entity_id, field_kind, field_value, space, statement)
                 if hidden is not None:  # the person said forget: reading the record again brings nothing back
@@ -965,29 +965,34 @@ class Knowledge:
         return member_of(name, tuple(self.members))
 
     def same_name(self, one: str, other: str) -> bool:
-        """#1058: whether two names are of one thing: written the same, in the other script, or a member's both."""
-        if normalize(one) == normalize(other) or same_across(one, other):
-            return True
-        member = self.member_called(one)
-        return member is not None and member == self.member_called(other)
+        """#1058: whether two names are of one thing: written the same, or the same in the other script."""
+        return normalize(one) == normalize(other) or same_across(one, other)
 
-    def _entity_id(self, name: str, type: str, space: str, field_kind: str | None = None) -> str:
-        """The thing of this name; of several, the one that has this field, then the one written so."""
-        wanted, found = normalize(name), []
+    def _entity_id(self, name: str, type: str, space: str, field_kind: str | None = None, reading: bool = False) -> str:
+        """The thing of this name; of several, the one that has this field, then the one written so. In the other
+        script it is no thing of another kind: the cat is not the member of its name. By a short name a member is found
+        only by a reading, which is told to call them by their own, and only as a person: a plumber has one too."""
+        wanted, found, by_short_name = normalize(name), [], []
+        kind = type if type in ENTITY_TYPES else "other"
+        member = self.member_called(name) if reading and kind == "person" else None
         for row in self.conn.execute(
-            "SELECT id, name, aliases, EXISTS (SELECT 1 FROM fact WHERE entity_id = entity.id AND space_id = ? "
+            "SELECT id, type, name, aliases, EXISTS (SELECT 1 FROM fact WHERE entity_id = entity.id AND space_id = ? "
             "AND field_kind = ? AND superseded_by IS NULL AND status != 'hidden') AS has FROM entity "
             "WHERE status = 'active' AND space_id IN (?, 'shared') ORDER BY id",
             (space, field_kind, space),
         ):
             names = [str(row["name"]), *json.loads(row["aliases"] or "[]")]
-            if any(self.same_name(name, candidate) for candidate in names):
-                written = any(normalize(candidate) == wanted for candidate in names)
-                found.append((not row["has"], not written, str(row["id"])))
-        if found:
-            return min(found)[2]
-        name = self.member_called(name) or name  # a member of the household has one name here
-        kind = type if type in ENTITY_TYPES else "other"
+            written = any(normalize(candidate) == wanted for candidate in names)
+            place = (not row["has"], not written, str(row["id"]))
+            alike = row["type"] == kind or "other" in (row["type"], kind)
+            if written or (alike and any(same_across(name, candidate) for candidate in names)):
+                found.append(place)
+            elif member and row["type"] == "person" and any(self.member_called(one) == member for one in names):
+                by_short_name.append(place)
+        if found or by_short_name:
+            return min(found or by_short_name)[2]
+        if kind in ("person", "other"):  # a member of the household has one name here
+            name = member or next((one for one in self.members if self.same_name(name, one)), name)
         entity_id = f"{kind}:{uuid.uuid4().hex[:12]}"
         now = self.clock()
         self.conn.execute(

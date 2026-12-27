@@ -144,6 +144,7 @@ def test_the_notes_a_restore_put_back_are_off_in_every_way_to_them(make_config, 
         conn.execute("INSERT INTO note_forget(item, words, asker, agent, state, restored, created_at, changed_at) "
                      "VALUES ('words:1', 'tea', 'owner', 'm1', 'waiting', 1, 1, 1)")  # fmt: skip
         assert [parts.adapter.notes_off(agent) for agent in ("m1", "m2")] == [True, False]
+        assert parts.tools.knowledge.members == [member.name for member in cfg.members]  # #1058
         assert ["plumber" in parts.adapter.memory_part(agent) for agent in ("m1", "m2")] == [False, True]
         before = alerts_logged(conn)
         parts.tools.forgetting.alert()

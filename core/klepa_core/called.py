@@ -30,6 +30,7 @@ _CLAUSE = re.compile(r"[,;:.!?()\u2026\u2013\u2014]|\s-\s")
 _CLAUSE_OF_TEXT = re.compile(r"[,;:.!?()\u2026\u2013\u2014](?=\s|$)|\s-\s")  # but no point inside "1.5"
 _EDGES = " .,;:!?()\"'\u00ab\u00bb\u201c\u201d\u201e\u2018\u2019\u2026\u2013\u2014"
 _WORD = re.compile(r"[^\W\d_]+")
+_NUMBER = re.compile(r"\d+|\b[IVXLCDM]+\b")
 _INSIDE = re.compile(
     r"[\w,;)\"'\u00bb\u201d\u2019-]\s*[\"'(\u00ab\u201c\u201e\u2018]?$"
 )  # what stands before a word inside a sentence
@@ -157,8 +158,9 @@ def sounds(text: str) -> list[str]:
 
 
 def same_across(one: str, other: str) -> bool:
-    """Whether two names of anything are the same one in two scripts. In one script a letter more is another name."""
-    if has_cyrillic(one) == has_cyrillic(other) or re.findall(r"\d+", one) != re.findall(r"\d+", other):
+    """Whether two names of anything are the same one in two scripts. In one script a letter more is another name, and
+    a number is the same one in either, a Roman one too: by its sound "II" would be "I"."""
+    if has_cyrillic(one) == has_cyrillic(other) or _NUMBER.findall(one) != _NUMBER.findall(other):
         return False
     heard = sounds(one)
     return heard == sounds(other) and len("".join(heard)) >= SHORTEST_ACROSS
