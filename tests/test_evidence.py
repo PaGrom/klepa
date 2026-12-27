@@ -8,13 +8,14 @@ from datetime import UTC, datetime
 import pytest
 
 from helpers import wait_until
-from klepa_core import db
+from klepa_core import db, keeping
 from klepa_core.cards import card_file_name, read_card
 from klepa_core.documents import DocumentsFolder, DocumentsTimeout
 from klepa_core.durable import partial_name
 from klepa_core.events import EventLog
 from klepa_core.evidence import EvidenceStore, IncomingFile, ingest_key
 from klepa_core.names import disk_name
+from klepa_core.privacy import PrivacyJournal
 
 KEY = b"k" * 32
 SEPT30_2230_UTC = int(datetime(2026, 9, 30, 22, 30, tzinfo=UTC).timestamp())
@@ -497,6 +498,20 @@ async def test_the_sweep_merges_twins_only_within_a_space(store):
     assert [row["space_id"] for row in rows] == ["personal:owner", "shared"]
     assert rows[1]["id"] == first["id"]
     assert store.conn.execute("SELECT COUNT(*) FROM arrival WHERE evidence_id = ?", (first["id"],)).fetchone()[0] == 2
+
+
+async def test_what_is_kept_of_a_merged_twin_is_signed_for_the_record_that_stayed(store):
+    """#1120: a restore has only that one."""
+    album = dataclasses.replace(incoming(8), media_group_id="album")
+    first, twin = await store.ingest(incoming(7), settled), await store.ingest(album, settled)
+    journal = PrivacyJournal(store.conn, store.key)
+    with db.transaction(store.conn):
+        kept = keeping.keep(store.conn, "owner", "k1", 1.0)
+        keeping.said(store.conn, kept, ("it is a ring", "a ring", None, None, None), 1.0, record=twin["id"], page=1)
+        keeping.journalled(store.conn, journal)
+    assert store.merge_settled(settled) == 1
+    rows = store.conn.execute("SELECT action, source FROM privacy_journal ORDER BY seq").fetchall()
+    assert [tuple(row) for row in rows] == [("hide", twin["id"]), ("hide", first["id"])]
 
 
 @pytest.mark.parametrize("state", ["queued", "running"])

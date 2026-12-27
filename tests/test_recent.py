@@ -114,10 +114,12 @@ def test_what_a_filing_told_and_asked_counts(core_db):
     cfg, conn, _ = core_db
     member = member_of(cfg)
     chat = member.telegram_id
-    for n, key in enumerate(("filed:member:1-2", "pay:3", "catchup:1-9", "fact_moved:1:k:2", "nudge:member:x")):
-        send(conn, key, chat, f"Message {n}", ago_hours=4 - n)
+    for n, key in enumerate(
+        ("filed:member:1-2", "pay:3", "catchup:1-9", "fact_moved:1:k:2", "nudge:member:x", "kept_lost:a")
+    ):
+        send(conn, key, chat, f"Message {n}", ago_hours=5 - n)
     block = Recent(conn, ZoneInfo("Europe/Berlin"), clock=lambda: NOW.timestamp()).block(chat)
-    assert all(f"Message {n}" in block for n in (2, 3, 4))
+    assert all(f"Message {n}" in block for n in (3, 4, 5))
 
 
 # ---- #718: the files the person sent in the last hour ----

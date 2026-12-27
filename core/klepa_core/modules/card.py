@@ -14,6 +14,10 @@ from .bundle import Bundle
 from .store import described
 
 CARD_UNITS = 4000  # Telegram takes 4096 UTF-16 units in one message
+# The tools of Klepa's own modules that her locales have words for: what each does, and, of one that came with an
+# update, what is new for a person (#1138).
+OWN_TOOLS = {("mail", "search"), ("mail", "read"), ("mail", "file"), ("weather", "forecast")}
+NEW_TOOLS = {("mail", "file")}
 PROVIDERS = {"anthropic": "Anthropic", "openai": "OpenAI"}
 
 
@@ -58,7 +62,7 @@ class Card:
             way_out.append(say("details_unchecked"))
         if (hosts or by_server) and not self.own:
             way_out.append(say("details_tenants"))
-        tools = [f"\u2022 {rule.name}: {self.locale.service_text(f'module_tool_{rule.cls}')}" for rule in bundle.tools]
+        tools = [f"\u2022 {self._tool(rule.name, rule.cls)}" for rule in bundle.tools]
         parts = [
             [say("details", title=bundle.title, version=version, author=bundle.author, source=source)],
             way_out,
@@ -120,7 +124,12 @@ class Card:
                 found += [self._say("links_stay")] if old.connect is not None else []
             else:  # what it does there is its author's word: Core knows only where it goes
                 found.append(self._say("new_tools", tools=self._say("can_connect_mail")))
-        if tools := [rule.name for rule in new.tools if rule not in old.tools]:
+        tools = [rule.name for rule in new.tools if rule not in old.tools]
+        if self.own:  # in words: a tool's name tells a person nothing (#1138)
+            said = [name for name in tools if (new.id, name) in NEW_TOOLS]
+            found += [self._say(f"new_{new.id}_{name}") for name in said]
+            tools = [name for name in tools if name not in said]
+        if tools:
             found.append(self._say("new_tools", tools=", ".join(tools)))
         if new.connect is not None and old.connect is None:
             found.append(self._say("first_account"))
@@ -131,6 +140,11 @@ class Card:
         if (not found and list(self.before.words) != words) or (not self.own and {*self.before.words} - {*words}):
             found.append(self._say("new_words"))
         return found or [self._say("same")]
+
+    def _tool(self, name: str, cls: str) -> str:
+        if self.own and (self.bundle.id, name) in OWN_TOOLS:
+            return self.locale.service_text(f"module_tool_{self.bundle.id}_{name}")
+        return f"{name}: {self.locale.service_text(f'module_tool_{cls}')}"
 
     def _needs(self) -> list[str]:
         lines = []

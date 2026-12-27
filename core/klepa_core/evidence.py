@@ -23,13 +23,14 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import cards, merge
+from . import cards, keeping, merge
 from .db import transaction
 from .documents import DocumentsFolder
 from .durable import copy_new_atomically, make_dirs_durably, sha256_of, write_new_atomically
 from .events import EventLog, utc_now_iso
 from .looks import same_picture
 from .names import disk_name
+from .privacy import PrivacyJournal
 from .search import index_names, index_pages
 
 
@@ -540,6 +541,7 @@ class EvidenceStore:
             if len(twins) > 1:
                 with transaction(self.conn):
                     merge.merge_records(self.conn, twins)
+                    keeping.journalled(self.conn, PrivacyJournal(self.conn, self.key))  # #1120: of which paper now
                 merged += len(twins) - 1
         if merged:
             self.events.log("twins_merged", {"count": merged})
