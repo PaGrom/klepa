@@ -231,7 +231,11 @@ _STATUS = re.compile(r"\|\s*(\d{3})\s*$", re.MULTILINE)
 _STATUS_KINDS = {"401": "auth", "403": "auth", "410": "auth", "404": "model"}
 
 
-_RATE_LIMIT = re.compile(r"\|\s*rate_limit_exceeded\s*$|needs a short break", re.MULTILINE)
+# The provider's words for a code, or OpenClaw's for a provider that refused the run before this one
+_RATE_LIMIT = re.compile(
+    r"\|\s*(?:rate_limit\w*|usage_not_included|auth_profile_cooldown)\s*$|needs a short break|is in cooldown",
+    re.MULTILINE,
+)
 
 
 def _limit_left(answer: Mapping[str, Any] | None) -> int | None:
@@ -723,11 +727,10 @@ class Supervisor:
         if look is not None and look.done():
             self._limit_look = None
             outcome = None if look.cancelled() or look.exception() is not None else look.result()
-            until = self.limit.until
             if outcome == "limit":
                 self.limit_used_up(self._limit_seconds)
-            elif outcome == "ok" or (outcome is not None and (until is None or self.limit.clock() >= until)):
-                self._limit_over()  # what else is wrong with the model, people's turns tell
+            elif outcome is not None and self.limit.ends_with(outcome):
+                self._limit_over()
                 return
             else:
                 self.limit.look_later()
@@ -990,9 +993,12 @@ class Supervisor:
         for pause in (0.0, *self.timing.model_retries):
             if not await self._pause(pause, boot):
                 return
+            asked = self.limit.clock()
             outcome = await self._ask_model(boot)
             if outcome is None:
                 return  # the state or the boot changed
+            if outcome not in ("ok", "auth") and self.limit.heard_at >= asked:
+                outcome = "limit"  # the plugin told of this run's end what the call did not
             # a missing model does not come back by asking again, nor does a used-up limit within a start's time
             if outcome in ("ok", "auth", "model", "limit"):
                 break
@@ -1008,8 +1014,10 @@ class Supervisor:
         if outcome == "limit":  # the way to the model works, and she goes on by herself once it is back (#1164)
             self._drop_look()  # one from before this start says nothing new
             self.limit_used_up(self._limit_seconds)
-        elif self.limit.since is not None:
+        elif self.limit.since is not None and self.limit.ends_with(outcome or ""):
             self._limit_over()
+        elif self.limit.since is not None:
+            self.limit.go_on()
         if outcome == "model" and self.on_model_gone is not None:
             self.model_gone()
         elif outcome not in ("ok", "limit") and self.alerts is not None:
@@ -1121,7 +1129,7 @@ class Supervisor:
     async def _ask_model(self, boot: str | None, state: GatewayState = GatewayState.STARTING) -> str | None:
         """One model probe: "ok", the kind of the model's error, "silent" after the probe's budget, "refused" when
         OpenClaw took none of its runs, or None when the state or the boot changed meanwhile."""
-        self._model_reply = None
+        self._model_reply, self._limit_seconds = None, 0
         until, again = self.mono() + self.timing.model_probe, self.timing.probe_again  # no probe is begun after it
         deadline = until  # the present one's
         run = self._issue_probe("model_probe", self.timing.model_probe)

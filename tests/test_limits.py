@@ -12,7 +12,7 @@ from klepa_core.db import transaction
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host import supervisor as module
 from klepa_core.host.ledger import after_pause
-from klepa_core.host.limits import LOOK_SECONDS, Limit, LimitWords, left
+from klepa_core.host.limits import LOOK_SECONDS, PATIENCE_SECONDS, Limit, LimitWords, left
 from klepa_core.host.replay import ENDED_GRACE_SECONDS
 from klepa_core.host.supervisor import GatewayState
 from test_replay import stand  # noqa: F401 (the fixture)
@@ -34,7 +34,18 @@ USED_UP = failed_call(
             "You have hit your ChatGPT usage limit (plus plan). Try again in ~74 min.; Retry-After: 4440 seconds",
             74 * 60,
         ),
-        ("You have hit your ChatGPT usage limit.", 0),
+        ("You have hit your ChatGPT usage limit. | usage_limit_reached", 0),
+        ("You have hit your ChatGPT usage limit. Try again in ~0 min. | usage_limit_reached", 60),
+        # OpenClaw words any 429 of ChatGPT's so: only the code tells a busy one, or a plan without any usage
+        ("You have hit your ChatGPT usage limit.", None),
+        ("You have hit your ChatGPT usage limit (plus plan). | rate_limit_exceeded", None),
+        ("You have hit your ChatGPT usage limit (free plan). | usage_not_included", None),
+        # and what is to be paid does not come back by itself
+        (
+            "\u26a0\ufe0f A returned a billing error: check your account for subscription or usage limits. | 402",
+            None,
+        ),
+        ("Check your account's credit balance and usage limits before trying again.", None),
         ("429 usage_limit_reached", 0),
         ("\u26a0\ufe0f The AI service needs a short break. Please try again in ~74 min.", 74 * 60),  # a later turn's
         ("\u26a0\ufe0f The AI service needs a short break. Please try again in ~30s.", None),  # it is only busy
@@ -138,6 +149,69 @@ async def test_she_goes_on_by_herself_once_the_limit_is_back(make):  # noqa: F81
     assert supervisor.limit.since is None
 
 
+@pytest.mark.parametrize("seconds", [0, 1])
+async def test_a_look_without_an_answer_does_not_end_the_limit(make, seconds):  # noqa: F811
+    """What waits would be run in vain, and its second try is the last."""
+    now = [NOW]
+    supervisor, _, _ = make()
+    supervisor.limit.clock = lambda: now[0]
+    probes = AgentProbes(model_error=USED_UP)
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        await through_the_hooks(supervisor)
+        await wait_until(lambda: supervisor.limit.on, timeout=5)
+        supervisor.limit.until = None if seconds == 0 else NOW + seconds
+        probes.model_error = failed_call("no answer within 75 s", "TIMEOUT")
+        now[0] += LOOK_SECONDS
+        await wait_until(lambda: len(models(probes)) == 2 and not supervisor.limit.due(), timeout=5)
+        assert supervisor.limit.on
+        now[0] += PATIENCE_SECONDS  # but not for ever: then people's turns tell what else is wrong
+        await wait_until(lambda: supervisor.answers, timeout=5)
+
+
+async def test_a_refused_sign_in_ends_the_limit(make):  # noqa: F811
+    """The owner has to do something: that is told by a turn that fails, as ever."""
+    supervisor, _, _ = make()
+    probes = AgentProbes(model_error=USED_UP)
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        await through_the_hooks(supervisor)
+        await wait_until(lambda: supervisor.limit.on, timeout=5)
+        probes.model_error = failed_call("Couldn't sign in to the AI service | 401")
+        supervisor.limit.look_soon()
+        await wait_until(lambda: supervisor.answers, timeout=5)
+
+
+async def test_a_new_core_whose_model_errs_otherwise_still_keeps_the_limit(make):  # noqa: F811
+    supervisor, _, _ = make()
+    supervisor.limit.used_up(3600)
+    supervisor.limit.on = False  # as a new Core reads it
+    probes = AgentProbes(model_error=failed_call("The AI service is busy. | 529"))
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        await through_the_hooks(supervisor)
+        await wait_until(lambda: supervisor.state is GatewayState.RUNNING, timeout=5)
+        assert supervisor.limit.on
+
+
+async def test_a_limit_the_plugin_told_passes_the_gate_though_the_call_was_silent(make):  # noqa: F811
+    supervisor, _, _ = make()
+    probes = AgentProbes(model_error=failed_call("no answer within 75 s", "TIMEOUT"))
+    told = probes.run
+
+    async def run(*args, **kwargs):
+        if supervisor.model_probe_key is not None:
+            supervisor.limit_used_up(3600)
+        return await told(*args, **kwargs)
+
+    supervisor.agent_probe, supervisor.forget_session = run, probes.forget
+    async with running(supervisor):
+        await through_the_hooks(supervisor)
+        await wait_until(lambda: supervisor.state is not GatewayState.STARTING, timeout=5)
+        assert supervisor.state is GatewayState.RUNNING
+        assert supervisor.limit.on
+
+
 async def test_a_silent_model_does_not_end_a_limit_whose_end_is_known(make):  # noqa: F811
     supervisor, _, _ = make()
     probes = AgentProbes(model_error=USED_UP)
@@ -149,9 +223,6 @@ async def test_a_silent_model_does_not_end_a_limit_whose_end_is_known(make):  # 
         supervisor.limit.look_soon()
         await wait_until(lambda: len(models(probes)) == 2 and not supervisor.limit.due(), timeout=5)
         assert supervisor.limit.on
-        supervisor.limit.until = 0.0  # over by the provider's own word: people's turns find out
-        supervisor.limit.look_soon()
-        await wait_until(lambda: supervisor.answers, timeout=5)
 
 
 async def test_the_owners_pause_ends_the_look_at_the_limit(make):  # noqa: F811
@@ -175,6 +246,10 @@ async def test_the_owners_pause_ends_the_look_at_the_limit(make):  # noqa: F811
     [
         (USED_UP, "limit"),
         (failed_call("The AI service needs a short break. Try again shortly. | rate_limit_exceeded"), "rate_limit"),
+        (failed_call("You have hit your ChatGPT usage limit. | rate_limit_exceeded"), "rate_limit"),
+        (failed_call("You have hit your ChatGPT usage limit. | usage_not_included"), "rate_limit"),
+        (failed_call("Provider a is in cooldown | auth_profile_cooldown"), "rate_limit"),
+        (failed_call("A returned a billing error: check your account for usage limits. | 402"), "other"),
     ],
 )  # fmt: skip
 def test_the_gate_reads_a_limit_told_with_a_word_for_a_code(error, outcome):
@@ -226,6 +301,49 @@ async def test_who_waits_reads_once_until_when(words):
     words.limit.used_up(6 * 3600)  # it takes longer than they were told
     assert words.words.people() == 1
     assert sent(words)[1]["reply_to"] == 11
+
+
+async def test_a_new_core_tells_nobody_the_same_again(words):
+    words.limit.used_up(5 * 3600)
+    await words.message("hello")
+    assert words.words.people() == 1
+    words.later(600)
+    words.words.limit = again = Limit(words.conn, clock=words.clock)
+    assert again.used_up(5 * 3600 - 600) is False
+    assert words.words.people() == 0
+    assert again.used_up(9 * 3600) is True
+    assert words.words.people() == 1
+
+
+async def test_whoever_was_told_a_time_that_is_past_is_told_again(words):
+    words.limit.used_up(600)
+    await words.message("hello")
+    words.words.people()
+    words.later(700)
+    assert words.limit.used_up(0) is True
+    assert words.words.people() == 1
+    assert words.limit.used_up(0) is False
+
+
+async def test_the_promise_goes_by_the_age_of_the_message(words):
+    words.limit.used_up(20 * 3600)
+    await words.message("hello")
+    words.words.people()
+    words.later(20 * 3600)
+    words.limit.used_up(10 * 3600)  # thirty hours old by then: it is not answered any more
+    words.words.people()
+    first, second = (told["text"] for told in sent(words))
+    assert first.startswith(words.locale.text("limited").split("{until}")[0])
+    assert second.startswith(words.locale.text("limited_long").split("{until}")[0])
+
+
+async def test_who_wrote_long_before_the_turn_met_the_limit_is_told_too(words):
+    """A long turn, or a file read for a while: its message is kept, and no words of failure left."""
+    row = await words.message("hello")
+    words.later(1500)
+    words.run("run-1", row, ended=True)
+    words.limit.used_up(3600)
+    assert words.words.people() == 1
 
 
 async def test_who_is_answered_right_now_is_not_told(words):

@@ -1252,7 +1252,7 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
 At the Mac, that Klepa's own `klepa upgrade (--config C | --instance NAME) [--to X]` does the same. It moves an installed Klepa to
 a newer release (the installer design, section 6).
 - **Not while the model's usage limit is used up (#1164).** First the running gateway is asked how much of the
-  account's limits is used (`usage.status`, no turn of the model). A used-up one ends the upgrade there: nothing is
+  account's limits is used (`usage.status`, no turn of the model; an answer more than two minutes old is asked for again). A used-up one ends the upgrade there: nothing is
   built or stopped, and the owner reads until when, in the output, the log and the service chat, also after the button.
   When it cannot be told the upgrade goes on, and a limit that runs out in the middle of it does not fail the start
   gate.
@@ -1889,8 +1889,9 @@ The service bot's line names the state. Resume passes the start gate again.
 A plan's limit comes back by itself, so it stops nothing and asks nobody to press anything (`host/limits.py`, #1164).
 Core reads it from the provider's own words, mostly with the minutes that are left ("usage limit ... Try again in ~74
 min."): in the start gate's model probe, and in the end of any run, a person's or a background job's
-(`limit_seconds` of the plugin's `turn_refused`, `turn_reply` and `turn_end`). A provider that is only busy, with less
-than five minutes to wait, is no such limit.
+(`limit_seconds` of the plugin's `turn_refused`, `turn_reply` and `turn_end`). The provider's own code decides
+(`usage_limit_reached`), for OpenClaw words any 429 of ChatGPT's as a used-up limit, a busy one too. Without that code
+only a wait of five minutes or more counts. An unpaid account is no such limit: it does not come back by itself.
 
 ```mermaid
 sequenceDiagram
@@ -1904,7 +1905,7 @@ sequenceDiagram
     P->>C: a message or a file
     C->>C: kept: its turn is blocked, its row stays open
     C->>P: once: until when, and that the answer comes then
-    loop when it ends, and every 15 minutes before
+    loop when it ends, every 15 minutes before, every 5 after
         C->>M: the model probe again
     end
     M-->>C: an answer
@@ -1916,10 +1917,13 @@ sequenceDiagram
   replay, the file turns, the ledger of lost messages and the silence alert stand still (`Supervisor.answers`), so
   nobody is told that a message was lost. No background work begins either (`Reader.limited`).
 - **Who is told.** Each person who waits, once, by Core itself; again only when the end moves by more than a quarter of
-  an hour. The turn that meets the limit first leaves no words of failure: its message is opened again. One that has met
+  an hour, also after a restart of Core (`limited_until` and `limited_told` in `host_setting`). The turn that meets the limit first leaves no words of failure: its message is opened again. One that has met
   it in Core's second run too is told as failed, as ever.
 - **Longer than a day.** What waited for more than a day is not answered any more (`host/skipped.py`), so whoever writes
   that early is asked to write again after the end.
+- **When it is over.** When the model answers a look, or refuses the sign-in or the model itself, which is the owner's
+  to mend. A look that ends without a word of the limit ends nothing: what waits would be run in vain, and its second
+  try is the last. An hour after the told end it does, and then people's turns tell what else is wrong.
 - **A new Core** asks in its start gate whether the limit is still used up. Since when is kept (`limited_since` in
   `host_setting`), so the time is given back however often Core started meanwhile.
 

@@ -3704,7 +3704,11 @@ const USED_UP = "You have hit your ChatGPT usage limit (plus plan). Try again in
 
 test("a used-up usage limit is known by its words, with its end when they say it (#1164)", () => {
   assert.equal(limitSeconds(USED_UP), 74 * 60);
-  assert.equal(limitSeconds("You have hit your ChatGPT usage limit."), 0);
+  assert.equal(limitSeconds("You have hit your ChatGPT usage limit.", "usage_limit_reached"), 0);
+  // the same words stand for any 429 of ChatGPT's, and "usage limits" for what is to be paid
+  assert.equal(limitSeconds("You have hit your ChatGPT usage limit.", "rate_limit_exceeded"), undefined);
+  assert.equal(limitSeconds("You have hit your ChatGPT usage limit.", "usage_not_included"), undefined);
+  assert.equal(limitSeconds("check your account for subscription or usage limits, then try again.", "402"), undefined);
   assert.equal(limitSeconds("\u26a0\ufe0f The AI service needs a short break. Please try again in ~74 min."), 74 * 60);
   for (const busy of ["The AI service needs a short break. Please try again in ~30s.", "HTTP 429: rate limit reached", "", undefined]) {
     assert.equal(limitSeconds(busy), undefined);
@@ -3720,7 +3724,7 @@ test("a turn that meets the used-up limit: Core decides whether the words of fai
       await admit(run, "333062");
       core.seen.length = 0;
       const ctx = { runId: run, conversationId: "telegram:333062" };
-      const error = { role: "assistant", stopReason: "error", errorMessage: USED_UP };
+      const error = { role: "assistant", stopReason: "error", errorMessage: USED_UP, errorCode: "usage_limit_reached" };
       await hooks.agent_end({ success: true, messages: [{ role: "user", content: "hello" }, error] }, ctx);
       // OpenClaw's own words for the person name no time
       const payload = { text: "\u26a0\ufe0f The AI service needs a short break. Please try again shortly.", isError: true };

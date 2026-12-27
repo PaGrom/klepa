@@ -1043,11 +1043,11 @@ async def test_a_model_that_refuses_the_token_stops_the_host_with_an_alert(stand
 async def test_a_used_up_usage_limit_stops_nobody_and_the_message_is_answered_later(stand_args, fake_model):
     """#1164: a start in such an hour stood still until the owner pressed Resume, and who wrote had to write again."""
     back = asyncio.Event()
-    words = "You have hit your ChatGPT usage limit (plus plan). Try again in ~1 min."
+    words = "You have hit your ChatGPT usage limit (plus plan). Try again in ~2 min."
 
     def script(request):
         if not back.is_set():
-            return fakemodel.Fail(429, "usage_limit_reached", words)
+            return fakemodel.Fail(429, "usage_limit_reached", words, type="usage_limit_reached")
         return fakemodel.Say("OK" if "Klepa start check" in request.human else f"STUB: {request.human}")
 
     fake_model.script = script
@@ -1061,7 +1061,7 @@ async def test_a_used_up_usage_limit_stops_nobody_and_the_message_is_answered_la
         live.telegram.add_text(MEMBER, "are you there?")
         await wait_until(lambda: events(live.cfg).count("turn_registered") >= 4, timeout=60)  # two probes, two turns
         back.set()
-        await wait_until(lambda: sum("STUB:" in text for text in live.sent()) >= 2, timeout=300)
+        await wait_until(lambda: sum("STUB:" in text for text in live.sent()) >= 2, timeout=600)
         assert len([text for text in live.sent() if "used up my answers" in text]) == 1
         assert not [text for text in live.sent() if "something broke" in text or "usage limit" in text]
         alerts = [alert["params"]["text"] for alert in live.alerts.sent]

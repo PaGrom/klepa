@@ -694,6 +694,8 @@ class AdapterServer:
             self.turns.mark_forwarded(run_id)
         probe = self._model_probe_runs.pop(run_id, None)
         if probe is not None:  # the gate's model probe, which no chat of a person carries
+            if not ok and self._limit(message, False):
+                reason = "limit"
             self.supervisor.on_model_probe_reply(probe, ok, None if ok else reason)
             return {"ok": True}
         self._limit(message, ok)

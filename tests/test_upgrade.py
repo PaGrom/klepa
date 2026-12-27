@@ -1044,6 +1044,21 @@ def test_an_upgrade_begins_when_the_limit_is_not_known_to_be_used_up(world, case
     assert w.go() is upgrade.Outcome.UPGRADED
 
 
+def test_what_the_gateway_asked_long_ago_is_asked_for_again(world):
+    """OpenClaw answers with what it has, and asks the provider meanwhile."""
+    w = world(own_gateway=True)
+    old = usage(3, provider=of_the_model(w)) | {"updatedAt": int((SINCE - 86400) * 1000)}
+    answers = [old, usage(100, provider=of_the_model(w))]
+    assert w.go(usage=lambda cfg: answers.pop(0)) is upgrade.Outcome.LIMITED
+    assert answers == []
+
+
+def test_an_end_that_is_no_time_stops_no_upgrade(world):
+    w = world(own_gateway=True)
+    w.usage = usage(100, provider=of_the_model(w), ends=SINCE * 1e6)
+    assert w.go() is upgrade.Outcome.UPGRADED
+
+
 def test_without_its_own_gateway_no_limit_is_asked_for(world):
     w = world()
     w.usage = AssertionError("nobody to ask")

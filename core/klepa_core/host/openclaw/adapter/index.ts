@@ -1612,6 +1612,12 @@ export function assistantError(messages: unknown): string | undefined {
   return undefined;
 }
 
+/** The provider's own code of that error. */
+function assistantErrorCode(messages: unknown): unknown {
+  const last = Array.isArray(messages) ? messages.findLast((message) => isRecord(message) && message.role === "assistant") : undefined;
+  return isRecord(last) ? last.errorCode : undefined;
+}
+
 /** The provider refused the request itself, not its sign-in, its limits or its length (#815): the error's own code, for
  * the owner's alert, never its text. What it dislikes may stand anywhere in the conversation, so every later message of
  * it may be refused too. undefined: the run's last answer is no such refusal. */
@@ -1628,13 +1634,14 @@ export function requestRefusal(messages: unknown): string | undefined {
 
 /** What a failure says of the account's usage limit: the seconds until it is back, 0 when it is used up for a time not
  * told, undefined when it is not used up (#1164). As Core reads it (host/limits.py, `left`). */
-export function limitSeconds(error: unknown): number | undefined {
+export function limitSeconds(error: unknown, code?: unknown): number | undefined {
   const words = typeof error === "string" ? error : "";
   const left = /try again in ~?(\d{1,6}) ?(s|min|h)/i.exec(words);
   const unit = left?.[2]?.toLowerCase();
-  const seconds = Number(left?.[1] ?? 0) * (unit === "h" ? 3600 : unit === "min" ? 60 : 1);
-  if (/usage[ _]limit/i.test(words)) return seconds;
-  return /needs a short break/i.test(words) && seconds >= 300 ? seconds : undefined; // a provider that is only busy asks for less
+  const seconds = left === null ? 0 : Math.max(Number(left[1]) * (unit === "h" ? 3600 : unit === "min" ? 60 : 1), 60);
+  if (code === "usage_limit_reached" || /\busage_limit_reached\b/i.test(words)) return seconds;
+  // the same words for any 429 of ChatGPT's: a provider that is only busy asks for less, or names no time
+  return /\busage limit\b|needs a short break/i.test(words) && seconds >= 300 ? seconds : undefined;
 }
 
 const ACCOUNT = /api_key|auth|billing|quota|rate_limit|credit/i;
@@ -3367,7 +3374,7 @@ export function hookHandlers(
         const refusal = requestRefusal(event?.messages);
         if (runId !== undefined && refusal !== undefined) keepLast(runRefusals(), runId, refusal);
         else if (runId !== undefined) runRefusals().delete(runId); // a later attempt ended otherwise
-        const limit = success ? undefined : limitSeconds(lastError ?? event?.error);
+        const limit = success ? undefined : limitSeconds(lastError ?? event?.error, assistantErrorCode(event?.messages));
         if (runId !== undefined && limit !== undefined) keepLast(runLimits(), runId, limit);
         else if (runId !== undefined) runLimits().delete(runId);
         const allowed = runId === undefined ? undefined : runTools().get(runId);

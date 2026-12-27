@@ -58,6 +58,9 @@ LOCK_NAME = "upgrade.lock"
 LOG_NAME = "upgrade.log"
 BUILD_SECONDS = 1800.0  # Python, the locked dependencies and Core's wheel; a slow line takes long
 USAGE_SECONDS = 30.0  # the gateway asks the provider
+USAGE_FRESH_SECONDS = 120.0  # what the gateway asked the provider longer ago is asked for again
+USAGE_AGAIN_SECONDS = 5.0
+USAGE_TRIES = 2
 STOP_SECONDS = 60.0  # launchd's bootout gives Core 20 s before it kills it
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
@@ -447,19 +450,31 @@ def _download_installer(version: str, work: Path, get: Callable[[str], bytes]) -
 
 
 def _usage(cfg: Config) -> Mapping[str, Any]:
-    """What the running gateway says of the account's usage limits; it asks the provider, and no turn runs."""
+    """What the running gateway knows of the account's usage limits; no turn runs. It answers with what it asked the
+    provider last, and asks anew meanwhile."""
     return gatewaycall.call_blocking(_own_gateway(cfg), "usage.status", {}, seconds=USAGE_SECONDS)
 
 
 def _used_up_until(
-    cfg: Config, usage: Callable[[Config], Mapping[str, Any]], steps: _Steps, now: float
+    cfg: Config,
+    usage: Callable[[Config], Mapping[str, Any]],
+    steps: _Steps,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
 ) -> float | None:
     """#1164: the new version's start gate asks the model, and people wait meanwhile: not while its limit is used up.
     What cannot be told stops no upgrade, for the gate takes a used-up limit too."""
     if cfg.host is None or cfg.host.model is None:
         return None
     try:
-        return used_up_until(usage(cfg), cfg.host.model.split("/", 1)[0], now)
+        answer = usage(cfg)
+        for _ in range(USAGE_TRIES):
+            asked = answer.get("updatedAt")
+            if not isinstance(asked, int | float) or clock() - asked / 1000 <= USAGE_FRESH_SECONDS:
+                break
+            sleep(USAGE_AGAIN_SECONDS)
+            answer = usage(cfg)
+        return used_up_until(answer, cfg.host.model.split("/", 1)[0], clock())
     except (HostRuntimeError, ConfigError, OSError) as exc:
         steps(f"the model's usage limit could not be asked for: {type(exc).__name__}")
         return None
@@ -501,7 +516,7 @@ def upgrade(
             return Outcome.CURRENT
         steps(f"upgrade {current} -> {to}")
         owner = _Owner(cfg, send, steps)
-        until = _used_up_until(cfg, usage, steps, clock())
+        until = _used_up_until(cfg, usage, steps, clock, sleep)
         if until is not None:
             at = cfg.locale.moment(datetime.fromtimestamp(until, ZoneInfo(cfg.timezone)))
             steps(f"not begun: the model's usage limit is used up until {at}; Klepa {current} runs as before")
