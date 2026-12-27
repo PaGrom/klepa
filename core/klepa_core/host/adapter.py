@@ -28,7 +28,7 @@ import stat
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -214,7 +214,8 @@ class _Out:
     arrived: bool = False  # Telegram has one of them
     over: bool = False  # the run ended well
     sent: int = 0  # how many OpenClaw said had reached Telegram
-    said_at: float | None = None  # when the last one that was no words of failure was let out, by the ledger's clock
+    # when each was let out, by the ledger's clock; None: words of failure
+    said_at: list[float | None] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -702,10 +703,10 @@ class AdapterServer:
         out = self._out_of(run_id)
         out.replies, out.whole = out.replies + 1, message.get("one_message") is True
         out.answer |= ok
-        out.said_at = self.turns.clock() if ok else out.said_at
+        out.said_at.append(self.turns.clock() if ok else None)
         replied = self.turns.replied(run_id, out.answer)  # words of failure behind an answer do not undo it (#1021)
-        if ok and out.sent >= out.replies:  # the word that it was sent came first
-            self._told(run_id, out)
+        if out.sent >= len(out.said_at):  # the word that it was sent came first
+            self._told(run_id, out.said_at[-1])
         self._wait_for(run_id, out)
         kind = None if replied is None else replied[0]
         if kind not in (None, "reading"):  # OpenClaw sent it: the row is answered
@@ -872,7 +873,7 @@ class AdapterServer:
             if message.get("other") is not True:  # else a reply beside the one that failed, of which it says nothing
                 self.turns.reply_sent(run_id)
                 out.sent += 1
-                self._told(run_id, out)
+                self._told(run_id, out.said_at[out.sent - 1] if out.sent <= len(out.said_at) else None)
             self._closed(run_id, "replied")  # also one the gateway sent after its restart: its report may have died
             asked = self.turns.asked(run_id)
             sent = as_id(message.get("message_id"))
@@ -903,10 +904,10 @@ class AdapterServer:
             if asked is not None and self.run_ended is not None:  # no other answer comes that Core's lines could follow
                 self.run_ended(*asked)
 
-    def _told(self, run_id: str, out: _Out) -> None:
-        """#1174: what a module told of as new, up to the model's last words, has reached the person."""
-        if self.modules is not None and out.said_at is not None:
-            self.modules.store.told(run_id, out.said_at)
+    def _told(self, run_id: str, said_at: float | None) -> None:
+        """#1174: what a module told of as new before these words of the model's has reached the person."""
+        if self.modules is not None and said_at is not None:
+            self.modules.store.told(run_id, said_at)
 
     def _out_of(self, run_id: str) -> _Out:
         if run_id in self._unheard:

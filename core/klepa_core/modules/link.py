@@ -301,6 +301,8 @@ class Linking:
             return
         if self.store.linked(wait["module_id"], person_id, number) is not None or self._still(wait) != "secret":
             return
+        if self.store.ended(wait["module_id"], person_id, number):  # it was linked, and they unlinked it since
+            return
         with transaction(self.conn):
             self.conn.execute(
                 "UPDATE module_link_wait SET ended_at = NULL, until = ?, plain = json_remove(plain, ?) "
@@ -559,7 +561,7 @@ class Linking:
             return "mistyped" if not self._is_cancel(text) and _has_slip(secret, text, by_word) else None
         if self._done(wait, state):
             known = self.store.accounts(wait["module_id"], wait["person_id"]).values()
-            return "late" if _given(state, text) in {one[secret.name] for one in known} else None  # sent twice
+            return "late" if _given(state, text) in {one.get(secret.name) for one in known} else None  # sent twice
         before = wait["ended_at"] is None and int(wait["since"]) <= sent < int(wait["asked_at"])
         if not state["pressed"] or before:
             return "early" if (now or before) and (letters(text) is not None or is_mixed(text)) else None
@@ -700,7 +702,7 @@ class Linking:
             await self._answer(chat, message_id, self.locale.text("link_secret"), gone=gone)
             outcome = await self.attempt(module_id, person_id, number)
             if outcome != "ok":
-                self.store.unlink(module_id, person_id, number)
+                self.store.drop_try(module_id, person_id, number)
                 now = self.clock()
                 self.conn.execute(  # it waits again, unless they were asked for something else meanwhile
                     "UPDATE module_link_wait SET ended_at = NULL, until = ?, plain = json_remove(plain, ?) "

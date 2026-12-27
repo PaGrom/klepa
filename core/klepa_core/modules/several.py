@@ -63,11 +63,13 @@ def shared_out(items: Sequence[Sequence[str]]) -> list[str]:
 
 
 def news_of(answer: Answer) -> News | None:
-    if answer.new is None or not 0 <= answer.new <= MOST_NEW:
+    if answer.new is None or answer.new < 0:
         return None
     newest = answer.newest if answer.newest is not None and ITEM.fullmatch(answer.newest) else None
     letters = answer.newsletters
-    return News(answer.new, newest, letters if letters is not None and 0 <= letters <= MOST_NEW else None)
+    return News(
+        min(answer.new, MOST_NEW), newest, letters if letters is not None and 0 <= letters <= MOST_NEW else None
+    )
 
 
 def news_line(news: News, mark: Mark, shown: int, zone: tzinfo, *, among: bool) -> str:

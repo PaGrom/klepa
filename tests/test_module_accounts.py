@@ -153,7 +153,7 @@ def test_a_try_that_fails_uses_up_no_number(store):
     add(store, "a")
     number = store.free_number("demo", "member")
     store.link("demo", "member", account("b"), number)
-    store.unlink("demo", "member", number)
+    store.drop_try("demo", "member", number)
     assert store.free_number("demo", "member") == number == 2
 
 

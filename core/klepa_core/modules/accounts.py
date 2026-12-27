@@ -91,7 +91,10 @@ class Accounts:
         module = self.get(module_id)
         if module is None or module.connect is None:
             return {}
-        numbers = self._numbers(module_id, person_id) if module.connect.several else [1]
+        numbers = [1]
+        if module.connect.several:  # one that is only just tried has no row yet
+            live = self._live(module_id, person_id)
+            numbers = [number for number in self._numbers(module_id, person_id) if number == 1 or number in live]
         found = {number: self.linked(module_id, person_id, number) for number in numbers}
         return {number: values for number, values in found.items() if values is not None}
 
@@ -121,6 +124,26 @@ class Accounts:
         ).fetchone()[0]
         return max(int(used or 0), int(self._secret(module_id, person_id, 1).exists())) + 1
 
+    def ended(self, module_id: str, person_id: str, number: int) -> bool:
+        """An account of this number has worked, whether it is linked still or not."""
+        return (
+            self.conn.execute(
+                "SELECT 1 FROM module_account WHERE module_id = ? AND person_id = ? AND number = ?",
+                (module_id, person_id, number),
+            ).fetchone()
+            is not None
+        )
+
+    def drop_try(self, module_id: str, person_id: str, number: int) -> None:
+        """What they sent did not work: its number is free again."""
+        self._secret(module_id, person_id, number).unlink(missing_ok=True)
+        self.clear(module_id, person_id, number)
+
+    def clear(self, module_id: str, person_id: str, number: int) -> None:
+        """Once its process has ended: the folder of a further account."""
+        if number > 1:
+            remove_folder(self.data_dir(module_id, person_id, number))
+
     def unlink(self, module_id: str, person_id: str, number: int | None = None) -> None:
         """One, or all of them."""
         for one in self._numbers(module_id, person_id) if number is None else [number]:
@@ -132,8 +155,7 @@ class Accounts:
                 "WHERE module_id = ? AND person_id = ? AND number = ? AND gone_at IS NULL",
                 (self.clock(), module_id, person_id, one),
             )
-            if one > 1:
-                remove_folder(self.data_dir(module_id, person_id, one))
+            self.clear(module_id, person_id, one)
 
     def tidy_accounts(self) -> None:
         """At Core's start: a further file without a row goes. It is of a try that Core's stop cut off, or of a database
@@ -181,6 +203,13 @@ class Accounts:
             "INSERT OR IGNORE INTO module_account(module_id, person_id, number, since) VALUES (?, ?, 1, ?)",
             (module_id, person_id, self.clock()),
         )
+
+    def _live(self, module_id: str, person_id: str) -> set[int]:
+        rows = self.conn.execute(
+            "SELECT number FROM module_account WHERE module_id = ? AND person_id = ? AND gone_at IS NULL",
+            (module_id, person_id),
+        )
+        return {int(row[0]) for row in rows}
 
     def _numbers(self, module_id: str, person_id: str) -> list[int]:
         """Those that have a file."""

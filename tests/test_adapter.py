@@ -2809,3 +2809,19 @@ async def test_what_was_not_told(server, error, sent):
     await adapter.turn_reply("run-1", error=error, **({"error_kind": "other"} if error else {}))
     await adapter.send("turn_sent", run_id="run-1", **sent)
     assert told == []
+
+
+async def test_each_word_that_it_arrived_is_of_its_own_reply(server):
+    """The word of "one moment" may come when the answer is let out already, and is not in the chat."""
+    adapter_server, adapter, _, journal = server
+    now = [1000.0]
+    told = telling(adapter_server, now)
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.turn_reply("run-1")
+    now[0] += 9
+    await adapter.turn_reply("run-1")
+    await adapter.send("turn_sent", run_id="run-1", success=True)
+    assert told == [("run-1", 1000.0)]
+    await adapter.send("turn_sent", run_id="run-1", success=True)
+    assert told[-1] == ("run-1", 1009.0)

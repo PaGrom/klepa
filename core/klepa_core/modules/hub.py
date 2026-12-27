@@ -296,11 +296,16 @@ class ModuleHub:
                     found.setdefault(module.id, {})[number] = news
         return found
 
+    async def _unlink(self, module_id: str, person_id: str, number: int) -> None:
+        """The file first: a call that comes while the process ends would start a new one with the password."""
+        self.store.unlink(module_id, person_id, number)
+        await self.drop(module_id, person_id, number)
+        self.store.clear(module_id, person_id, number)  # what the process wrote at its end
+
     async def _link_ended(self, module: Installed, person_id: str, number: int) -> ToolRefused:
         """The service takes what they gave no longer: it opens nothing any more."""
         self.events.log("module_link_broken", {"module": module.id, "person": person_id})
-        await self.drop(module.id, person_id, number)
-        self.store.unlink(module.id, person_id, number)
+        await self._unlink(module.id, person_id, number)
         text = f"The link no longer works: the service refused it. Tell the person, and offer {module.id}_link."
         return ToolRefused(text, reason="module link")
 
@@ -499,7 +504,7 @@ class ModuleHub:
         heads = {number: f"Account {one}:\n" for number, one in names.items()}
         chosen = {number: self._mark(module, person_id, number, marks) for number in names}
 
-        async def one(number: int) -> Answer | ModuleFailed:
+        async def one(number: int) -> Answer | ModuleFailed | ToolRefused:
             room = min(share, self._left(run_id) // 2 // len(names)) - LINE_CHARS - len(heads[number])
             meta = self._meta(module, person_id, number, room, chosen[number])
             try:
@@ -507,9 +512,16 @@ class ModuleHub:
             except ModuleFailed as failed:
                 self.events.log("module_failed", {"module": module.id, "kind": failed.kind})
                 return failed
+            except Exception as exc:  # the other accounts are asked all the same
+                self.events.log("module_failed", {"module": module.id, "kind": type(exc).__name__})
+                return exc if isinstance(exc, ToolRefused) else ModuleFailed("start")
 
         answers = dict(zip(names, await asyncio.gather(*map(one, names)), strict=True))
         failed = [answer for answer in answers.values() if isinstance(answer, ModuleFailed)]
+        refused = [answer for answer in answers.values() if isinstance(answer, ToolRefused)]
+        if refused and len(refused) + len(failed) == len(answers):
+            log("refused", 0)
+            raise refused[0]
         if len(failed) == len(answers):
             log("failed", 0)
             text = BUSY if all(answer.kind == "busy" for answer in failed) else NO_ANSWER
@@ -518,6 +530,9 @@ class ModuleHub:
         for number, answer in answers.items():
             if isinstance(answer, ModuleFailed):
                 parts.append(heads[number] + (BUSY if answer.kind == "busy" else NO_ANSWER))
+                continue
+            if isinstance(answer, ToolRefused):
+                parts.append(heads[number] + str(answer))
                 continue
             if answer.link_refused:
                 parts.append(heads[number] + str(await self._link_ended(module, person_id, number)))
@@ -666,8 +681,7 @@ class ModuleHub:
                 )
             if name == "unlink":
                 number = self._named(names, checked["account"]) if len(names) > 1 else min(names)
-                await self.drop(module.id, person_id, number)
-                self.store.unlink(module.id, person_id, number)
+                await self._unlink(module.id, person_id, number)
                 self.events.log("module_unlinked", {"module": module.id, "person": person_id})
                 text = "The account is no longer linked: Klepa's file with what the person gave is deleted."
                 others = [one for of, one in names.items() if of != number]

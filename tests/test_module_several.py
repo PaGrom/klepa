@@ -190,7 +190,7 @@ async def test_a_try_cores_stop_cut_off_is_asked_for_again(stand):
         task.cancel()
     await linking
     stand.check = fine
-    stand.new_linking()
+    stand.linking = stand.new_linking()
 
     stand.store.tidy_accounts()
     await stand.linking.resume()
@@ -200,6 +200,32 @@ async def test_a_try_cores_stop_cut_off_is_asked_for_again(stand):
     assert sum("Send it again" in text for text in stand.said()) == 1
     assert await stand.send(WORD, message_id=304)
     assert set(stand.numbers()) == {1, 2}
+
+
+async def test_a_first_password_that_is_refused_uses_up_no_number(stand):
+    """An older Core, after a rollback, knows number 1 alone."""
+    stand.checked = REFUSED
+    await stand.link_box("ann")
+    stand.checked = Answer("fine", error=False)
+    assert await stand.send("K8!other-one", message_id=305)
+    assert stand.numbers() == {1: "ann@example.org"}
+
+
+async def test_what_was_linked_and_unlinked_is_not_asked_for_again(stand):
+    await stand.link_box("ann")
+    wait = stand.conn.execute("SELECT plain FROM module_link_wait").fetchone()[0]
+    state = json.loads(wait)
+    state["_ask"].pop("done")
+    stand.conn.execute("UPDATE module_link_wait SET plain = ?", (json.dumps(state),))
+    await stand.look(tool="demo_unlink")
+    said = stand.said()
+    await stand.linking.resume()
+    assert stand.said() == said
+
+
+async def test_one_that_is_still_tried_is_not_asked(two):
+    two.store.link("demo", "member", two.store.linked("demo", "member", 2) | {"address": "c@example.org"}, 3)
+    assert set(two.numbers()) == {1, 2}
 
 
 # --- a call ---
@@ -298,6 +324,28 @@ async def test_one_that_fails_does_not_stop_the_other(two):
     assert [row[1] for row in two.log()[-2:]] == ["ok", "failed"]
 
 
+async def test_one_that_breaks_does_not_stop_the_other(two):
+    two.boxes["ann"] = OSError("no room")
+    assert "mail of work" in (await two.look(place="x")).text
+    two.boxes["work"] = OSError("no room")
+    with pytest.raises(ToolRefused, match="did not answer"):
+        await two.look(place="x")
+    assert two.log()[-1][1] == "failed"
+
+
+async def test_what_is_unlinked_is_deleted_before_its_process_is_stopped(two, monkeypatch):
+    """Else a call that comes between the two starts a new one with the password."""
+    there, drop = [], two.hub.drop
+
+    async def dropped(*key):
+        there.append(two.store.linked("demo", "member", 2))
+        await drop(*key)
+
+    monkeypatch.setattr(two.hub, "drop", dropped)
+    await two.look(tool="demo_unlink", account="work@example.org")
+    assert there == [None]
+
+
 async def test_one_that_is_refused_is_unlinked_alone(two):
     two.boxes["work"] = REFUSED
     answer = await two.look(place="x")
@@ -373,6 +421,14 @@ async def test_a_busy_day_is_told_whole(stand):
     text = (await stand.look(new=True)).text
     assert "New in the last 24 hours: 35." in text
     assert "The newest 2 are here, 33 older ones are not shown." in text
+    stand.store.told("run-1", stand.time)
+    assert stand.store.mark("demo", "member", 1).upto == "11.40"
+
+
+async def test_more_than_anybody_counts(stand):
+    await stand.link_box("ann")
+    stand.boxes["ann"] = new(12_000, "11.40")
+    assert "New in the last 24 hours: 9999." in (await stand.look(new=True)).text
     stand.store.told("run-1", stand.time)
     assert stand.store.mark("demo", "member", 1).upto == "11.40"
 

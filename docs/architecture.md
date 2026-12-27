@@ -3896,7 +3896,8 @@ flowchart LR
 - **Linking.** `<id>_link` stays on offer while there is room. The wait keeps the number its password was stored under, so a password sent twice, or one that is refused, concerns that account alone. An account that is linked already is not linked again.
 - **Calling.** Core puts the number before each id of an answer (not for number 1) and takes it away before the module sees it. Each account is asked with a call's 20 seconds. One that fails or is refused says so in its part, and the others answer. They share the length of one answer and one row of the log.
 - **What the module knows:** its own account, and nothing of the others. The model is told the addresses in the person's own turn; the owner's list of modules says only how many ("Anna (2 accounts)").
-- **A further file without a row** is of a try that Core's stop cut off, or of a database set back by a rollback or a restore. Core deletes it at its start, and after a try that was cut off asks for the password again. An older Core sees number 1 alone.
+- **A further file without a row** is of a try that Core's stop cut off, or of a database set back by a rollback or a restore. Core deletes it at its start, and after a try that was cut off asks for the password again.
+- **After a rollback** an older Core sees number 1 alone. It does not run mail 0.4.0, which needs this interface, so mail is off there until the owner adds the older version again; what is linked stays. If the database was not set back with it, a further mailbox that was not unlinked before is there again after the next upgrade.
 
 ### What is new
 
