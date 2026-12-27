@@ -42,8 +42,9 @@ from ..servicebot import (
 )
 from ..signing import canonical_json
 from ..upgrade_job import running as upgrade_running
+from . import keeper
 from .budget import TOKEN_BUDGET, module_lines, modules_part, person_cost
-from .builtin import BUILTINS, LINKS, MODULES_CARD, builtin_lines
+from .builtin import BUILTINS, LINKS, MAIL_KEEP, MODULES_CARD, builtin_lines
 from .bundle import ID, Bundle, BundleRefused, copy_bundle, digest, pinned, read_bundle
 from .card import OWN_MODULES, PROVIDERS, Before, Card, fits
 from .hub import ModuleHub
@@ -869,6 +870,8 @@ class ModuleDesk:
             own = [line for one in sorted(entries) for line in builtin_lines(BUILTINS[one])]
             if person_id == self._by_word:
                 own += builtin_lines(MODULES_CARD)
+            if keeper.KEEPS and MAIL_KEEP.id in modules:
+                own += builtin_lines(MAIL_KEEP)
             part = modules_part([modules[one] for one in sorted(modules)], own=own)
             more = person_cost(search=person_id in self.searchers, modules=part) - TOKEN_BUDGET
             if more > 0:

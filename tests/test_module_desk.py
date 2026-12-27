@@ -466,6 +466,17 @@ async def test_the_budget_counts_the_entry_that_is_being_turned_on(stand, monkey
     assert stand.store.builtins_of("member") == []
 
 
+def test_the_budget_counts_what_core_adds_to_the_mail(stand, monkeypatch):
+    """#986: `mail_keep` comes with the mail module, without a word to the owner's desk."""
+    monkeypatch.setattr(desk_module, "TOKEN_BUDGET", 100)
+    mail, other = (SimpleNamespace(id=one, connect=None, tools={}, hint="") for one in ("mail", "other"))
+    before = [stand.desk._over([one], ["member"])["member"] for one in (mail, other)]
+    monkeypatch.setattr(desk_module.keeper, "KEEPS", True)
+    after = [stand.desk._over([one], ["member"])["member"] for one in (mail, other)]
+    assert after[0] - before[0] > 50
+    assert after[1] == before[1]
+
+
 async def test_the_same_files_again_say_so_and_ask_nothing(stand):
     stand.ask()
     await stand.desk.look()

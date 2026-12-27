@@ -11,6 +11,8 @@ from channelcore import ChannelCore
 from helpers import MEMBER, OWNER, STRANGER, wait_until
 from klepa_core import app, db
 from klepa_core.events import EventLog
+from klepa_core.gatekeeper.outbox import Outbox
+from klepa_core.host.messages import OwnMessages
 from klepa_core.host.supervisor import GatewayState
 from klepa_core.modules.bundle import pinned, read_bundle
 from klepa_core.modules.desk import forbidden_hosts
@@ -200,3 +202,39 @@ async def test_old_calls_go_with_the_days_retention(core_db):
     assert [row[0] for row in conn.execute("SELECT run_id FROM module_call")] == ["run-1"]
     assert conn.execute("SELECT COUNT(*) FROM module_secret_message").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'link_look'").fetchone()[0] == 0
+
+
+def test_the_papers_of_a_mail_are_wired(core_db, monkeypatch):
+    """#986: the question and its answer always; the tool itself only once it is switched on."""
+    cfg, conn, journal = core_db
+    messages = OwnMessages(conn, journal)
+    host = SimpleNamespace(tools=SimpleNamespace(messages=messages))
+    attachments, gatekeeper = SimpleNamespace(), SimpleNamespace()
+    outbox, events = Outbox(conn, None, EventLog(conn)), EventLog(conn)
+    evidence, jobs = SimpleNamespace(conn=conn), SimpleNamespace()
+    for on in (False, True):
+        monkeypatch.setattr(app.keeper, "KEEPS", on)
+        hub = SimpleNamespace(builtins={}, opener=SimpleNamespace())
+        [(name, run)] = app._papers(cfg, conn, host, hub, outbox, events, attachments, gatekeeper, evidence, jobs)
+        whose = run.__self__
+        assert (name, run) == ("mail_papers", whose.run)
+        assert attachments.whose_pressed == whose.pressed
+        assert gatekeeper.on_kept == whose.closed
+        assert whose.chats["member"] == MEMBER
+        assert list(hub.builtins) == (["mail_keep"] if on else [])
+    kept = hub.builtins["mail_keep"].__self__
+    assert (kept.evidence, kept.jobs, kept.whose, kept.opener) == (evidence, jobs, whose, hub.opener)
+    row = conn.execute(
+        "INSERT INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, created_at) "
+        "VALUES (1, 'text', ?, 7, ?, 1, 1)",
+        (MEMBER, MEMBER),
+    ).lastrowid
+    asked = []
+    monkeypatch.setattr(messages, "text", lambda *args, **more: asked.append((args, more)) or "for all")
+    assert kept.said("member", MEMBER, row) == "for all"
+    assert asked == [((MEMBER, 7, MEMBER), {"strict": True})]
+    assert kept.said("member", OWNER, row) is None  # no message of that chat
+    assert kept.said("member", MEMBER, row + 1) is None
+    hub = SimpleNamespace(builtins={}, opener=None)  # no readers on this Mac: nothing can be looked into
+    app._papers(cfg, conn, host, hub, outbox, events, attachments, gatekeeper, evidence, jobs)
+    assert hub.builtins == {}

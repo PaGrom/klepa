@@ -165,6 +165,7 @@ Optional, macOS only. With it, Core reads what people send, in a sandbox: voice 
 | `pdftoppm` | beside `pdftotext` | Poppler's: draws a PDF's page for the model to look at (stage 2c-2). |
 | `pdfseparate` | beside `pdftotext` | Poppler's: copies a PDF's pages out one by one, for a cut (#126). |
 | `pdfunite` | beside `pdftotext` | Poppler's: joins the copied pages into the cut's PDF (#126). |
+| `pdfinfo` | beside `pdftotext` | Poppler's: says whether a PDF from a mail holds a program, before it is kept (#986). |
 | `textutil` | `/usr/bin/textutil` | macOS's: Word, RTF, OpenDocument text and HTML as text. |
 
 The model reads photos and scanned pages, so there is no OCR to set up. A config that still has `ocr_languages`, `tesseract`, `ocrmypdf` or `tessdata` here loads as before: Core logs one line at its start that they do nothing. An upgrade does not remove a `tessdata` folder left in the program folder; it can be deleted.

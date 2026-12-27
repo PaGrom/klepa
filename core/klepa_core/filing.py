@@ -60,7 +60,7 @@ def queue_for(conn: sqlite3.Connection, extraction_id: int, now: float) -> bool:
     if not _dates(conn, str(row["evidence_id"])):
         return False
     age = _age(row["received_at"], now)
-    fresh = row["channel"] == "telegram" and age is not None and age < FRESH_SECONDS
+    fresh = row["channel"] in ("telegram", "mail") and age is not None and age < FRESH_SECONDS
     conn.execute(
         "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at) VALUES (?, ?, ?, 'queued', ?)",
         (extraction_id, row["evidence_id"], int(fresh), now),
@@ -277,7 +277,8 @@ def filing_text(
     receipt may close), each with its items, their periods and reminders and its cancelled items; the loose items the
     sender sees, theirs and the family's (R2.4); the family's names."""
     row = conn.execute(
-        "SELECT f.fresh, e.id, e.space_id, e.authenticated_subject, e.received_at, "
+        "SELECT f.fresh, e.id, e.space_id, e.authenticated_subject, e.received_at, e.channel, "
+        "(SELECT sender FROM mail_paper WHERE evidence_id = e.id) AS mailed_by, "
         "COALESCE(e.label, e.original_name, e.kind) AS name, e.kind FROM filing f "
         "JOIN evidence e ON e.id = f.evidence_id WHERE f.extraction_id = ?",
         (extraction_id,),
@@ -291,8 +292,12 @@ def filing_text(
     now = datetime.now(UTC).timestamp() if now is None else now
     away = held.hidden_from(conn, now, ())  # #1039: a filing writes for everybody
     name = one_line(row["name"], _NAME_CHARS) or row["kind"]
+    who = names.get(sender, sender)
+    came = f"sent by {who}"
+    if row["channel"] == "mail":  # #986: a stranger's paper; only a sender the mail service vouches for is named
+        came = f"came by mail from {row['mailed_by'] or 'a sender nobody vouches for'}, kept by {who}"
     lines = [
-        f"Filing record {row['id']} ({name}), sent by {names.get(sender, sender)}, in the "
+        f"Filing record {row['id']} ({name}), {came}, in the "
         f"{'family' if space == 'shared' else 'personal'} space; {'fresh' if row['fresh'] else 'silent'} filing. "
         f"Today is {today.isoformat()}.",
         "Sent with the words: " + ("; ".join(_words_sent(conn, row, names)) or "none"),

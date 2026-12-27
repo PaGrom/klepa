@@ -32,7 +32,7 @@ from ..host.websearch import MAX_QUERY, REASONS, problem, unhidden
 from ..processing.removal import remove as remove_folder
 from ..processing.sandbox import MODULE_FILE_BYTES, sandbox_available, usage
 from .budget import link_line, modules_part, tool_lines, unlink_line
-from .builtin import BUILTINS, Ask, Builtin, builtin_lines
+from .builtin import BUILTINS, MAIL_KEEP, Ask, Builtin, builtin_lines
 from .bundle import OWN_TOOLS, Bundle, BundleRefused, pinned, read_bundle
 from .files import OUT, FileRefused, empty, prepare, take
 from .link import Linking
@@ -192,7 +192,46 @@ class ModuleHub:
         entries = [BUILTINS[one] for one in self.store.builtins_of(person_id)]
         if self.of_owner is not None and self.of_owner[0] == person_id:
             entries.append(self.of_owner[1])
+        if f"{MAIL_KEEP.id}_keep" in self.builtins and self._own_mail(person_id) is not None:
+            entries.append(MAIL_KEEP)
         return [one for one in entries if all(f"{one.id}_{name}" in self.builtins for name in one.tools)]
+
+    def _own_mail(self, person_id: str) -> Installed | None:
+        """The mail module that came with Klepa, when this person has it with a mailbox linked."""
+        modules = self._usable(person_id)
+        waits = self._waits(person_id, modules)
+        found = (one for one in modules if one.id not in waits and self._hands_over(one, HANDS_OVER[1]))
+        return next(found, None)
+
+    def mail_server(self, person_id: str) -> str:
+        """The host their mailbox is at; "" when there is none."""
+        module = self._own_mail(person_id)
+        linked = None if module is None else self.store.linked(module.id, person_id)
+        return "" if linked is None else linked.get("server", "").rpartition(":")[0]
+
+    async def fetched(self, person_id: str, args: dict[str, Any], target: Path, deadline: float) -> Answer:
+        """Has their mail module bring that file to `target`, for Core itself. `deadline`: by the event loop's clock,
+        for all that is done with it."""
+        module = self._own_mail(person_id)
+        if module is None:
+            raise ToolRefused("Their mailbox is not linked any more.", reason="module link")
+        left = deadline - READ_SECONDS - asyncio.get_running_loop().time()
+        try:
+            answer = await self._answer(module, person_id, HANDS_OVER[1], args, seconds=left, target=target)
+        except ModuleFailed as failed:
+            self.events.log("module_failed", {"module": module.id, "kind": failed.kind})
+            raise ToolRefused(BUSY if failed.kind == "busy" else NO_ANSWER, reason=f"module {failed.kind}") from None
+        if answer.link_refused:
+            raise await self._link_ended(module, person_id)
+        return answer
+
+    async def _link_ended(self, module: Installed, person_id: str) -> ToolRefused:
+        """The service takes what they gave no longer: it opens nothing any more."""
+        self.events.log("module_link_broken", {"module": module.id, "person": person_id})
+        self.store.unlink(module.id, person_id)
+        await self.drop(module.id, person_id)
+        text = f"The link no longer works: the service refused it. Tell the person, and offer {module.id}_link."
+        return ToolRefused(text, reason="module link")
 
     def _is_changed(self, module: Installed) -> bool:
         return self._changed.get(module.id) == module.installed_at
@@ -272,11 +311,7 @@ class ModuleHub:
         if answer.link_refused and module.connect is not None:
             given = checked
             log("error")
-            self.events.log("module_link_broken", {"module": module.id, "person": person_id})
-            self.store.unlink(module.id, person_id)  # it opens nothing any more
-            await self.drop(module.id, person_id)
-            text = f"The link no longer works: the service refused it. Tell the person, and offer {module.id}_link."
-            raise ToolRefused(text, reason="module link")
+            raise await self._link_ended(module, person_id)
         text, short = cut(clean(answer.text), RESULT_CHARS)
         left = self._left(run_id)  # asked again: another call of this turn may have read since; no await until the log
         if left <= 0:
@@ -312,7 +347,7 @@ class ModuleHub:
             if chat_id is None or row_id is None:
                 raise ToolRefused("That works only in answer to a message of the person's.", reason="module message")
             checked = self._checked(tool, entry.tools[name], args)
-            if self._left(run_id) <= 0:
+            if entry is not MAIL_KEEP and self._left(run_id) <= 0:  # it brings nothing to read, and keeps a long one
                 raise ToolRefused(ENOUGH, reason="module share")
             said = await self.builtins[tool](person_id, chat_id, row_id, attempt, checked)
         except ToolRefused:

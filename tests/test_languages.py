@@ -1702,6 +1702,39 @@ def test_a_russian_message_is_cut_into_its_sentences():  # #1031
     assert sentences(said) == ["Берём зелёную плитку.", "Мастер придёт в 10.30, т.е. утром!"]
 
 
+@pytest.mark.parametrize(
+    ("code", "question", "buttons", "told"),
+    [
+        (
+            "ru",
+            "Сохранила из почты: билет «Музей»\nОт кого: «Rail» (отправитель не подтверждён)\n\nДля кого это?",
+            ("Для всех", "Только мне"),
+            "Сохранила для всех: билет «Музей»",
+        ),
+        (
+            "uk",
+            "Зберегла з пошти: квиток «Музей»\nВід кого: «Rail» (відправника не підтверджено)\n\nДля кого це?",
+            ("Для всіх", "Лише мені"),
+            "Зберегла для всіх: квиток «Музей»",
+        ),
+        (
+            "sr",
+            "Sačuvala sam iz pošte: karta „Музей“\nOd koga: „Rail“ (pošiljalac nije potvrđen)\n\nZa koga je ovo?",
+            ("Za sve", "Samo za mene"),
+            "Sačuvano za sve: karta „Музей“",
+        ),
+    ],
+)
+def test_whose_a_paper_of_a_mail_is(code, question, buttons, told):
+    """#986: the question as the person reads it."""
+    locale = load_locale(code)
+    paper = locale.text("mail_paper").format(kind=locale.text("mail_kind_ticket"), name="Музей")
+    sender = locale.text("mail_from_unknown").format(name="Rail")
+    assert locale.text("mail_whose").format(paper=paper, sender=sender) == question
+    assert (locale.text("mail_whose_all"), locale.text("mail_whose_mine")) == buttons
+    assert locale.text("mail_whose_told_all").format(paper=paper) == told
+
+
 def test_the_modules_card_as_the_owner_reads_it():
     """#1144: what is installed, and what a press on an update says."""
     ru = load_locale("ru").service_text

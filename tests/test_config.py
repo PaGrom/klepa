@@ -305,6 +305,7 @@ def test_poppler_cut_tools_sit_beside_pdftotext(make_config, tmp_path):
     assert processing is not None
     assert processing.pdfseparate == tmp_path / "poppler" / "pdfseparate"
     assert processing.pdfunite == tmp_path / "poppler" / "pdfunite"
+    assert processing.pdfinfo == tmp_path / "poppler" / "pdfinfo"
 
 
 def test_the_keys_of_the_ocr_that_is_gone_are_ignored(make_config):

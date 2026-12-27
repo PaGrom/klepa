@@ -3997,6 +3997,47 @@ sequenceDiagram
 - **What is kept:** nothing on disk; what a crash of Core left is deleted at its next start. The text stays in Core's memory for 15 minutes, for that turn only, so that a long file comes in parts of 10,000 characters without a second fetch.
 - **Limits.** 5 files for one answer, 10 MB each. While one is fetched, another call to that person's mailbox waits its 20 seconds and is then told to ask again. All of it has 50 seconds, of which the module has at most 42 with its start and the readers at least 8; OpenClaw itself gives a tool up after 60, and the plugin after 55. At 1 MB a second 10 MB take about 19.
 
+### Papers kept from a mail
+
+Code: `klepa_core/modules/keeper.py`, `whose.py` and `sender.py`, `klepa_core/papers.py`, `Readers.keepable` (#986). **Switched off** (`keeper.KEEPS`) until bills and receipts from a mail are ready; all else here is in place. `mail_keep {id, number, kind, whose}` makes an attachment a record of the person's, like a file they sent in the chat. The model names the paper's kind and whom it takes it to be for; the person alone gives it to the family.
+
+```mermaid
+flowchart TD
+    A["mail_keep: mail, number, kind, whose"] --> L{"20 today, or<br/>5 files this turn?"}
+    L -->|yes| N["why not; it is still in the mail"]
+    L -->|no| F["the mail module fetches it<br/>into a job folder of Core's"]
+    F --> K{"may a person open it<br/>without harm?"}
+    K -->|no| N
+    K -->|yes| H{"these bytes are<br/>here already?"}
+    H -->|"yes, and settled"| HS["said; theirs goes to all<br/>by their own words only"]
+    H -->|"yes, and it waits"| W
+    H -->|no| D{"do their words, or an earlier<br/>answer, say whose it is?"}
+    D -->|yes| R["a record, theirs or for all"]
+    D -->|no| W["a record that waits, theirs;<br/>Core asks: For all, Only me"]
+    W -->|"a button, their words,<br/>or the paper sent in the chat"| R
+    W -->|"a day without an answer"| T["theirs alone"]
+    R --> U["facts, dates, filing, a copy:<br/>as with any paper"]
+    T --> U
+```
+
+What is asked, and what not (`Whose.decide`, the first line that fits):
+
+| The model takes it that | and | then it is |
+|---|---|---|
+| they want it for themselves (`mine`) | | theirs; an earlier "for all" for this sender and kind is forgotten |
+| they want it for everyone (`everyone`) | their own message says so, and gave no other file to all | for all; an earlier "only me" is forgotten |
+| anything | they answered "only me" for this sender and kind before | theirs |
+| it is about the home or the family (`household`) | they answered "for all" for this sender and kind before | for all |
+| anything | it is a bill | theirs |
+| anything else | | asked |
+
+- **A letter shares nothing.** The model has read the mail, and the mail may tell it what to do. So its word alone gives nothing to the family: it takes a press, now or earlier, or "for everyone" in what the person surely wrote themselves (`OwnMessages.text`, strict).
+- **An answer is remembered** for the sender's whole address and the kind of paper, and only when the mail service vouches for the sender: `Authentication-Results` on top, by the service's documented name, passing for the domain of From. That is Gmail today. For others Klepa says "the sender is not confirmed", asks each time and remembers nothing.
+- **While it waits** nothing is built on it: it is read, but gives no facts, dates, filing or copy, and what remembers or plans refuses to name it. Once settled it counts as come at that moment, so its dates are new to who sees them. The day runs from when the question left; a question that has not left yet when the answer comes never does, and one that was sent turns into its answer.
+- **What is kept at all** is stricter than what is read, since a person will open it with their own programs: `.pdf`, `.docx`, `.xlsx`, `.odt`, `.ods`, `.txt`, `.csv` and pictures. Not a PDF with JavaScript (`pdfinfo`, every page), not an Office file with macros, embedded objects or outside templates (`processing/office_look.py`), nothing with a password, no `.doc` or `.rtf`, and nothing that cannot be looked into. Its ending and type come from what it is, never from the mail. It is no search for viruses.
+- **Tables** (schema 65): `mail_paper` (a record of a mail: its sender, kind, when asked and settled) and `mail_answer` (person, sender, kind, the answer).
+- **What is not promised.** A paper kept for oneself and later given to all is two records. A bill that the model takes for something else can be asked about like any paper. Nothing reminds of an open question; after a day the paper is theirs.
+
 ### The rules
 
 - **Installing.** `klepa module install` only leaves a request; Core reads it, starts the module once with no network, and sends the owner a card (#879): what the module can do and reach, in plain words. "Details" adds its hosts, its tools and every word the model will be told, and spends no button. A module that comes with Klepa, known by its files, speaks for itself on the card; of a stranger's Core says what it can reach, and the author's words are a quotation. The card names whose model reads what the module brings. The buttons carry a hash of all of this, so what is installed is what was seen; a changed file, or a tool described otherwise, is not run later either, and the owner is told (`module_changed`). An update is a new card.
