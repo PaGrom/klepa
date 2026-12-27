@@ -720,6 +720,8 @@ OWN_WORDS = (
     *NUMBERED,
     "number",
     "or",
+    "by",
+    "limit",
     "me",
     "you",
     "links",

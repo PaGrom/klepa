@@ -9,6 +9,7 @@ import pytest
 from helpers import MEMBER, OWNER
 from klepa_core import set_before
 from klepa_core.events import EventLog
+from klepa_core.knowledge import Said
 from klepa_core.not_told import NOT_TOLD
 from klepa_core.reminders import Reminders
 from klepa_core.week import Week
@@ -437,6 +438,11 @@ FEE = ("The fee of the dentist is 100 euro", {"field": "number", "what": "fee", 
 SWIMMING = ("Swimming is on 18 January 2027 at 15:30", {"field": "date", "value": "2027-01-18"}, "swimming")
 AT = ("Swimming is at 15:30", {"field": "other", "what": "hour", "value": "15:30"}, "swimming")
 DOSE = ("The dose of ibuprofen is 2 pills", {"field": "number", "what": "dose", "value": "2"}, "ibuprofen")
+PHONE = (
+    "The phone of the plumber is 0176 1234567",
+    {"field": "number", "what": "phone", "value": "0176 1234567"},
+    "plumber",
+)
 STREET = ("The address of the dentist is Ring Street 5", {"field": "address", "value": "Ring Street 5"}, "dentist")
 VET = ("The vet is called Dr. Miller", {"field": "name", "value": "Dr. Miller"}, "vet")
 LETTERED = ("The dentist is in room 7a", {}, "dentist")
@@ -463,6 +469,10 @@ CODE = ("The code of the gate is 4711", {"field": "number", "what": "code", "val
         (DOSE, "ibuprofen 2 pills in the morning and 1 in the evening", "ibuprofen"),
         (DOSE, "take 2 pills of ibuprofen after food", "ibuprofen after food"),
         (DOSE, "2 pills of vitamin D", None),
+        (DOSE, "do not take more than 2 pills of ibuprofen", "ibuprofen"),
+        (DOSE, "ibuprofen, at most 2 pills", "ibuprofen"),
+        (DOSE, "do not forget 2 pills of ibuprofen and the card", "do not forget of ibuprofen and the card"),
+        (PHONE, "call 01761234567 about the sink", "call about the sink"),
         (CODE, "gate code 4711 (or 4712)", "gate"),
         (CODE, "code 4711", ""),
         (STREET, "dentist, Ring Street 5", "dentist"),
@@ -481,6 +491,123 @@ def test_only_what_is_said_of_the_same_thing_goes_and_no_half_is_left(home, fact
     forgets(home, key)
     told = set_before.Unsaid(home[0].conn, "owner", home[0].clock()).left(text, at)
     assert told == (text if left is None else left)
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        ("dentist in room 7 at 9, bring the X-ray", "dentist at 9, bring the X-ray"),
+        (
+            "do not forget the insurance card for the dentist in room 7",
+            "do not forget the insurance card for the dentist",
+        ),
+        ("No milk before the dentist in room 7", "No milk before the dentist"),
+        ("dentist room 7 and then pick up Felix from room 3", "dentist and then pick up Felix from room 3"),
+        ("dentist room 7 bring 20 euro and the insurance card", "dentist bring 20 euro and the insurance card"),
+        ("dentist not in room 7, but at 9", "dentist"),
+    ],
+)
+def test_what_does_not_belong_to_the_number_stays(home, text, left):
+    room = knows(home)
+    at = home[0].ticking.now
+    forgets(home, room)
+    assert set_before.Unsaid(home[0].conn, "owner", home[0].clock()).left(text, at) == left
+
+
+@pytest.mark.parametrize(
+    ("said", "about", "text", "left"),
+    [
+        ("The dentist hurt Felix", "dentist", "take Felix to the dentist at 10", None),
+        ("The dentist hurt Felix", None, "take Felix to the dentist at 10", None),
+        ("The teacher called about Felix", "teacher", "Felix: meet the teacher at 10", None),
+        ("The teacher called about Felix", None, "Felix: call the teacher", None),
+        ("I owe Ann money", "Ann", "give Ann the money", None),
+        ("The parcel is at the post office", "parcel", "send the parcel to Ann from the post office, passport", None),
+        ("I am pregnant", None, "doctor, pregnant", "doctor"),
+        ("My diagnosis is depression", None, "psychiatrist, depression", None),
+        ("The passport of Felix expires in 2027", "passport", "book the holiday 2027", None),
+        ("The passport of Felix expires in 2027", "passport", "tax form 2027, send it", None),
+        ("The code of the gate is 4711", "gate", "flight 4711 to Rome", None),
+        ("Swimming is on 18 January", "swimming", "pay for swimming by 18 January", None),
+        ("Swimming is at 15:30", "swimming", "swimming, pick up Felix at 15:30", None),
+    ],
+)
+@pytest.mark.parametrize("kept", [False, True])
+def test_a_name_and_a_thing_alone_do_not_tell_it(home, said, about, text, left, kept):
+    for name in ("Felix", "Ann"):
+        home[0].conn.execute(
+            "INSERT INTO entity(id, space_id, type, name, created_at, updated_at) "
+            "VALUES (?, 'shared', 'person', ?, 0, 0)",
+            (f"person:{name}", name),
+        )
+    names = tuple(str(row[0]) for row in home[0].conn.execute("SELECT name FROM member"))
+    kind = {"Swimming is on 18 January": ("date", "2027-01-18"), "Swimming is at 15:30": ("other:hour", "15:30")}
+    fact = Said(said, said, *kind.get(said, (None, None)))
+    one = set_before.of_said(fact, () if about is None else (about,), names, kept=kept, persons=("Felix", "Ann"))
+    assert set_before.without(text, one, names) == (text if left is None else left)
+
+
+def keeps_the_ring(home):
+    ring = {"statement": "Owner is giving Member a ring", "quote": "I am giving Member a ring", "about": "ring"}
+    call(home, "remember", ring | {"private": True}, says(home, OWNER, "Only for me: I am giving Member a ring"))
+
+
+def test_a_new_text_does_not_tell_the_others_what_it_was_told_without(home):
+    """ "And milk too" is no word about the ring."""
+    plan = plans(home, "buy bread. Pick up the ring")
+    keeps_the_ring(home)
+    run = says(home, OWNER, "and milk too, please")
+    done = call(home, "plan", {"id": plan["id"], "text": "buy bread and milk. Pick up the ring"}, run)
+    assert done["others_are_told"].startswith("only Member: \u201cbuy bread and milk\u201d")
+    told = comes(home)
+    assert told["Member"][0] == "Reminder: buy bread and milk"
+    assert told["Owner"][0] == "Reminder: buy bread and milk. Pick up the ring"
+
+
+def test_the_same_words_said_again_free_nothing_that_another_keeps(home):
+    room = knows(home)
+    plan = plans(home, "dentist, room 7. Pick up the ring")
+    keeps_the_ring(home)
+    forgets(home, room)
+    run = says(home, OWNER, "it is in room 7 after all")
+    call(home, "plan", {"id": plan["id"], "text": "dentist, room 7. Pick up the ring"}, run)
+    assert "ring" not in comes(home)["Member"][0]
+
+
+def test_naming_the_ring_in_an_order_does_not_free_it_for_the_others(home):
+    plan = plans(home, "buy bread. Pick up the ring")
+    keeps_the_ring(home)
+    run = says(home, OWNER, "first pick up the ring, then buy bread")
+    call(home, "plan", {"id": plan["id"], "text": "Pick up the ring. Buy bread"}, run)
+    assert comes(home)["Member"][0] == "Reminder: Buy bread"
+
+
+def test_a_change_by_who_was_not_told_takes_nothing_from_who_keeps_it(home):
+    plan = plans(home, "dentist. Pick up the ring")
+    keeps_the_ring(home)
+    done = call(
+        home, "plan", {"id": plan["id"], "text": "dentist, bring the card"}, says(home, MEMBER, "add: bring the card")
+    )
+    assert "ring" not in json.dumps(done)
+    told = comes(home)
+    assert told["Member"][0] == "Reminder: dentist, bring the card"
+    assert told["Owner"][0] == "Reminder: dentist, bring the card. Pick up the ring"
+
+
+def test_and_the_number_goes_back_to_its_place(home):
+    room = knows(home)
+    plan = plans(home)
+    run = says(home, OWNER, "The dentist is in room 7, and that is only for me")
+    call(home, "remember", {"statement": "The dentist is in room 7", "quote": "The dentist is in room 7",
+                            "about": "dentist", "private": True}, run)  # fmt: skip
+    call(home, "forget", {"item": room}, run)
+    call(home, "plan", {"id": plan["id"], "text": "dentist, bring the card"}, says(home, MEMBER, "add: bring the card"))
+    told = comes(home)
+    assert told["Member"][0] == "Reminder: dentist, bring the card"
+    assert told["Owner"][0] in (
+        "Reminder: dentist, bring the card. room 7",
+        "Reminder: dentist, room 7, bring the card",
+    )
 
 
 def test_what_another_keeps_is_not_told_by_the_answer_to_a_forget(home):

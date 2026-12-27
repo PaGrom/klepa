@@ -696,7 +696,8 @@ def test_v46_leaves_reminders_and_states_untouched(v45_seeded):
     before = [tuple(row) for row in conn.execute("SELECT * FROM reminder ORDER BY id")]
     states = [tuple(row) for row in conn.execute("SELECT id, state FROM item ORDER BY id")]
     assert db.migrate(conn) == 65
-    assert [tuple(row) for row in conn.execute("SELECT * FROM reminder ORDER BY id")] == before
+    after = [tuple(row) for row in conn.execute("SELECT * FROM reminder ORDER BY id")]
+    assert after == [(*row, None) for row in before]  # and no time of its words yet (#1153)
     last = states[-1][0]
     assert [tuple(row) for row in conn.execute("SELECT id, state FROM item WHERE id <= ? ORDER BY id", (last,))] == (
         states

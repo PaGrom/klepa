@@ -765,6 +765,8 @@ flat = ["stan", "stana", "stanu", "стан", "стана", "стану"]
 house = ["kuća", "kuće", "kući", "kuću", "кућа", "куће", "кући", "кућу"]
 locker = ["ormarić", "ormarića", "ormariću", "ормарић", "ормарића", "ормарићу"]
 number = ["broj", "broja", "broju", "број", "броја", "броју"]
+limit = ["više", "manje", "preko", "najviše", "maksimum", "maks", "више", "мање", "преко", "највише", "максимум", "макс"]
+by = ["do", "pre", "до", "пре"]
 or = ["ili", "или"]
 me = [
     "ja", "mene", "me", "meni", "mi", "mnom", "moj", "moja", "moje", "moji", "mog", "moga", "mojoj", "mom", "mome",
