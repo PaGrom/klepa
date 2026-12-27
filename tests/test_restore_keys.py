@@ -19,7 +19,7 @@ from klepa_core.knowledge import RecordSource, Said
 from klepa_core.privacy import PrivacyJournal, mirror_pending
 from klepa_core.restore import run_cli
 from klepa_core.snapshot import Snapshotter
-from test_restore import T0, dialogue, fact, status
+from test_restore import T0, dialogue, fact, forgotten, status, written
 
 
 @pytest.fixture
@@ -37,7 +37,8 @@ def running(make_config, short_dir, tmp_path):
     events, journal = EventLog(conn), InboundJournal(tmp_path / "journal.db")
     alerts = Alerts(conn, None, events, cfg)
     parts = app._host(cfg, conn, journal, None, Outbox(conn, None, events), alerts, events, "1:a", None, frozenset)
-    yield SimpleNamespace(cfg=cfg, conn=conn, knowledge=parts.tools.knowledge)
+    tools = parts.tools
+    yield SimpleNamespace(cfg=cfg, conn=conn, knowledge=tools.knowledge, forgetting=tools.forgetting)
     journal.close()
     conn.close()
 
@@ -74,6 +75,23 @@ def test_what_was_forgotten_after_the_snapshot_stays_forgotten_after_a_restore(r
     after = db.connect(cfg.core_db_path)
     assert (status(after, forgotten), status(after, back)) == ("hidden", "extracted")
     after.close()
+
+
+def test_a_line_forgotten_after_the_snapshot_does_not_come_back_into_the_notes(running):
+    """#1031 with #1131: the journal has the line's print by its own key, and the restore looks for it by the same."""
+    cfg = running.cfg
+    agent = f"m{running.conn.execute("SELECT k FROM member_mask WHERE person_id = 'owner'").fetchone()[0]}"
+    tiles, sofa = '- 14:10 "We take the green tiles."\n', '- 14:12 "The sofa is broken."\n'
+    note = written(running, f"# 2026-12-25\n{tiles}{sofa}", agent)
+    snapshots = Snapshotter(cfg, load_key(cfg.signing_key_path), clock=lambda: T0)
+    folder = snapshots.root / snapshots.take().name
+    running.forgetting.held = lambda: False  # no talk is going
+    forgotten(running, running.forgetting, "green tiles")
+    assert note.read_text() == f"# 2026-12-25\n{sofa}"
+    note.unlink()  # as on a new Mac: the notes come out of the snapshot, the line with them
+    code, said = restored(running, folder, ["yes"])
+    assert code == 0, said
+    assert note.read_text() == f"# 2026-12-25\n{sofa}"
 
 
 def old_entry(running, item="fact:k1", action="hide"):
