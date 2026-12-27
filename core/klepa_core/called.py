@@ -183,40 +183,60 @@ def says_for_all(said: str) -> bool:
     return any(phrase in spoken for phrase in _for_all())
 
 
-APART = 3  # words between "our" and "list": "our big shopping list", "a list for the family"
+APART = 2  # "our shopping list", but not "our doctor has sent a list"
 
 
-def _listed(name: str) -> tuple[str, ...]:
-    """The words, or beginnings of words, of one of the lists every locale has."""
-    return tuple(_folded(word) for code in available_locales() for word in getattr(load_locale(code), name))
+class _Listing(NamedTuple):
+    """How one language puts a thing before the family (#1169)."""
+
+    phrases: tuple[str, ...]
+    ours: frozenset[str]
+    lists: frozenset[str]
+    plain: frozenset[str]  # with `ours` and `lists`, all a title may say that tells no more than "a list"
+    nots: frozenset[str]
+    but: frozenset[str]  # "do not forget" is no refusal
 
 
-_list_words = functools.cache(_listed)
+@functools.cache
+def _listings() -> tuple[_Listing, ...]:
+    def words(given: Sequence[str]) -> frozenset[str]:
+        return frozenset(_folded(word) for word in given)
+
+    return tuple(
+        _Listing(tuple(f" {' '.join(_words(phrase))} " for phrase in one.for_family),
+                 *map(words, (one.ours, one.lists, one.list_words, one.nots, one.forgetting)))
+        for one in map(load_locale, available_locales())
+    )  # fmt: skip
+
+
+def _refuses(words: Sequence[str]) -> bool:
+    """Whether a clause says no, in any language: "not on our list", but not "do not forget"."""
+    nots = frozenset().union(*(one.nots for one in _listings()))
+    but = frozenset().union(*(one.but for one in _listings()))
+    return any(word in nots and not but & set(words[nth + 1 : nth + 3]) for nth, word in enumerate(words))
 
 
 def says_family(said: str) -> bool:
-    """#1169: whether what a person said puts a thing before the whole family: "for everyone", "us both", "for both", or
-    a list that is called the family's. What they mean by it the model judges."""
-    spoken = f" {' '.join(_words(_unlinked(said)))} "
-    both = (f" {' '.join(_words(phrase))} " for code in available_locales() for phrase in load_locale(code).for_both)
-    if says_for_all(said) or called_all(said) or any(phrase in spoken for phrase in both):
-        return True
+    """#1169: whether what a person said puts a thing before the whole family: "for us", "for both", or a list that is
+    called the family's. Clause by clause, so a "not" is heard. What they mean by it the model judges."""
     for clause in _CLAUSE_OF_TEXT.split(_unlinked(said)):
         words = _words(clause)
-        ours = [nth for nth, word in enumerate(words) if word.startswith(_list_words("ours"))]
-        lists = [nth for nth, word in enumerate(words) if word.startswith(_list_words("lists"))]
-        if any(abs(one - other) <= APART for one in ours for other in lists):
-            return True
+        if _refuses(words):
+            continue
+        spoken = f" {' '.join(words)} "
+        for one in _listings():
+            near = any(
+                word in one.ours and one.lists & set(words[nth + 1 : nth + 1 + APART]) for nth, word in enumerate(words)
+            )
+            if near or any(phrase in spoken for phrase in one.phrases):
+                return True
     return False
 
 
 def is_plain_list(title: str) -> bool:
     """Whether a title says "a list" of the family or the home, and of nothing in particular: no packing list."""
-    words = _words(title)
-    known = _list_words("ours") + _list_words("lists")
-    return any(word.startswith(_list_words("lists")) for word in words) and all(
-        word.startswith(known) or word in _list_words("list_words") for word in words
-    )
+    words = set(_words(title))
+    return any(words & one.lists and words <= one.ours | one.lists | one.plain for one in _listings())
 
 
 @functools.cache

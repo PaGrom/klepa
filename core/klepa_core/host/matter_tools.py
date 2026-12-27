@@ -1750,19 +1750,17 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     before = one_space.item_there(box, caller, params.get("id"))
     for_all = bool(params.get(family_list.FLAG)) and caller.filing is None
     params = {name: value for name, value in params.items() if name != family_list.FLAG}
-    if for_all and params.keys() == {"id"} and not family_list.said_so(box, caller):
-        raise ToolRefused(tools.NOT_THEIR_WORD)
-    if for_all and family_list.wanted(box, params) and family_list.said_so(box, caller):
-        thing, made = family_list.the_list(box, caller)
-        try:
-            answer = _planned(box, caller, params | {"matter": f"m{thing}"})
-        finally:
-            if made:
-                family_list.drop_if_empty(box.conn, thing)
+    row = _item_row(box, caller, params["id"]) if for_all and "id" in params else None
+    stays = _stays_put(box, caller, params, row) if for_all else None
+    answer: Any
+    if row is not None and stays is not None and params.keys() == {"id"}:  # nothing else is asked
+        answer = {"status": "not moved", "id": f"i{row['id']}", "say": stays.removeprefix(". ") or "The family sees it"}
+    elif stays is None and for_all:
+        answer = _on_the_list(box, caller, params)
     else:
         answer = _planned(box, caller, params)
     if caller.filing is None:
-        answer = _who_sees(box, caller, params, answer, for_all)
+        answer = _who_sees(box, caller, params, answer, stays)
     if _has_a_guess(answer.get("item", {})):
         answer = answer | {"say": f"{answer.get('say', '')}. {EXPECTED}".removeprefix(". ")}
     if caller.filing is not None or answer.get("status") not in ("planned", "changed") or "id" not in answer:
@@ -1774,21 +1772,46 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     }
 
 
-def _who_sees(box: ToolBox, caller: Caller, params: dict[str, Any], answer: Any, for_all: bool) -> Any:
-    """#1169: every answer about an item says who sees it. When that is the person alone and they spoke of the family,
-    it says how the item gets there; when only the model did, that it did not."""
-    if "id" not in answer or not str(answer["id"]).startswith("i"):
+def _stays_put(box: ToolBox, caller: Caller, params: dict[str, Any], row: sqlite3.Row | None) -> str | None:
+    """#1169: why a call with `for_everyone` leaves the item's place as it is, in words for the answer; None when Core
+    puts it on the family's list. The place is the call's to name (`matter`); private wins."""
+    if row is not None and _in_family(box, row):
+        return ""
+    if params.get("private") or family_list.right_now(params):
+        return ""
+    if params.get("matter") is not None:
+        thing = _open_matter(box, caller, params["matter"])
+        return "" if thing["space_id"] == "shared" else family_list.PRIVATE
+    if not family_list.said_so(box, caller):
+        return family_list.UNSAID
+    return None if row is None else family_list.stays(box, caller, row)
+
+
+def _on_the_list(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    thing, made = family_list.the_list(box, caller)
+    try:
+        answer = _planned(box, caller, params | {"matter": f"m{thing}"})
+        return family_list.named(box, answer, thing, made)
+    finally:
+        if made:
+            family_list.drop_if_empty(box.conn, thing)
+
+
+def _who_sees(box: ToolBox, caller: Caller, params: dict[str, Any], answer: Any, stays: str | None) -> Any:
+    """#1169: every answer about an item says who sees it. When that is the person alone, it says too why the family
+    does not (`stays`), or how the item gets there if their words ask for that."""
+    if not re.fullmatch(r"i\d+", str(answer.get("id"))):
         return answer
-    seen = _item_seen_by(box, caller, int(str(answer["id"])[1:]))
-    answer = answer | {"seen_by": seen}
-    if seen != ALONE or params.get("private") or not family_list.wanted(box, {"id": answer["id"]}):
+    row = box.conn.execute("SELECT * FROM item WHERE id = ?", (int(answer["id"][1:]),)).fetchone()
+    answer = answer | {"seen_by": _item_seen_by(box, caller, int(row["id"]))}
+    if answer["seen_by"] != ALONE or params.get("private") or answer["status"] == "not moved":
         return answer
-    if answer["status"] == "already there":
-        more = family_list.THERE if for_all and family_list.said_so(box, caller) else ""
-    elif for_all:
-        more = family_list.UNSAID
-    else:
-        more = family_list.SPOKEN if family_list.said_so(box, caller, back=False) else ""
+    more = stays or ""
+    if stays is None and answer["status"] == "already there":  # with or without `for_everyone`
+        said = family_list.said_so(box, caller)
+        more = (family_list.stays(box, caller, row) or family_list.THERE) if said else ""
+    elif stays is None and not family_list.right_now(params) and family_list.said_so(box, caller):
+        more = "" if family_list.stays(box, caller, row) else family_list.SPOKEN
     return answer | {"say": f"{answer.get('say', '')}{more}".removeprefix(". ")} if more else answer
 
 
@@ -3184,9 +3207,10 @@ PLAN_TOOL = Tool(
         },
         "for_everyone": {
             "type": "boolean",
-            "description": "true when their words put it on the family's or our list, or say it is for us, for both or "
-            "for all: then the family sees it, on the list named by matter, else on the family's own. Else only they "
-            "and whom it reminds see it; seen_by tells, never say more",
+            "description": "true when this message puts it on the family's or our list, or says it is for us, for both "
+            "or for all: the family then sees it. Look in matters first: a list of theirs that fits goes in matter; "
+            "without one Core takes the family's own. Else only they and whom it reminds see it. seen_by tells who "
+            "does: never say more",
         },
         "again": {"type": "boolean"},
         "night": {"type": "boolean"},
@@ -3791,7 +3815,7 @@ MATTER_TOOL = Tool(
     {
         "id": {"type": "string"},
         "title": {"type": "string", "description": "One line, in the person's language"},
-        "notes": {"type": "string", "description": "What to know of it; a to-do is no note but an item (plan)"},
+        "notes": {"type": "string", "description": "What to know of it; one to-do is an item (plan), not a note"},
         "records": {"type": "array", "items": {"type": "string"}},
         "private": {
             "type": "boolean",

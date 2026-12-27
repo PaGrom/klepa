@@ -802,10 +802,12 @@ class Locale:
     asking: tuple[str, ...] = ()  # #786: how the words that ask for a reminder begin
     for_all: tuple[str, ...] = ()  # #802: phrases that say a fact is for everyone
     anyones: tuple[str, ...] = ()  # #937: phrases that end a thing for whoever it is
-    for_both: tuple[str, ...] = ()  # #1169: more phrases that say a thing is the family's
-    ours: tuple[str, ...] = ()  # how the words begin that call a list the family's
-    lists: tuple[str, ...] = ()  # how the words for a list begin
+    for_family: tuple[str, ...] = ()  # #1169: phrases that say a thing is the family's
+    ours: tuple[str, ...] = ()  # the words that call a list the family's
+    lists: tuple[str, ...] = ()  # the words for a list
     list_words: tuple[str, ...] = ()  # the other words of a title that tell no more than "a list"
+    nots: tuple[str, ...] = ()  # the words of a "no"
+    forgetting: tuple[str, ...] = ()  # and those after which it is none: "do not forget"
     asks: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #832: by `ASKS`
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
@@ -1170,10 +1172,12 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         asking=tuple(names.get("asking") or []),
         for_all=tuple(names.get("for_all") or []),
         anyones=tuple(names.get("anyones") or []),
-        for_both=tuple(names.get("for_both") or []),
+        for_family=tuple(names.get("for_family") or []),
         ours=tuple(names.get("ours") or []),
         lists=tuple(names.get("lists") or []),
         list_words=tuple(names.get("list_words") or []),
+        nots=tuple(names.get("nots") or []),
+        forgetting=tuple(names.get("forgetting") or []),
         asks={key: tuple(asks.get(key) or []) for key in ASKS},
         counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )

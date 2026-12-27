@@ -332,12 +332,15 @@ asking = ["remind", "nudge", "ping", "notif"]
 for_all = ["for everyone", "for everybody", "for all", "for us", "for both of us", "for the whole family", "for the family", "for our family", "with everyone", "with everybody", "with the family", "let everyone know", "let everybody know", "everyone should know", "so everyone knows", "tell everyone", "make it shared"]
 # whoever a thing is for: a removal said so takes another member's too (#937)
 anyones = ["for anyone", "for anybody", "for any of us", "for either of us"]
-# the family's list (#1169): for_both, more phrases that say a thing is the family's; ours and lists, how the words
-# begin that call a list the family's; list_words, the other words of a title that tell no more than "a list"
-for_both = ["for both", "for the two of us"]
+# the family's list (#1169), whole words in every form: for_family, phrases that say a thing is the family's; ours and
+# lists, the words that call a list the family's, and those for a list; list_words, the other words of a title that tell
+# no more than "a list"; nots and forgetting, the words of a "no", and those after which it is none ("do not forget")
+for_family = ["for everyone", "for everybody", "for all of us", "for us", "for both", "for both of us", "for the two of us", "for the whole family", "for the family", "for our family", "so we both see", "so everyone sees", "list for the family", "list of the family"]
 ours = ["family", "our", "shared", "common", "joint"]
-lists = ["list"]
-list_words = ["to", "do", "todo", "the", "a", "of", "for", "s", "and", "task", "tasks", "chore", "chores", "thing", "things", "household", "home", "house"]
+lists = ["list", "lists", "todo", "todos", "chores", "tasks", "dos", "do"]
+list_words = ["to", "the", "a", "of", "for", "s", "and", "things", "household", "home", "house", "everyone", "us", "both"]
+nots = ["not", "don", "dont", "never", "without", "isn", "doesn"]
+forgetting = ["forget"]
 
 # whether what a person said asks for a reminder of somebody they do not name ("remind her now too", #832; with asking
 # of names): whole words or phrases, but past and noun, which are how a word begins
