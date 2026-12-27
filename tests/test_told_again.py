@@ -121,7 +121,7 @@ def test_what_no_person_had_forgotten_is_not_called_forgotten(mem):  # noqa: F81
     """Their own copy also goes when they open the fact to everyone; nobody asked to forget it."""
     told(mem, "typed")
     key = call(mem, "remember", OPERATION | {"private": True})["fact"][5:]
-    mem[0].conn.execute("UPDATE fact SET status = 'hidden' WHERE key = ?", (key,))
+    mem[0].knowledge.drop_own("owner", [key])
     later(mem)
     assert call(mem, "remember", OPERATION | {"message": 12}, run_id="run-2")["status"] == "remembered"
 
@@ -226,6 +226,16 @@ def test_kept_twice_the_rest_of_the_second_message_is_the_familys(mem, how):  # 
     assert call(mem, "remember", GUESTS | named, run_id="run-2")["space"] == "shared"
 
 
+def said_in(stand, key):
+    """Each way it was said, and in which message."""
+    return [
+        tuple(row) for row in stand[0].conn.execute(
+            "SELECT s.statement, s.field_value, s.message_id FROM keeping_said s JOIN keeping k ON k.id = s.keeping_id "
+            "WHERE k.fact_key = ? ORDER BY s.rowid", (key[5:],),
+        )
+    ]  # fmt: skip
+
+
 def versions(stand, key):
     return (
         stand[0]
@@ -247,7 +257,8 @@ def test_only_another_message_is_written_down(mem):  # noqa: F811
     for _ in range(2):
         assert call(mem, "remember", other | {"private": True}, run_id="run-3")["status"] == "same"
     said = (OPERATION["statement"], "2027-03-14")
-    assert [tuple(row) for row in versions(mem, key)] == [(1, *said, 12), (2, *said, 15), (3, *said, 31)]
+    assert [tuple(row) for row in versions(mem, key)] == [(1, *said, 12)]
+    assert said_in(mem, key) == [(*said, 12), (*said, 15), (other["statement"], "--03-14", 31)]
 
 
 def test_what_the_family_says_twice_is_written_once(mem):  # noqa: F811
@@ -271,14 +282,14 @@ def test_a_paper_that_says_otherwise_still_does_when_they_say_it_again(mem):  # 
     beside = conn.execute(
         "SELECT now.version FROM fact JOIN fact now ON now.id = fact.conflict_with WHERE fact.key = 'paper'"
     ).fetchone()
-    assert beside[0] == 2
+    assert beside[0] == 1
 
 
 def test_a_yearly_day_kept_twice_stays_yearly(mem):  # noqa: F811
     words = "I have an operation on 14 March every year"
     fact = OPERATION | HER_DAY | {"quote": words, "repeat": "yearly"}
-    key, _ = twice(mem, "typed", fact, words, f"again: {words}")
-    repeats = mem[0].conn.execute("SELECT repeat FROM fact WHERE key = ?", (key[5:],)).fetchall()
+    twice(mem, "typed", fact, words, f"again: {words}")
+    repeats = mem[0].conn.execute("SELECT repeat FROM keeping_said").fetchall()
     assert [row[0] for row in repeats] == ["yearly", "yearly"]
 
 
@@ -381,10 +392,10 @@ def test_what_their_word_took_from_a_family_paper_is_still_of_that_paper(mem):  
         if said_too:
             turn(mem, OWNER, "run-b", "Only for me: I have an operation on 14 March", 15)
             call(mem, "remember", OPERATION | {"private": True}, run_id="run-b")
-            assert len(versions(mem, "fact:" + key)) == 2
+            assert len(versions(mem, "fact:" + key)) == 2  # her own word now: no new reading takes it away
         assert box.knowledge._told_by_quote(row, "member")
         assert only_without_it(box.conn, "owner", before, after)
-    box.conn.execute("UPDATE fact SET status = 'hidden' WHERE key = ? AND superseded_by IS NULL", (key,))
+    box.knowledge.forget(["personal:owner"], "owner", f"fact:{key}")
     assert not box.knowledge._told_by_quote(row, "member")
     assert not only_without_it(box.conn, "owner", before, after)
 

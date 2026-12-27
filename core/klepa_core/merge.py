@@ -31,6 +31,7 @@ _REFERENCES = (
     ("draft_page", "evidence_id"),
     ("document_version", "evidence_id"),
     ("fact", "source_evidence_id"),
+    ("keeping_said", "evidence_id"),  # #1104: what somebody keeps to themselves out of it
     ("extraction", "evidence_id"),
     ("filing", "evidence_id"),  # bills PR 2a (#593.1): a document's filing, and the period its receipt closed
     ("item_done", "evidence"),
