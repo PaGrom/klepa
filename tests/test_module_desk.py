@@ -120,11 +120,13 @@ class Stand:
     async def press(self, label):
         """As the service bot does it: the message's buttons are spent first."""
         action = self.buttons()[label]
-        if label == "Details":
-            return await self.desk.pressed(action)
-        card = action.rsplit(":", 1)[0] + "%"
-        self.conn.execute("UPDATE button_action SET used_at = 't' WHERE action LIKE ?", (card,))
-        return await self.desk.pressed(action)
+        if label != "Details":
+            card = action.rsplit(":", 1)[0] + "%"
+            self.conn.execute(
+                "UPDATE button_action SET used_at = 't' WHERE action LIKE ? AND action NOT LIKE '%:more'", (card,)
+            )
+        text, _ = await self.desk.pressed(action)
+        return text
 
     def requests(self):
         return sorted(path.name for path in (self.store.root / "_requests").iterdir())
@@ -364,7 +366,7 @@ async def test_a_press_that_core_did_not_finish_is_told(stand):
 
 
 async def test_a_press_on_a_request_that_is_gone_says_so(stand):
-    assert "again" in await stand.desk.pressed(f"module:{'0' * 16}:{'0' * 64}:all")
+    assert "again" in (await stand.desk.pressed(f"module:{'0' * 16}:{'0' * 64}:all"))[0]
 
 
 async def test_running_instances_stop_before_an_update_or_a_removal(stand):

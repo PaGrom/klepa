@@ -1700,3 +1700,22 @@ def test_a_russian_message_is_cut_into_its_sentences():  # #1031
 
     said = "Берём зелёную плитку. Мастер придёт в 10.30, т.е. утром!"
     assert sentences(said) == ["Берём зелёную плитку.", "Мастер придёт в 10.30, т.е. утром!"]
+
+
+def test_the_modules_card_as_the_owner_reads_it():
+    """#1144: what is installed, and what a press on an update says."""
+    ru = load_locale("ru").service_text
+    assert ru("module_list_button") == "Модули"
+    assert ru("module_list") == "🧩 Модули Клепы"
+    assert ru("module_does_mail_files") == (
+        "Клепа находит и читает письма и открывает файлы из них, когда её об этом просят."
+    )
+    assert ru("module_does_weather") == "Клепа смотрит прогноз погоды для места, о котором спросили."
+    assert ru("module_does_links") == "Клепа смотрит, что по ссылке, которую ей прислали, и рассказывает."
+    assert ru("module_list_on", people="Анна, Пётр") == "Включено: Анна, Пётр"
+    assert ru("module_list_off") == "Выключено у всех"
+    assert ru("module_list_more_button", title="Почта") == "Подробнее: Почта"
+    assert ru("module_list_can_add") == "Можно добавить:"
+    assert ru("module_list_add_button", title="Погода") == "Добавить: Погода"
+    assert ru("module_updated", title="Почта") == "Готово. Почта: обновлено."
+    assert ru("module_card_now_mail_file") == "Теперь Клепа может открыть файл из письма, когда ты о нём спросишь."
