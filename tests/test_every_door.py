@@ -185,9 +185,10 @@ def test_what_their_word_only_touches_is_named_and_stays_theirs(mem):  # noqa: F
 
 def before_the_table(conn):
     """The database as schema 62 left it: the facts, and the versions of #1090 for each message."""
-    for table in ("keeping_said", "keeping"):
+    later = [made.split()[2] for made in reversed(db.SCHEMA_V65) if made.startswith("CREATE TABLE")]
+    for table in ("keeping_said", "keeping", *later):
         conn.execute(f"DROP TABLE {table}")
-    conn.execute("DELETE FROM schema_version WHERE version = 64")
+    conn.execute("DELETE FROM schema_version WHERE version >= 64")
 
 
 @pytest.mark.parametrize("door", ["turn message", "turn letter", "reading letter"])
@@ -198,7 +199,7 @@ def test_what_stood_in_the_facts_is_held_after_the_migration(mem, state, door): 
     for step in steps:
         nora.do(step)
     before_the_table(mem[0].conn)
-    assert db.migrate(mem[0].conn) == 64
+    assert db.migrate(mem[0].conn) == 65
     nora.tells_again(door, KEPT | DAY | IN_OTHER_WORDS)
     assert the_family_knows(mem) == (
         set() if door.partition(" ")[2] in STATES[state][1] else {"Something awaits her in March"}

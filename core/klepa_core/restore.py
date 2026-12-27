@@ -44,6 +44,7 @@ from .merge import resolve
 from .own_voice import make_theirs
 from .privacy import MIRROR_SUBDIR, ZERO, PrivacyJournal, entry_hash, mirror_name, read_mirror, verify_entry
 from .reminders import restart_repeats, skip_through
+from .rounds import store as rounds
 from .search import index_names, index_pages
 from .signing import verify
 from .snapshot import DOCUMENTS_SUBDIR, SnapshotError, verify_snapshot
@@ -642,6 +643,7 @@ def _restore_db(
             # #1031: what was forgotten after the snapshot is not known here, so no day of before becomes a note
             conn.execute("DELETE FROM host_setting WHERE key LIKE 'day_notes_from:%'")
             conn.execute("UPDATE day_note SET state = 'cancelled', ended_at = ? WHERE lines IS NULL", (now,))
+            rounds.after_restore(conn, now)  # #638: nobody has the mode until they turn it on again
             # the gateway's sessions hold turns from after the snapshot: forgotten before anything is served
             conn.execute(
                 "INSERT INTO host_setting(key, value) VALUES (?, ?) "
