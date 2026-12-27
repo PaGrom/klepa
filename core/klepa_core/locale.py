@@ -105,6 +105,7 @@ TEXT_KEYS = (
     "skipped",  # #323: what waited through a long pause is not answered
     "original_failed",
     "forget_unsure",
+    "day_notes_notice",
     "forget_many",  # #627: more lines of a forgotten thing in the notes than go by themselves
     "forget_many_button",
     "migrated_by",

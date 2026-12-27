@@ -6,7 +6,17 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from klepa_core.events import EventLog
-from klepa_core.host.websearch import DAY_LIMIT, LOG_DAYS, REASONS, RUN_LIMIT, WebSearches, problem, unhidden
+from klepa_core.host.websearch import (
+    DAY_LIMIT,
+    LOG_DAYS,
+    MONTH_DAYS,
+    REASONS,
+    RUN_LIMIT,
+    WORDS_DAYS,
+    WebSearches,
+    problem,
+    unhidden,
+)
 from test_tools import NOW
 
 ZONE = ZoneInfo("Europe/Berlin")  # NOW is Fri 2027-01-15 09:00 there
@@ -143,7 +153,7 @@ def test_the_same_call_with_other_words_is_refused(scene):
     assert [(row["query"], row["refused"]) for row in rows(scene)] == [("weather", None), (None, "digits")]
 
 
-def test_the_thirty_first_of_a_day_is_refused(scene):
+def test_more_than_a_persons_day_is_refused(scene):
     ask = scene.searches.ask
     assert all(ask("member", f"run-{n // 3}", f"call-{n}", "weather") is None for n in range(DAY_LIMIT))
     assert ask("member", "run-x", "call-x", "weather") == "day_limit"
@@ -162,9 +172,66 @@ def test_the_sixth_of_a_run_is_refused(scene):
     assert ask("member", "run-2", "call-x", "weather") is None
 
 
-def test_the_log_is_forgotten_after_thirty_days(scene):
-    scene.searches.ask("member", "run-1", "call-1", "old")
+def month_of(scene, number):
+    return WebSearches(scene.conn, EventLog(scene.conn), zone=ZONE, month=number, clock=scene.searches.clock)
+
+
+def test_the_month_is_one_for_the_household(scene):
+    searches = month_of(scene, 3)
+    assert searches.ask("member", "run-1", "bad", "parcel 1234567") == "digits"  # a refused one takes no place
+    for day, person in enumerate(("member", "owner", "member")):
+        scene.clock.now = NOW + day * DAY
+        assert searches.ask(person, f"run-{day}", "call", "weather") is None
+    assert searches.in_month() == 3
+    assert searches.ask("owner", "run-x", "call-x", "weather") == "month_limit"
+    assert searches.ask("member", "run-y", "call-y", "weather") == "month_limit"
+    assert searches.in_month() == 3
+
+
+def test_what_was_used_comes_back_day_by_day(scene):
+    searches = month_of(scene, 2)
+    assert searches.ask("member", "run-0", "call", "weather") is None
     scene.clock.now = NOW + DAY
+    assert searches.ask("member", "run-1", "call", "weather") is None
+    scene.clock.now = NOW + MONTH_DAYS * DAY - 1
+    searches.forget_old()  # what still counts is not dropped
+    assert searches.ask("member", "run-2", "call", "weather") == "month_limit"
+    assert "from 2027-02-15 09:00." in searches.reason("month_limit")  # 31 days after the first one
+    scene.clock.now += 1
+    assert searches.ask("member", "run-3", "call", "weather") is None
+    assert searches.ask("member", "run-4", "call", "weather") == "month_limit"
+    assert "from 2027-02-16 09:00." in searches.reason("month_limit")
+
+
+def test_the_minute_it_names_is_never_too_early(scene):
+    searches = month_of(scene, 1)
+    scene.clock.now = NOW + 30
+    assert searches.ask("member", "run-0", "call", "weather") is None
+    assert "from 2027-02-15 09:01." in searches.reason("month_limit")
+
+
+def test_a_smaller_month_names_the_day_it_has_room_again(scene):
+    """The owner lowered the number: more were made than it allows now."""
+    for day in range(4):
+        scene.clock.now = NOW + day * DAY
+        assert scene.searches.ask("member", f"run-{day}", "call", "weather") is None
+    fewer = month_of(scene, 2)
+    assert fewer.ask("member", "run-x", "call", "weather") == "month_limit"
+    assert "from 2027-02-17 09:00." in fewer.reason("month_limit")  # the third of four has to go too
+
+
+def test_the_words_go_before_the_count(scene):
+    scene.searches.ask("member", "run-1", "call-1", "older")
+    scene.searches.ask("member", "run-1", "call-2", "old")
+    scene.clock.now = NOW + WORDS_DAYS * DAY + 1
+    assert scene.searches.forget_old() == 0
+    assert [row["query"] for row in rows(scene)] == [None, None]
+    assert scene.searches.in_month() == 2
+
+
+def test_the_log_is_forgotten_after_its_days(scene):
+    scene.searches.ask("member", "run-1", "call-1", "old")
+    scene.clock.now = NOW + 5 * DAY
     scene.searches.ask("member", "run-2", "call-2", "newer")
     scene.clock.now = NOW + LOG_DAYS * DAY + 1
     assert scene.searches.forget_old() == 1
@@ -186,7 +253,7 @@ def test_a_search_is_known_as_long_as_the_session_it_was_made_in(scene):
 
 def test_every_reason_is_a_line_for_the_model():
     assert set(REASONS) == {
-        "empty", "long", "stand_in", "email", "digits", "changed", "day_limit", "run_limit", "off",
+        "empty", "long", "stand_in", "email", "digits", "changed", "day_limit", "month_limit", "run_limit", "off",
     }  # fmt: skip
     assert all(reason.isascii() and reason.endswith(".") and len(reason) <= 200 for reason in REASONS.values())
 

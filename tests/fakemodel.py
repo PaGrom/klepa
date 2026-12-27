@@ -171,8 +171,8 @@ class FakeModel:
         self.script: Callable[[Request], Say | Call | Calls | Fail] = echo
         self.held: Callable[[Request], bool] | None = None  # a request waits while this is true of it
         self.answer_probes = True  # the gate's model probe gets "OK" whatever the script says for people
-        # what each answer says its prompt took: a high count puts the session near compaction, so OpenClaw runs the
-        # memory flush before the next turn (#494 part C; the spike's way, as a flush by transcript size aborts)
+        # what each answer says its prompt took: a high count puts the session near compaction, where OpenClaw
+        # would have its memory flush, were it on (#1031), and a higher one makes it shorten the talk
         self.prompt_tokens = 10
         self.call_ids: Callable[[int], str] = lambda n: f"call_{n}_{int(time.time() * 1000)}"
         self.own_ids_only = False  # as OpenAI: a request whose tool calls bear an id it never gave is refused (#815)

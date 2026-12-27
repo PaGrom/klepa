@@ -12,6 +12,7 @@ from helpers import MEMBER, OWNER, reader_of, record
 from klepa_core.daynotes import DayNotes
 from klepa_core.events import EventLog
 from klepa_core.forgetting import Forgetting
+from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.instruction import day_instruction
 from klepa_core.host.messages import OwnMessages
 from klepa_core.host.tools import ToolRefused
@@ -580,6 +581,96 @@ def test_with_nobody_named_nothing_happens(day):
     day.step(3)
     assert (day.rows(), day.reader.current) == ([], None)
     assert not day.conn.execute("SELECT 1 FROM host_setting WHERE key LIKE 'day_notes%'").fetchall()
+
+
+# ---- the one-time notice, when it is on ----------
+@pytest.fixture
+def telling(day):
+    """What is sent, and Telegram's word on it."""
+    outbox = Outbox(day.conn, None, EventLog(day.conn), bot="family")
+    day.notes.notice = lambda person, key: outbox.enqueue_text(key, CHATS[person], "NOTICE")
+
+    def evening(when, state="CONFIRMED"):
+        day.now[0] = at(when)
+        asyncio.run(day.notes.tell(when[:10]))
+        day.conn.execute(
+            "UPDATE outbound SET state = ?, updated_at = ? WHERE state = 'PENDING'",
+            (state, datetime.fromtimestamp(at(when), ZONE).isoformat()),
+        )
+        return [tuple(row) for row in day.conn.execute("SELECT chat_id, state FROM outbound ORDER BY id")]
+
+    return evening
+
+
+def test_who_is_to_be_told_has_no_note_before_and_is_told_once(day, telling):
+    day.say("2026-12-24 14:00", "We take the green tiles.")
+    day.run("2026-12-25 04:10")
+    assert day.rows() == []
+    assert telling("2026-12-25 19:00") == [(OWNER, "CONFIRMED")]  # of the two members the one in the config
+    day.say("2026-12-25 20:00", "The sofa is broken.")
+    day.run("2026-12-26 04:10")
+    assert day.rows() == []  # that day had begun before they knew
+    day.say("2026-12-26 14:00", "The sofa is repaired.")
+    day.run("2026-12-27 04:10")
+    assert [row[1] for row in day.rows()] == ["2026-12-26"]
+    day.notes.begin()  # a restart
+    assert len(telling("2026-12-27 19:00")) == 1
+
+
+def test_a_notice_on_its_way_is_not_sent_twice_and_one_that_failed_is_sent_again(day, telling):
+    assert telling("2026-12-25 19:00", "SENDING") == [(OWNER, "SENDING")]
+    assert telling("2026-12-26 19:00") == [(OWNER, "SENDING")]
+    day.conn.execute("UPDATE outbound SET state = 'FAILED'")
+    day.say("2026-12-26 20:00", "We take the green tiles.")
+    day.run("2026-12-27 04:10")
+    assert day.rows() == []
+    assert telling("2026-12-27 19:00") == [(OWNER, "FAILED"), (OWNER, "CONFIRMED")]
+
+
+def test_a_notice_nobody_knows_the_end_of_is_sent_again(day, telling):
+    assert telling("2026-12-25 19:00", "UNKNOWN") == [(OWNER, "UNKNOWN")]
+    assert telling("2026-12-26 19:00") == [(OWNER, "UNKNOWN"), (OWNER, "CONFIRMED")]
+
+
+def test_the_nights_job_tells_too_when_the_mac_slept_through_the_evening(day, telling):
+    day.run("2026-12-26 04:10")
+    assert [tuple(row) for row in day.conn.execute("SELECT chat_id, state FROM outbound")] == [(OWNER, "PENDING")]
+    day.conn.execute("UPDATE outbound SET state = 'FAILED'")
+    assert telling("2026-12-26 19:00") == [(OWNER, "FAILED"), (OWNER, "CONFIRMED")]  # the same day still
+
+
+def test_what_was_told_before_a_restore_brings_no_day_from_before_it(day, telling):
+    """The snapshot was taken before Core noted that they know; the restore began their days anew at noon."""
+    telling("2026-12-25 19:00")
+    day.now[0] = at("2026-12-26 12:00")
+    day.conn.execute("DELETE FROM host_setting WHERE key LIKE 'day_notes_from:%'")
+    day.notes.begin()
+    day.say("2026-12-26 09:00", "We take the green tiles.")
+    day.say("2026-12-27 09:00", "The sofa is broken.")
+    day.run("2026-12-28 04:10")
+    assert [row[1] for row in day.rows()] == ["2026-12-27"]
+
+
+def test_a_no_takes_back_a_notice_that_waits_and_a_yes_has_it_sent(day, telling):
+    day.now[0] = at("2026-12-25 19:00")
+    asyncio.run(day.notes.tell(DAY))
+    day.notes.allow("owner", False)
+    assert telling("2026-12-26 19:00") == [(OWNER, "FAILED")]
+    day.notes.allow("owner", True)
+    assert telling("2026-12-27 19:00") == [(OWNER, "FAILED"), (OWNER, "CONFIRMED")]
+
+
+def test_who_wants_no_notes_is_told_nothing(day, telling):
+    day.notes.allow("owner", False)
+    assert telling("2026-12-25 19:00") == []
+
+
+def test_with_the_switch_off_nobody_is_told_and_no_day_waits(day):
+    asyncio.run(day.notes.tell("2026-12-25"))
+    assert not day.conn.execute("SELECT 1 FROM outbound").fetchall()
+    day.say("2026-12-25 14:00", "We take the green tiles.")
+    day.run("2026-12-26 04:10")
+    assert [row[1] for row in day.rows()] == [DAY]
 
 
 # ---- what its turn may do --------------------------------------------------------------------------------------------
