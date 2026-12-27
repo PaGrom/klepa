@@ -5561,6 +5561,8 @@ async def test_a_long_talk_is_shortened_without_a_fault_and_an_older_note_is_sti
 
     def script(request):
         if "context checkpoint" in request.human:
+            # a provider's count falls here; from 2026.12.20 on OpenClaw refuses the next turn at one over the window
+            fake_model.prompt_tokens = 10
             return fakemodel.Say("\n".join(f"## {name}\n(none)" for name in CHECKPOINT) + "\nSUMMARY77: a parcel.")
         if "FIND" in request.human and not request.tool_results:
             return fakemodel.Call("memory_search", {"query": "spare key"})
