@@ -188,9 +188,12 @@ def test_small_words_make_no_strangers_word_their_own(text, said):
         ("Стоматолог, Соня", "запиши Соню к стоматологу на вторник", True),
         ("Поездка к Миле", "мы едем к Миле, поездку уже оплатили", True),
         ("Подписка продлена", "про это под вопросом", False),
+        ("Подарки на рынке", "купи подарок, рынок возле вокзала", True),
+        ("Sastanak u školi", "imam sastanak u skoli", True),
+        ("Poklon za majku", "pokloni su za majke", True),
     ],
 )
-def test_a_russian_word_in_another_case_is_the_same_word(text, said, same):
+def test_a_russian_or_serbian_word_in_another_form_is_the_same_word(text, said, same):
     assert stands_in(text, said) is same
 
 

@@ -22,6 +22,7 @@ from ..events import EventLog
 from ..recurrence import in_quiet_hours, place
 
 LATE_SECONDS = 3 * 3600.0
+KEPT_SECONDS = 24 * 3600.0  # a set look whose own time was missed goes along with the next round, this long
 TALK_SECONDS = 300.0  # after the last message of a talk
 UNANSWERED_SECONDS = 3600.0  # an older message without an answer holds nothing up
 MOST_A_DAY = 2
@@ -91,6 +92,10 @@ class Clock:
 
     async def tick(self) -> int:
         """Queues what is due; how many. One person's round does not wait for the other's: they run one by one."""
+        self.conn.execute(
+            "UPDATE round_again SET state = 'dropped' WHERE state = 'waiting' AND at < ?",
+            (self.clock() - KEPT_SECONDS,),
+        )
         return sum([await self._one(due) for due in self._due()])
 
     # ---- what is due -------------------------------------------------------------------------------------------------
@@ -138,11 +143,11 @@ class Clock:
             "SELECT 1 FROM round_again WHERE id = ? AND state = 'waiting'", due.again
         ):
             return False  # a round of this tick has taken it along
-        if due.again is None and self._had(due) >= due.most:  # they changed their times during the day
-            self._row(due, "skipped", "enough")
-            return False
         if self.clock() >= due.at + LATE_SECONDS:
             self._row(due, "skipped", self._why.pop(key, "late"))
+            return False
+        if due.again is None and self._had(due) >= due.most:  # they changed their times during the day
+            self._row(due, "skipped", "enough")
             return False
         why = await self._against(due.person)
         if why is not None:
@@ -172,8 +177,6 @@ class Clock:
                     "WHERE person_id = ? AND state = 'waiting' AND at <= ?",
                     (made.lastrowid, due.person, now),
                 )
-            elif due.again is not None:
-                self.conn.execute("UPDATE round_again SET state = 'dropped' WHERE id = ?", (due.again,))
         if made.rowcount:
             self.events.log(f"round_{state}", {} if why is None else {"why": why})
 

@@ -20,7 +20,8 @@ from ..host.messages import OwnMessages
 from ..host.served import clean
 from ..knowledge import Said, normalize, quoted_in
 from ..locale import common_words, day_glue, little_words, month_words, weekday_words
-from ..still_says import gives_away
+from ..search import fold, has_cyrillic, plain
+from ..still_says import _forms, gives_away
 
 FIELD_CHARS = 40  # the name of a thing: a sentence is none
 FIELD_WORDS = 5
@@ -61,6 +62,11 @@ def _words(text: str) -> tuple[set[str], set[str]]:
     return words - none - everyday, everyday
 
 
+def _bare(word: str) -> str:
+    """Without the marks that people leave out when they type ("skoli" for "školi")."""
+    return fold(word) if has_cyrillic(word) else plain(word)
+
+
 def _said_as(word: str, one: str) -> bool:
     """The same word in another form. Only the ending may differ, and the less the shorter the word is: "con" is not
     "contract", for a stranger's word must not become a member's by three letters."""
@@ -69,6 +75,8 @@ def _said_as(word: str, one: str) -> bool:
     short = min(len(word), len(one))
     same = next((at for at, (a, b) in enumerate(zip(word, one, strict=False)) if a != b), short)
     ending = 1 if same < 4 else 2 if same < 5 else 3 if same < 7 else 4
+    if _forms(word) & _forms(one):  # a word that changes inside, as many do in Russian and Serbian
+        return True
     return same >= max(3, short - (1 if short < 8 else 2)) and max(len(word), len(one)) - same <= ending
 
 
@@ -78,10 +86,10 @@ def stands_in(text: str, said: str, names: str = "") -> bool:
     said would carry a stranger's whole sentence."""
     telling, everyday = _words(text)
     named, small = _words(said)
-    there = named | set(_WORD.findall(normalize(names)))
-    if not telling or not all(any(_said_as(word, one) for one in there) for word in telling):
+    there = {_bare(one) for one in named | set(_WORD.findall(normalize(names)))}
+    if not telling or not all(any(_said_as(_bare(word), one) for one in there) for word in telling):
         return False
-    return sum(not any(_said_as(word, one) for one in small) for word in everyday) <= len(telling)
+    return sum(not any(_said_as(_bare(word), _bare(one)) for one in small) for word in everyday) <= len(telling)
 
 
 class Own:

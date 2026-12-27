@@ -155,7 +155,23 @@ async def test_a_look_that_was_set(home):
     home.ended()
     assert await home.tick(f"{DAY} 16:00") == 0  # the second one's three hours are over
     assert home.rounds() == [("again:1", "done", None), ("again:2", "skipped", "late")]
-    assert [row[0] for row in home.conn.execute("SELECT state FROM round_again ORDER BY id")] == ["done", "dropped"]
+    assert [row[0] for row in home.conn.execute("SELECT state FROM round_again ORDER BY id")] == ["done", "waiting"]
+
+
+async def test_a_set_look_that_missed_its_time_goes_along_with_the_next_round_for_a_day(home):
+    home.on(since=f"{DAY} 08:00", times='["18:00"]')
+    home.on("member", since=f"{DAY} 08:00", times="[]")
+    home.again(f"{DAY} 14:00")
+    home.again(f"{DAY} 14:00", "member")
+    home.percent = 80.0
+    assert await home.tick(f"{DAY} 14:00") == 0
+    assert await home.tick(f"{DAY} 17:05") == 0
+    assert home.rounds() == [("again:1", "skipped", "limit")]
+    home.percent = 10.0
+    assert await home.tick(f"{DAY} 18:00") == 1
+    await home.tick("2026-12-29 14:01")
+    looks = home.conn.execute("SELECT a.state, r.slot FROM round_again a LEFT JOIN round r ON r.id = a.round_id")
+    assert [tuple(row) for row in looks] == [("done", f"{DAY} 18:00"), ("dropped", None)]
 
 
 async def test_a_set_look_goes_along_with_a_round_of_their_own_time(home):
