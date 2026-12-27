@@ -1376,7 +1376,7 @@ function forwardedRuns(): Set<string> {
 const FORWARDED = Symbol.for("klepa-adapter.forwarded");
 const INTERNAL_RUNS = Symbol.for("klepa-adapter.internal");
 
-/** #494 part C: OpenClaw's memory flushes and Workshop reviews Core admitted. They run, and never send. */
+/** #494 part C: OpenClaw's Workshop reviews Core admitted. They run, and never send. */
 function internalRuns(): Set<string> {
   return runSet(INTERNAL_RUNS);
 }
@@ -1673,7 +1673,7 @@ export function failureKind(error: unknown, failure?: unknown): string {
 const TOOLS_ONLY = "Only Klepa's own tools may run.";
 
 // #494 part C (spec 5.2): besides Core's tools, a run's list from Core may name OpenClaw's memory tools, its file
-// tools for the memory flush and Skill Workshop actions ("skill_workshop:<action>"). Their paths are held to the
+// tools (no run is given one since #1031) and Skill Workshop actions ("skill_workshop:<action>"). Their paths are held to the
 // member's notes: OpenClaw's own fence is the whole workspace.
 const MEMORY_NOTE = /^(?:\.\/)?memory\/[^/]+\.md$/;
 const MEMORY_FILE = /^(?:\.\/)?(?:MEMORY\.md|memory\/[^/]+\.md)$/;
@@ -2677,7 +2677,7 @@ function withoutSent(said: string): string {
 
 /** #618: a provider's request without what the archive gave, by a tool or with the message a document came in: a note
  *  or a learned skill made of a stranger's letter would come back as Klepa's own knowledge. The call, and the mark with
- *  the file's name, stay with the record's id. For a memory flush and a Workshop review alone: the session keeps the
+ *  the file's name, stay with the record's id. For a Workshop review alone: the session keeps the
  *  text, so a person's next question about it needs no second look. A new object, or the same one when there was
  *  nothing. */
 export function withoutArchive(payload: unknown): unknown {

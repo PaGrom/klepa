@@ -1,6 +1,6 @@
 """After a forget the member's talk begins anew (#627; docs/architecture.md: Forgetting a thing).
 
-The words are still in OpenClaw's session: the model may bring the thing up, and a memory flush may note it once more.
+The words are still in OpenClaw's session: the model may bring the thing up.
 So once the notes are clean, Core asks the gateway to reset the chat's session and each topic's, at the chat's next
 quiet hour. A reset carries nothing over, and the conversation stays on the disk. Then the reader looks through the
 notes a second time.
@@ -55,8 +55,8 @@ EXPECTED = "talk_absent_since"  # host_setting: Core's record of deleted session
 
 class ForgetReset:
     """`chats`: each agent's private chat and its session's key; `listed`: every session of the gateway, None when it
-    does not say; `reset`: one session begun anew; `busy`: whether a memory flush of the agent runs; `boot`: the
-    gateway's now; `release`: starts the first of a chat's messages that waited, True when there was one."""
+    does not say; `reset`: one session begun anew; `busy`: whether a run of OpenClaw's own reads the agent's talk;
+    `boot`: the gateway's now; `release`: starts the first of a chat's messages that waited, True when there was one."""
 
     def __init__(
         self,

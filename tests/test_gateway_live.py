@@ -4755,7 +4755,7 @@ async def test_g8_a_note_is_found_in_a_fresh_session_by_its_member_alone_and_ope
             await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=90)
         # #1031: where OpenClaw would have had its own run write a note, nothing runs and nothing is written
         assert not [request for request in fake_model.requests if FLUSH_TASK in request.human]
-        assert "internal_run" not in events(live.cfg)
+        assert not {"internal_run", "internal_run_refused"} & set(events(live.cfg))  # nor does Core turn one away
         assert [path.name for path in note.parent.iterdir()] == [note.name]
         # what OpenClaw stored of the member's session holds stand-ins only (spec 6.4; the review of PR C): a person's
         # message, Core's results; its session key, a chat's, is no content
@@ -5490,7 +5490,7 @@ async def test_g7_every_request_of_a_turn_a_compaction_and_a_search_passes_the_g
             live.telegram.add_text(MEMBER, f"turn {n}: FIND the parcel" if n == 4 else f"turn {n}: the parcel{words}")
             await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=120)
         humans = [request.human for request in fake_model.requests]
-        assert not [human for human in humans if FLUSH_TASK in human]
+        assert "internal_run_refused" not in events(live.cfg)  # no flush, not even one Core turned away
         assert any("context checkpoint" in human for human in humans)  # the compaction's summary request
         assert any(request.tool_results for request in fake_model.requests if "FIND" in request.human)  # the search
         log = reference.layout_of(live.cfg).gateway_log.read_text(errors="replace")
@@ -5553,7 +5553,7 @@ async def test_g1_a_members_turn_is_cores_instruction_then_stand_ins_and_no_host
             live.telegram.add_text(MEMBER, f"turn {n}: hello")
             await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=120)
         members = [r for r in fake_model.requests if "turn " in r.human]
-        assert not [r for r in members if FLUSH_TASK in r.human]
+        assert "internal_run_refused" not in events(live.cfg)  # no flush, not even one Core turned away
         core = members[0].system.split("\n\n# This member's memory\n", 1)[0]
         assert core.startswith("# Klepa\n\nYou are Klepa")
         for request in members:  # the same instruction each time, the memory part after it
