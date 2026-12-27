@@ -208,7 +208,7 @@ class LimitWords:
 
     def _words(self, now: float, written: float) -> str:
         until = self.limit.until
-        if until is None:
+        if until is None or until <= now:
             return self.locale.text("limited_open")
         local = self._local(until)
         today = local.date() == datetime.fromtimestamp(now, self.zone).date()

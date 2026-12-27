@@ -325,6 +325,15 @@ async def test_whoever_was_told_a_time_that_is_past_is_told_again(words):
     assert words.limit.used_up(0) is False
 
 
+async def test_nobody_is_told_a_time_that_is_past(words):
+    """It should be back, and no look has said so yet."""
+    words.limit.used_up(600)
+    words.later(700)
+    await words.message("hello")
+    assert words.words.people() == 1
+    assert sent(words)[0]["text"] == words.locale.text("limited_open")
+
+
 async def test_the_promise_goes_by_the_age_of_the_message(words):
     words.limit.used_up(20 * 3600)
     await words.message("hello")

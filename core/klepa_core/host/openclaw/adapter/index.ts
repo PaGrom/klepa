@@ -1612,7 +1612,7 @@ export function assistantError(messages: unknown): string | undefined {
   return undefined;
 }
 
-/** The provider's own code of that error. */
+/** The provider's own code of the error `assistantError` found: without one, the last answer is an earlier turn's. */
 function assistantErrorCode(messages: unknown): unknown {
   const last = Array.isArray(messages) ? messages.findLast((message) => isRecord(message) && message.role === "assistant") : undefined;
   return isRecord(last) ? last.errorCode : undefined;
@@ -3374,7 +3374,7 @@ export function hookHandlers(
         const refusal = requestRefusal(event?.messages);
         if (runId !== undefined && refusal !== undefined) keepLast(runRefusals(), runId, refusal);
         else if (runId !== undefined) runRefusals().delete(runId); // a later attempt ended otherwise
-        const limit = success ? undefined : limitSeconds(lastError ?? event?.error, assistantErrorCode(event?.messages));
+        const limit = success ? undefined : limitSeconds(lastError ?? event?.error, lastError === undefined ? undefined : assistantErrorCode(event?.messages));
         if (runId !== undefined && limit !== undefined) keepLast(runLimits(), runId, limit);
         else if (runId !== undefined) runLimits().delete(runId);
         const allowed = runId === undefined ? undefined : runTools().get(runId);

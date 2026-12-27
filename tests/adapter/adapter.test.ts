@@ -3716,6 +3716,22 @@ test("a used-up usage limit is known by its words, with its end when they say it
   assert.equal(failureKind(USED_UP), "rate_limit");
 });
 
+test("a run that ends before any answer is not taken for the limit an earlier turn met (#1164)", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    await admit("limit-later", "333062");
+    core.seen.length = 0;
+    const earlier = { role: "assistant", stopReason: "error", errorMessage: USED_UP, errorCode: "usage_limit_reached" };
+    const messages = [{ role: "user", content: "hello" }, earlier, { role: "user", content: "and now?" }];
+    await hooks.agent_end({ success: false, error: "it was stopped", messages }, { runId: "limit-later", conversationId: "telegram:333062" });
+    await settle();
+    const ends = core.seen.filter((message) => message.type === "turn_end");
+    assert.deepEqual(ends.map((m) => [m.success, m.limit_seconds]), [[false, undefined]]);
+  } finally {
+    cleanup();
+  }
+});
+
 test("a turn that meets the used-up limit: Core decides whether the words of failure leave (#1164)", async () => {
   const { clock, core, hooks, admit, cleanup } = sending();
   try {
