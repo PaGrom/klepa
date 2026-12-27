@@ -95,6 +95,8 @@ TEXT_KEYS = (
     "forget_many_button",
     "migrated_by",
     "reminder_fire",
+    "reminder_no_words",
+    "plan_no_words",
     "reminder_when",
     "reminder_from",
     "reminder_late",

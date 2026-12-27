@@ -570,6 +570,8 @@ def update_item(conn: sqlite3.Connection, item: int, now: float, **fields: objec
             raise ValueError(f"no such item column: {column}")
         if column in ("on_date", "at_time"):
             _moves(conn, item, column, value)
+        if column == "text":  # #1153: words given anew
+            conn.execute("UPDATE item SET text_at = ? WHERE id = ? AND text IS NOT ?", (now, item, value))
         conn.execute(f"UPDATE item SET {column} = ? WHERE id = ?", (value, item))
     conn.execute("UPDATE item SET updated_at = ? WHERE id = ?", (now, item))
 

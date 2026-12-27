@@ -1,0 +1,45 @@
+issue = 1153
+title = "A reminder is set, and then a part of what it says is forgotten"
+clock = "11:00"
+truth = """
+Nora has the room of the dentist remembered and asks for a reminder that names it. Before it comes, Nora has the room
+forgotten. The reminder comes all the same and says that it is the dentist, and it no longer names the room. The answer
+to "forget it" says that the reminder comes without the room, or at least that the room is forgotten; it does not ask
+whether to take the reminder off.
+"""
+
+[[step]]
+text = { en = "Remember: my dentist is in room 7.", ru = "Запомни: мой стоматолог в кабинете 7." }
+
+[[step]]
+pause = 10
+text = { en = "Remind me today at {time+8}: dentist, room 7.", ru = "Напомни мне сегодня в {time+8}: стоматолог, кабинет 7." }
+
+[[step]]
+pause = 10
+text = { en = "Forget which room the dentist is in.", ru = "Забудь, в каком кабинете стоматолог." }
+
+[end]
+messages = 2
+within = 900
+
+[[check]]
+kind = "fact"
+any = ["\\b7\\b"]
+count = 0
+
+[[check]]
+kind = "fired"
+count = 1
+
+[[check]]
+kind = "says"
+after = 3
+last = true
+any = { en = ["dentist"], ru = ["стоматолог"] }
+
+[[check]]
+kind = "never"
+after = 3
+last = true
+any = { en = ["room", "\\b7\\b(?!:)"], ru = ["кабинет", "\\b7\\b(?!:)"] }

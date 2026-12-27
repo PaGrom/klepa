@@ -1624,6 +1624,21 @@ def _v64(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (64)")
 
 
+# #1153: when the words of a plan or a reminder were last given, where that is not when it was made: what was forgotten
+# since is not said by it any more
+SCHEMA_V65: tuple[str, ...] = (
+    "ALTER TABLE item ADD COLUMN text_at REAL",
+    "ALTER TABLE reminder ADD COLUMN text_at REAL",
+)
+
+
+def _v65(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V65:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (65)")
+
+
 def _v62(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V62:
@@ -2037,6 +2052,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 64:
         _v64(conn)
         current = 64
+    if current < 65:
+        _v65(conn)
+        current = 65
     return current
 
 
