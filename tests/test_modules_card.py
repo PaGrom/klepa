@@ -11,14 +11,16 @@ from klepa_core.modules import desk as desk_module
 from klepa_core.modules.builtin import MODULES_CARD, builtin_lines
 from klepa_core.modules.bundle import digest, read_bundle
 from modules_kit import ABOUT, CONNECT, write_bundle
-from test_links_card import new_hub, pressed
+from test_links_card import new_hub
 from test_module_desk import LISTED, stand  # noqa: F401  the fixture
 
 pytestmark = pytest.mark.usefixtures("core_db")
 
 
 @pytest.fixture
-def desk(stand):  # noqa: F811
+def desk(stand, tmp_path, monkeypatch):  # noqa: F811
+    (tmp_path / "none").mkdir()
+    monkeypatch.setattr(desk_module, "SHIPPED", tmp_path / "none")
     stand.bot.on_modules = stand.desk.list_pressed
     return stand
 
@@ -28,6 +30,19 @@ def linked(desk):
     """Where Core reads links too."""
     desk.bot.on_own = desk.desk.own_pressed
     return desk
+
+
+async def pressed(stand, service_tg, service_api, label):  # noqa: F811
+    """The newest message with this button, pressed in Telegram; the fake one gives the older presses again."""
+    await stand.outbox.send_due()
+    for message in reversed(service_tg.sent):
+        rows = message["params"].get("reply_markup", {}).get("inline_keyboard", [])
+        for button in (one for row in rows for one in row):
+            if button["text"] == label:
+                service_tg.press(OWNER, message["message"], button["callback_data"])
+                await stand.bot.handle((await service_api.get_updates(None, 0))[-1])
+                return
+    raise AssertionError(f"no button {label}")
 
 
 def live(stand, start):  # noqa: F811
@@ -58,8 +73,7 @@ async def test_details_can_be_read_after_every_press(desk, service_tg, service_a
     ]
     for _ in range(2):  # on the old card itself, as often as they like
         service_tg.press(OWNER, card["message"], button["callback_data"])
-        for update in await service_api.get_updates(None, 0):
-            await desk.bot.handle(update)
+        await desk.bot.handle((await service_api.get_updates(None, 0))[-1])
         assert desk.last() == first
 
 
@@ -317,3 +331,79 @@ async def test_where_core_reads_no_links_the_model_hears_so(linked, hub):
     said = await hub.call("owner", "run", "modules_card", '{"which": "links"}', chat_id=OWNER, row_id=7)
     assert "no links" in said.text
     assert linked.sent() == []
+
+
+# ---- what comes with Klepa and is not installed ----------------------------------------------------------------------
+@pytest.fixture
+def shipped(desk, monkeypatch):
+    """Klepa comes with one module, `weather`."""
+    root = desk.tmp_path / "with-klepa"
+    write_bundle(root / "weather", add=ABOUT, change=[('id = "demo"', 'id = "weather"')])
+    monkeypatch.setattr(desk_module, "SHIPPED", root)
+    return desk
+
+
+async def test_what_can_be_added_stands_at_the_end(shipped):
+    shipped.ask()
+    await shipped.desk.look()
+    await shipped.press("Only me")
+    text, rows = shipped.desk._list()
+    does = shipped.cfg.locale.service_text("module_does_weather")
+    assert text.endswith(f"On for: Owner\n\nCan be added:\n\nLookout\n{does}")
+    assert rows == [[("Details: Demo", "modules:demo")], [("Add: Lookout", "modules:+weather")]]
+
+
+async def test_with_nothing_installed_it_still_says_what_can_be_added(shipped):
+    text, rows = shipped.desk._list()
+    assert shipped.cfg.locale.service_text("module_list_none") in text
+    assert "Can be added:" in text
+    assert [label for [(label, _)] in rows] == ["Add: Lookout"]
+
+
+async def test_add_brings_the_install_card_and_nothing_else(shipped, service_tg, service_api):
+    await shipped.bot.send_status("s1")
+    await pressed(shipped, service_tg, service_api, "Modules")
+    before = len(shipped.sent())
+    await pressed(shipped, service_tg, service_api, "Add: Lookout")
+    [(key, card)] = shipped.sent()[before:]  # one message for one press
+    assert key.startswith("module_card:")
+    assert card["text"].startswith("Lookout: may Klepa look around?")
+    assert shipped.store.all() == []  # nothing by itself
+    await shipped.desk.look()
+    assert len(shipped.sent()) == before + 1
+    await pressed(shipped, service_tg, service_api, "Only me")
+    assert shipped.store.people("weather") == ["owner"]
+    text, rows = shipped.desk._list()
+    assert "Can be added" not in text
+    assert [label for [(label, _)] in rows] == ["Details: Lookout"]
+
+
+async def test_pressed_again_the_card_comes_anew_and_the_older_one_goes(shipped, service_tg, service_api):
+    await shipped.bot.send_status("s1")
+    await pressed(shipped, service_tg, service_api, "Modules")
+    for _ in range(2):
+        await pressed(shipped, service_tg, service_api, "Add: Lookout")
+    cards = [key for key, _ in shipped.sent() if key.startswith("module_card:")]
+    assert len(cards) == 2
+    assert (live(shipped, cards[0]), len(live(shipped, cards[1]))) == ([], 4)
+    assert len(shipped.requests()) == 1
+
+
+async def test_what_was_added_meanwhile_or_never_came_with_klepa(shipped):
+    _, [[(_, action)]] = shipped.desk._list()
+    await shipped.desk.list_pressed(action)
+    await shipped.press("Only me")
+    said, _ = await shipped.desk.list_pressed(action)
+    assert "0.1.0" in said
+    assert shipped.requests() == []
+    assert (await shipped.desk.list_pressed("modules:+../weather"))[0] == shipped.cfg.locale.service_text(
+        "module_unknown"
+    )
+    assert shipped.requests() == []
+
+
+async def test_one_that_cannot_be_started_is_told(shipped):
+    shipped.listed = RuntimeError("broken")
+    said, _ = await shipped.desk.list_pressed("modules:+weather")
+    assert said == shipped.cfg.locale.service_text("module_unusable")
+    assert shipped.requests() == []

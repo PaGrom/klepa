@@ -43,7 +43,7 @@ _LATER_ACTION = "upgrade_later:"
 OWN_ACTION = "own:"  # what is a part of Klepa (#1112): own:<entry> shows its card, own:<entry>:<on|off>:<person>
 MODULE_ACTION = "module:"  # a module's card (#635): module:<request>:<hash of what it showed>:<choice>
 MODULE_DETAILS = "more"  # the one choice that decides nothing: its button stays, also after another was pressed
-MODULES_ACTION = "modules:"  # what is installed (#1144): the list, or with an id behind it that module's details
+MODULES_ACTION = "modules:"  # the list (#1144); with an id that module's details, with +<id> its install card
 Rows = list[list[tuple[str, str]]]  # of buttons: label, action
 _LABEL_CHARS = 64
 STARTING_HELD_SECONDS = 60.0  # the "upgrading" line waits for the job to start, launchctl's own tries included
@@ -493,7 +493,7 @@ class ServiceBot:
         text, rows = await answers(action) if answers is not None else (self.cfg.locale.service_text(nobody), [])
         if rows:
             self._send_with_buttons(key, chat_id, text, rows=rows)
-        else:
+        elif text:  # else the answer is a card that was sent already
             self.outbox.enqueue_text(key, chat_id, text)
 
     def _mark_alert(self, name: str) -> None:

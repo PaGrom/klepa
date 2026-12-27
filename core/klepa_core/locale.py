@@ -634,6 +634,8 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_list_none": (),
     "module_list_on": ("people",),
     "module_list_off": (),
+    "module_list_can_add": (),
+    "module_list_add_button": ("title",),
     "module_list_more_button": ("title",),
     "module_lost": ("title",),
     "module_card_details_stranger": (),

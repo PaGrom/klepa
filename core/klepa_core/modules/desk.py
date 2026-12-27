@@ -59,6 +59,7 @@ SOURCE_CHARS = 100
 SHIPPED = Path(__file__).parent / "shipped"
 UPDATES_SECONDS = 600.0  # between two looks for an update of Klepa's own modules
 UPDATE_OFFERED = "module_offer"  # alert_state: when the last one was offered, and with :<id>:<hash> each version
+ADD = "+"  # before the id of one that is not installed, in a button of the list
 DETAILS = "_details"  # beside the requests: what Details says of a card that was decided on (#1144)
 _NAME = re.compile(r"[0-9a-f]{16}")
 _SHOWN = "shown.json"
@@ -286,11 +287,14 @@ class ModuleDesk:
     # --- what is installed, for the owner to read at any time (#1144) ---
 
     async def list_pressed(self, action: str) -> tuple[str, Rows]:
-        """The button beside the status, or that of one module in the list."""
+        """The button beside the status, or one of a module in the list."""
         module_id = action.removeprefix(MODULES_ACTION)
         try:
             if not module_id:
                 return self._list()
+            if module_id.startswith(ADD):
+                async with self._one:
+                    return await self._add(module_id.removeprefix(ADD)), []
             return await asyncio.to_thread(self._installed_details, self._there().get(module_id)), []
         except Exception as exc:
             self.events.log("module_list_failed", {"error": type(exc).__name__})
@@ -298,22 +302,62 @@ class ModuleDesk:
 
     def _list(self) -> tuple[str, Rows]:
         """Each module, what it does and for whom it is on, with a button for its details; the links among them, whose
-        details are the card that turns them on and off."""
+        details are the card that turns them on and off. Then what comes with Klepa and is not installed."""
         found = [
-            (module.title, self._does(module), self.store.people(module.id), f"{MODULES_ACTION}{module.id}")
+            (module.title, self._does(module), self._on_for(self.store.people(module.id)), module.id)
             for module in self.store.all()
         ]
+        actions = [(title, f"{MODULES_ACTION}{module_id}") for title, _, _, module_id in found]
+        parts = [(title, does, on) for title, does, on, _ in found]
         if self.bot.on_own is not None:
-            does, have = self._say("module_does_links"), self.store.builtin_people(LINKS.id)
-            found.append((self._say("module_links_button"), does, have, f"{OWN_ACTION}{LINKS.id}"))
-        if not found:
-            return self._say("module_list_none"), []
-        rows = [[(self._say("module_list_more_button", title=title), action)] for title, _, _, action in found]
-        whole = [[title, *([does] if does else []), self._on_for(have)] for title, does, have, _ in found]
-        short = [[title, self._on_for(have)] for title, _, have, _ in found]
-        head = self._say("module_list")
-        texts = ["\n\n".join([head, *("\n".join(lines) for lines in parts)]) for parts in (whole, short)]
-        return texts[0] if fits(texts[0]) else texts[1], rows
+            title = self._say("module_links_button")
+            parts.append((title, self._say("module_does_links"), self._on_for(self.store.builtin_people(LINKS.id))))
+            actions.append((title, f"{OWN_ACTION}{LINKS.id}"))
+        rows = [[(self._say("module_list_more_button", title=title), action)] for title, action in actions]
+        more = self._not_installed()
+        rows += [
+            [(self._say("module_list_add_button", title=bundle.title), f"{MODULES_ACTION}{ADD}{bundle.id}")]
+            for bundle in more
+        ]
+        to_add = [(bundle.title, self._own_does(bundle.id, {rule.name for rule in bundle.tools})) for bundle in more]
+
+        def text(whole: bool) -> str:
+            blocks = [self._say("module_list" if parts else "module_list_none")]
+            blocks += ["\n".join([title, *([does] if does and whole else []), on]) for title, does, on in parts]
+            blocks += [self._say("module_list_can_add")] if to_add else []
+            blocks += ["\n".join([title, *([does] if does and whole else [])]) for title, does in to_add]
+            return "\n\n".join(blocks)
+
+        return text(True) if fits(text(True)) else text(False), rows
+
+    def _not_installed(self) -> list[Bundle]:
+        """What comes with Klepa, by the title the owner reads."""
+        there, found = self._there(), []
+        for folder in sorted(SHIPPED.iterdir()):
+            if folder.name not in there and (folder / "plugin.json").is_file():
+                with contextlib.suppress(BundleRefused, OSError):  # one bad folder does not hide the list
+                    found.append(read_bundle(folder, forbidden_hosts=()).named(self.cfg.locale.code))
+        return found
+
+    async def _add(self, module_id: str) -> str:
+        """Sends the card that asks whether to install it, as `klepa module install` does; "" when it went out. An
+        older one that waits goes grey: one card is the live one."""
+        if not ID.fullmatch(module_id) or not (SHIPPED / module_id).is_dir():
+            return self._say("module_unknown")
+        there = self._there()
+        if module_id in there:
+            return await asyncio.to_thread(self._installed_details, there[module_id])
+        bundles = await asyncio.to_thread(whole_plan, SHIPPED / module_id, there, forbidden_hosts(self.cfg))
+        older = [one for one, own in await asyncio.to_thread(self._waiting, module_id) if own]
+        what = {"action": "install", "modules": [one.id for one in bundles], "sources": [""] * len(bundles)}
+        name = await asyncio.to_thread(leave_request, self.store.root, what, bundles)
+        request = _read_request(self.requests / name)
+        if (failed := await self._offer(request)) is not None:
+            await self._forget(request.folder)
+            return failed
+        for one in older:
+            await self._withdraw(one)
+        return ""
 
     def _on_for(self, people: Collection[str]) -> str:
         names = [name for person_id, name in self.names.items() if person_id in people]
@@ -322,13 +366,16 @@ class ModuleDesk:
     def _does(self, module: Installed) -> str:
         """In one line. Of a stranger's module only its author can say so."""
         if self._is_own(module):
-            files = "_files" if module.id == "mail" and "file" in module.tools else ""
-            return self._say(f"module_does_{module.id}{files}") if module.id in OWN_MODULES else ""
+            return self._own_does(module.id, module.tools)
         try:
             about = read_bundle(module.bundle, forbidden_hosts=()).said(self.cfg.locale.code)
         except (BundleRefused, OSError):
             return ""
         return self._say("module_card_author_says", text=about["does"]) if about else ""
+
+    def _own_does(self, module_id: str, tools: Collection[str]) -> str:
+        files = "_files" if module_id == "mail" and "file" in tools else ""
+        return self._say(f"module_does_{module_id}{files}") if module_id in OWN_MODULES else ""
 
     @staticmethod
     def _is_own(module: Installed) -> bool:
