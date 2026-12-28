@@ -55,6 +55,7 @@ from ..processing.jobs import KINDS, job_kind
 from ..recurrence import KINDS as REPEAT_KINDS
 from ..recurrence import WEEKDAY_NAMES, next_date
 from ..reminders import Reminders
+from ..rounds import TOOLS as ROUND_NAMES
 from ..search import Hit, find, reindex_page
 from ..set_before import comes_without
 from ..signing import canonical_json
@@ -80,6 +81,7 @@ if TYPE_CHECKING:
     from ..knowledge import Knowledge
     from ..links.reader import LinkReader
     from ..modules.hub import ModuleHub
+    from ..rounds.steps import Steps
     from ..workflow_buttons import WorkflowButtons
     from ..workflows import Workflows
     from .cut import Cutter
@@ -226,6 +228,7 @@ class Caller:
         None  # a record's filing (bills PR 2a): extraction, record, space, fresh
     )
     link: int | None = None  # a run that reads a page (#737): its message
+    step: tuple[str, int] | None = None  # a small step of the rounds (#638): its kind and its id
     call_id: str = ""  # the tool call's own id in its turn
     row_id: int | None = None  # the ledger row (host_message) of the message the turn answers
     attempt: str = ""  # the run and when it was registered: OpenClaw retries a resume under the same run id
@@ -234,7 +237,7 @@ class Caller:
     def background(self) -> bool:
         """The turn answers no words of a person's: Core started it."""
         jobs = (self.reading, self.extraction, self.week, self.nudge, self.look, self.reminder, self.arrange)
-        return any(job is not None for job in (*jobs, self.filing, self.link, self.day))
+        return any(job is not None for job in (*jobs, self.filing, self.link, self.day, self.step))
 
 
 class Named(NamedTuple):
@@ -328,6 +331,7 @@ class ToolBox:
         self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
         self.links: LinkReader | None = None  # #737: the runs that read a page
         self.modules: ModuleHub | None = None  # #635: None where Core runs no modules
+        self.steps: Steps | None = None  # #638: the rounds' small steps; None while they are switched off
         self.tools = {tool.name: tool for tool in TOOLS}
 
     @property
@@ -381,6 +385,13 @@ class ToolBox:
                 raise ToolRefused("a link's reader may only say what the page says")
             raise ToolRefused("only a link's reader says it")
         if caller.link is not None:
+            return tool.run(self, caller, tool.check(params))
+        if caller.step is None and name in ROUND_NAMES:  # before the parameters say anything (#638)
+            raise ToolRefused("only a step of the rounds answers with it")
+        if caller.step is not None:
+            its = None if self.steps is None else self.steps.tool[caller.step[0]]
+            if name != its:
+                raise ToolRefused(f"this step may only answer with {its}")
             return tool.run(self, caller, tool.check(params))
         if name == "module" and caller.background:  # before the parameters say anything (#635)
             raise ToolRefused("only a person's own turn calls a module")
@@ -807,10 +818,21 @@ class ToolBox:
         """A run that reads a page (#737) acts for who sent the link and sees no space: it may only give its text."""
         row = self.conn.execute("SELECT host_message_id FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
         person = None if self.links is None or row is None else self.links.person_of(int(row[0]))
+        if row is not None and person is None:  # #638: the background turn may be a small step of the rounds
+            return self._step(run_id, chat_id, message_id, int(row[0]))
         if person is None:
-            raise ToolRefused("this background turn is over")  # no unit is behind it, or not any more (#423)
+            raise ToolRefused("this background turn is over")
         mid = None if message_id is None else int(str(message_id))
         return Caller(run_id, person, chat_id, (), mid, link=int(row[0]))
+
+    def _step(self, run_id: str, chat_id: int, message_id: object, message: int) -> Caller:
+        """A small step of the rounds (#638) acts for its person and sees no space: it may only answer, while it
+        runs."""
+        unit = None if self.steps is None else self.steps.of_message(message)
+        if unit is None or not unit.running:
+            raise ToolRefused("this background turn is over")  # no unit is behind it, or not any more (#423)
+        mid = None if message_id is None else int(str(message_id))
+        return Caller(run_id, unit.person, chat_id, (), mid, step=(unit.kind, unit.number))
 
 
 _stems = stems

@@ -2,8 +2,8 @@
 
 A member's own agent runs two kinds: a person's turn (with Core's replays and reminder words, told apart later by
 Core's own registrations) and OpenClaw's Skill Workshop review. Its memory flush is off (#1031). Core's agent `main`
-runs Core's jobs, readers and probes, and never an internal run: it has no memory and no Workshop, so Core refuses one
-there.
+runs Core's jobs, readers and probes, and `rounds` the small steps of the rounds (#638); neither ever runs an internal
+one: they have no memory and no Workshop, so Core refuses one there.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from enum import StrEnum
 
-from .agents import MAIN
+from .agents import CORES
 
 REVIEW_RUN = "skill-workshop-review:"
 _AGENT = re.compile(r"^agent:([a-z0-9][a-z0-9_-]{0,63}):")
@@ -23,7 +23,7 @@ _REVIEW_SESSION = re.compile(r"^agent:[^:]+:internal-session-effects:skill-works
 class RunKind(StrEnum):
     MEMBER = "member"  # a person's turn, a replay or a reminder's words, on a member's agent
     REVIEW = "workshop_review"  # the Skill Workshop's background review: proposes drafts, sends nothing
-    CORE = "core"  # anything on main: Core's jobs, readers, fake-API turns
+    CORE = "core"  # anything on main or rounds: Core's jobs, readers, fake-API turns
     PROBE = "probe"  # the start gate's probes, on whichever agent the supervisor chose
     OTHER_INTERNAL = "other_internal"  # an internal run of no kind above: never a person's turn, refused quietly
 
@@ -46,7 +46,7 @@ def run_kind(session_key: str | None, run_id: str | None, *, probes: frozenset[s
     if _INTERNAL.match(key):
         return RunKind.OTHER_INTERNAL
     agent = agent_of(session_key)
-    if agent is None or agent == MAIN:
+    if agent is None or agent in CORES:
         return RunKind.CORE
     return RunKind.MEMBER
 
