@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from .. import matters, payments
 from ..host.recent import STARTED
+from ..set_before import Unsaid
 from ..week import Week, WeekItem
 from .own import Own, Seen
 
@@ -66,12 +67,15 @@ class Lately:
     day: date
 
 
-def near(own: Own, week: Week, person: str, today: date, days: int = NEAR_DAYS) -> list[Near]:
+def near(
+    own: Own, week: Week, person: str, today: date, days: int = NEAR_DAYS, *, unsaid: Unsaid | None = None
+) -> list[Near]:
     """The things of the next days, each once at its next time; what is left over and the open to-dos after them."""
     found: dict[int, Near] = {}
+    unsaid = own.unsaid(person) if unsaid is None else unsaid
     for one in week.items(person, today, today + timedelta(days=days), left=True, month=True):
         row = _row_of(own.conn, one.id)
-        if row is None or int(row["id"]) in found or (seen := own.item(person, row)) is None:
+        if row is None or int(row["id"]) in found or (seen := own.item(person, row, unsaid)) is None:
             continue
         found[int(row["id"])] = _near(own.conn, person, row, one, seen)
     return list(found.values())
@@ -182,14 +186,17 @@ def _dearer(own: Own, person: str, things: Sequence[Near]) -> list[Hint]:
 
 
 def _papers(own: Own, person: str, item: int) -> list[str]:
-    """The papers that gave the bill's periods, by their days, that this person may open and nobody keeps a part of."""
+    """The papers that gave the bill's periods, by their days, that this person may open, and nobody keeps a part of
+    or may be about to (#1039)."""
     rows = own.conn.execute(
         "SELECT f.evidence_id FROM due_period d JOIN filing_effect e ON e.row_id = d.id AND e.kind IN "
         "('added', 'period') JOIN filing f ON f.extraction_id = e.filing_id JOIN evidence v ON v.id = f.evidence_id "
         "WHERE d.item_id = ? AND v.space_id IN (?, ?) ORDER BY d.due_on, e.id",
         (item, *matters.visible_spaces(person)),
     ).fetchall()
-    return [paper for paper in dict.fromkeys(str(row[0]) for row in rows) if not own.paper_kept(paper)]
+    held_back = own.papers_held(person)
+    papers = dict.fromkeys(str(row[0]) for row in rows)
+    return [paper for paper in papers if paper not in held_back and not own.paper_kept(paper)]
 
 
 # ---- lately ----------------------------------------------------------------------------------------------------------

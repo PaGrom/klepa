@@ -88,6 +88,44 @@ def test_a_plan_that_gives_away_what_they_keep(home):
     assert (seen.text, seen.kept) == ("an event, kept", True)
 
 
+def test_a_plan_comes_without_what_they_have_forgotten_since(home):
+    """As its reminder does (#1153, #1197); put back, it is there again."""
+    room = home.fact("The dentist is in room 7", about="dentist")
+    made = home.plan("Dentist, room 7", "2027-01-04")
+    home.reminder(made, "09:00", "member")
+    home.forget(room)
+    for person in ("owner", "member"):
+        assert (home.seen(made, person).text, home.seen(made, person).own) == ("Dentist", True)
+    home.forget(room, undo=True)
+    assert home.seen(made).text == "Dentist, room 7"
+
+
+def test_a_plan_comes_without_what_another_keeps_since(home):
+    room = home.fact("The dentist is in room 7", about="dentist")
+    made = home.plan("Dentist, room 7", "2027-01-04", person="member")
+    home.reminder(made, "09:00", "owner")
+    home.keep(room)
+    assert (home.seen(made).text, home.seen(made).own) == ("Dentist", True)
+    assert (home.seen(made, "member").text, home.seen(made, "member").kept) == ("an event, kept", True)
+
+
+def test_a_plan_with_no_words_left_is_a_kind_alone(home):
+    """Not the name of its thing either: nothing says why."""
+    gate = home.fact("The code of the gate is 4711", about="gate")
+    made = home.plan("4711", "2027-01-04", fact=(home.fact("The gate is green", about="gate"), 1))
+    home.forget(gate)
+    seen = home.seen(made)
+    assert (seen.text, seen.own, seen.kept) == ("an event", False, False)
+
+
+def test_the_name_of_a_kept_present_is_no_field_of_a_plan(home):
+    letter = home.fact("The parcel comes on Monday", paper=home.paper("letter"), about="Gold ring")
+    made = home.plan("Parcel", "2027-01-04", said=False, source="document", fact=(letter, 1))
+    assert home.seen(made).text == "an event from a paper, Gold ring"
+    home.keep(home.fact("The gold ring is a present for Owner", person="member", about="Gold ring"))
+    assert home.seen(made).text == "an event from a paper"
+
+
 def test_a_plan_about_a_password(home):
     assert home.seen(home.plan("Change the wifi password", "2027-01-04")).kept
 

@@ -22,6 +22,7 @@ from typing import Any, Protocol
 from .db import transaction
 from .events import EventLog, utc_now_iso
 from .locale import Locale
+from .papers import ROWS
 from .processing.jobs import Jobs
 from .search import find
 
@@ -39,7 +40,6 @@ PAGE_TEXT = (
 )
 RESULT_KEY = "full_path"
 STEPS = ("save", "read", "find", "delete")
-_ROWS = ("job", "evidence_text", "scan_page", "reading", "evidence_fts")
 
 
 class RaisesAlerts(Protocol):
@@ -228,7 +228,7 @@ class FullPath:
             return False
         row = self.conn.execute("SELECT incoming_path FROM evidence WHERE id = ?", (record,)).fetchone()
         with transaction(self.conn):
-            for table in _ROWS:
+            for table in ROWS:
                 self.conn.execute(f"DELETE FROM {table} WHERE evidence_id = ?", (record,))
             self.conn.execute("DELETE FROM evidence WHERE id = ? AND space_id = ?", (record, SPACE))
         if row is not None and row[0]:

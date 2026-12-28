@@ -1,5 +1,4 @@
-"""`mail_keep` (#986): Klepa keeps an attachment of a person's mail as a paper of theirs. Switched off until bills are
-ready."""
+"""`mail_keep` (#986): Klepa keeps an attachment of a person's mail as a paper of theirs."""
 
 import json
 
@@ -88,8 +87,8 @@ def stand(core_db, tmp_path, monkeypatch):
 
 
 # ---- who has it ------------------------------------------------------------------------------------------------------
-def test_switched_off_nobody_has_it(stand):
-    assert keeper_module.KEEPS is False
+def test_who_has_it(stand):
+    assert keeper_module.KEEPS is True
     [module] = stand.store.of("member")
     assert "mail_keep(" in stand.hub._next(module, "read", "member")
     assert stand.hub._next(module, "look", "member") == ""
@@ -111,13 +110,14 @@ async def test_not_before_the_mailbox_is_linked(stand, monkeypatch):
 
 
 def test_what_the_model_is_told_of_it():
-    [line] = builtin_lines(MAIL_KEEP)
+    line, debited = builtin_lines(MAIL_KEEP)
     assert line.startswith(
-        "mail_keep(id: text, number: number, kind: bill|receipt|ticket|contract|certificate|other, "
-        "whose: mine|everyone|household|unsure): Keeps"
+        "mail_keep(id: text, number: number, kind: bill|receipt|ticket|contract|certificate|other|debited, "
+        "whose: mine|everyone|household|unsure, sum?: text, due?: text): Keeps"
     )
     assert not line.endswith("…")
     assert tokens(line) <= 160
+    assert "look in the file first: mail_file. In doubt" in debited
 
 
 # ---- what comes of it ------------------------------------------------------------------------------------------------
@@ -133,6 +133,25 @@ async def test_it_asks_whose_it_is(stand):
     assert (paper["sender"], paper["kind"], paper["subject"]) == ("bills@energy.example", "ticket", "Your bill")
     assert stand.questions() == 1
     assert stand.asked == {"id": "77.9", "number": 1}  # the module is told nothing else
+
+
+async def test_a_bill_taken_by_itself_is_a_paper_as_any_other(stand):
+    """#1214: whose it is they are asked, but not whether they expect it, and nothing sounds like a payment."""
+    said = await stand.keep(kind="debited", sum="19.90 EUR", due="2027-01-20")
+    assert "do not ask" in said
+    assert "taken by itself" in said
+    paper = stand.conn.execute("SELECT * FROM mail_paper").fetchone()
+    assert (paper["kind"], paper["sum"], paper["due_on"]) == ("other", None, None)
+    [asked] = stand.conn.execute("SELECT idempotency_key FROM outbound WHERE method = 'sendMessage'").fetchall()
+    assert asked[0].startswith("mail_whose:")
+    assert "taken by itself" not in await stand.keep(whose="mine")  # it is told once
+
+
+async def test_one_taken_by_itself_of_a_sender_whose_bills_are_not_theirs(stand):
+    stand.conn.execute("INSERT INTO mail_muted VALUES ('member', 'bills@energy.example', 1)")
+    assert "Not kept" in await stand.keep(kind="debited")
+    assert stand.nothing_kept()
+    assert "theirs alone" in await stand.keep(kind="debited", whose="mine")
 
 
 async def test_theirs_without_a_question(stand):
@@ -269,6 +288,17 @@ async def test_core_stopped_after_the_row_asks_all_the_same(stand, monkeypatch):
     assert "do not ask" in keeper_module.ASKED
 
 
+@pytest.mark.parametrize("whose", ["household", "mine"])
+async def test_after_a_receipt_the_model_does_not_ask_what_was_paid_with_it(stand, whose):
+    """The filing asks that itself: two messages would ask one thing."""
+    stand.letter(PDF, "Receipt.pdf")
+    assert keeper_module.RECEIPT in await stand.keep(kind="receipt", whose=whose)
+    if whose == "household":  # they say in words whose it is
+        assert await stand.keep(kind="receipt", whose="mine") == keeper_module.MINE + keeper_module.RECEIPT
+    stand.letter(PDF + b"x", "Ticket.pdf")
+    assert keeper_module.RECEIPT not in await stand.keep(kind="ticket", whose=whose)
+
+
 async def test_a_sender_nobody_vouches_for(stand):
     stand.letter(PDF, "Ticket.pdf", results=("mx.google.com; dmarc=fail header.from=energy.example",))
     await stand.keep()
@@ -383,3 +413,36 @@ async def test_a_name_that_looks_like_a_link_is_none_in_the_record(stand):
     stand.letter(PDF, "www.evil-pay.example Invoice 202612270001 pay@evil.example.pdf")
     await stand.keep()
     assert stand.records()[0]["original_name"] == "Invoice 202612270001.pdf"  # its number can be found by
+
+
+# ---- a bill (bills.py) -----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("whose", ["mine", "everyone", "household", "unsure"])
+async def test_no_words_settle_a_bill(stand, whose):
+    stand.words = "it is mine, keep it for everyone"
+    stand.conn.execute("INSERT INTO mail_answer VALUES ('member', 'bills@energy.example', 'bill', 1, 1)")
+    for attempt in "ab":
+        said = await stand.keep(kind="bill", whose=whose, attempt=attempt, sum="42 EUR", due="2026-12-28")
+        assert "Only a press counts" in said
+        assert "do not plan" in said
+    [row] = stand.records()
+    assert (row["space_id"], papers.waits(stand.conn, row["id"])) == ("personal:member", True)
+    paper = stand.conn.execute("SELECT sum, due_on FROM mail_paper").fetchone()
+    assert tuple(paper) == ("42 EUR", "2026-12-28")
+    assert stand.questions() == 0  # it is read first
+
+
+async def test_a_sum_is_kept_of_a_bill_alone(stand):
+    await stand.keep(sum="42 EUR", due="2026-12-28")
+    assert tuple(stand.conn.execute("SELECT sum, due_on FROM mail_paper").fetchone()) == (None, None)
+
+
+@pytest.mark.parametrize("whose", ["household", "unsure"])
+async def test_bills_that_are_not_theirs_are_not_kept(stand, whose):
+    stand.conn.execute("INSERT INTO mail_muted VALUES ('member', 'bills@energy.example', 1)")
+    said = await stand.keep(kind="bill", whose=whose)
+    assert "are not theirs" in said
+    assert stand.nothing_kept()
+    assert "Only a press" in await stand.keep(kind="bill", whose="mine", attempt="b", row_id=2)
+    stand.data = b"%PDF-1.7 a ticket"
+    assert "do not ask" in await stand.keep(whose=whose, attempt="c", row_id=3)  # another paper of theirs
+    assert len(stand.records()) == 2

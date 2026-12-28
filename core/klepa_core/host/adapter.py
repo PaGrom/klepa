@@ -40,9 +40,10 @@ from ..events import EventLog
 from ..keys import ensure_private_dir
 from ..knowledge import Knowledge
 from ..locale import Locale
+from ..rounds.steps import KINDS as ROUND_STEPS
 from ..slowsends import SlowSends
 from . import asked
-from .agents import MAIN
+from .agents import CORES
 from .forgetsearch import SEARCH_OFF
 from .instruction import (
     ANSWER_NOW,
@@ -433,7 +434,8 @@ class AdapterServer:
                     {"isError": True, "content": [{"type": "text", "text": "the picture is too large"}]}
                 )
             self.events.log("tool_called", {"tool": name})
-            content = [{"type": "text", "text": meta}, {"type": "image", "data": image, "mimeType": result.mime}]
+            kept = [] if result.stub is None else [{"type": "text", "text": result.stub}]
+            content = [*kept, {"type": "text", "text": meta}, {"type": "image", "data": image, "mimeType": result.mime}]
             return web.json_response({"isError": False, "content": content})
         self.events.log("tool_called", {"tool": name})
         if isinstance(result, Outside):  # #635: the plugin stores the first block alone
@@ -607,6 +609,9 @@ class AdapterServer:
                 phase = "pick" if self.day_phase is None else self.day_phase(self.turns.message_of(run_id))
                 return {"ok": True, "instruction": day_instruction(phase), "tools_allow": list(DAY_TOOLS),
                         "failure": ""}  # fmt: skip
+            if kind in ROUND_STEPS and self.reader is not None and self.reader.steps is not None:  # #638
+                told, allowed = self.reader.steps.turn(kind)
+                return {"ok": True, "instruction": told, "tools_allow": allowed, "failure": ""}
             if kind == "arrange":  # #412: the old Klepa's photos of one document
                 return {"ok": True, "instruction": arrange_instruction(), "tools_allow": list(ARRANGE_TOOLS),
                         "failure": ""}  # fmt: skip
@@ -1216,10 +1221,10 @@ class AdapterServer:
         )
 
     def _runs_internal(self, agent: str, kind: RunKind) -> bool:
-        """A review runs on a stored member's own agent only (#518): not on main, not on an agent of no
+        """A review runs on a stored member's own agent only (#518): on none of Core's, not on an agent of no
         member, and no other internal kind."""
         known = set(self.turns.agents.by_chat.values())
-        return agent != MAIN and agent in known and kind is not RunKind.OTHER_INTERNAL
+        return agent not in CORES and agent in known and kind is not RunKind.OTHER_INTERNAL
 
     def _failure_text(self, sender_id: int | None) -> str:
         """turn_failed says the owner knows: the owner's own reads what broke without naming them (#334)."""

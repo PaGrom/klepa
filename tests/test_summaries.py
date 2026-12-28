@@ -485,3 +485,162 @@ def test_the_open_line_names_every_todo(wk):
     text = wk.template("owner", wk.items("owner", MONDAY, SUNDAY, left=True), MONDAY)
     assert len(text) > 600
     assert text.endswith("number 29")
+
+
+# ---- #1209: a repeat names its rhythm and its days, and asked for the week it stands on them -------------------------
+EVERY_THREE = {"kind": "days", "every": 3}
+EVERY_TWO = {"kind": "days", "every": 2}
+
+
+def told(week, day):
+    """The things the owner's summary queued that day gives its writer."""
+    week.queue_day(day)
+    summary = week.conn.execute("SELECT id FROM week_summary WHERE person_id = 'owner'").fetchone()[0]
+    return [line for line in week.turn_text(summary).splitlines() if line.startswith("- ")]
+
+
+def asked(week, start=MONDAY):
+    """What "what is on this week?" gives, asked on that day."""
+    return [(each.id, each.time) for each in week.items("owner", start, SUNDAY, left=False, by_day=True)]
+
+
+def test_every_few_days_gives_the_writer_its_rhythm_and_this_weeks_days(wk):
+    made = item(wk.conn, "water the ferns", day="2026-12-30", rule=EVERY_THREE, at="10:30")
+    assert told(wk, "2027-01-11") == [
+        f"- f{made} | often | every 3 days | this week: Monday 2027-01-11, Thursday 2027-01-14, Sunday 2027-01-17 | "
+        "at 10:30 | water the ferns"
+    ]
+
+
+def test_a_month_gives_the_rhythm_and_the_next_day_alone(core_db):
+    week = make_week(core_db, clock=nine("2027-04-01"))
+    made = item(week.conn, "water the ferns", day="2027-03-01", rule=EVERY_THREE, at="10:30")
+    assert told(week, "2027-04-01") == [
+        f"- f{made} | often | every 3 days | next on Saturday 2027-04-03 | at 10:30 | water the ferns"
+    ]
+    [only] = week.items("owner", date(2027, 4, 1), date(2027, 4, 30), left=True, month=True)
+    assert only.days == (date(2027, 4, 3),)
+
+
+def test_a_month_sent_late_names_no_day_that_is_past(core_db):
+    week = make_week(core_db, clock=nine("2027-04-03"))
+    item(week.conn, "water the ferns", day="2027-04-01", rule=EVERY_THREE)
+    assert "| next on Sunday 2027-04-04 |" in told(week, "2027-04-03")[0]
+
+
+def test_a_repeat_that_begins_or_ends_within_the_week_names_the_days_that_come(wk):
+    item(wk.conn, "gym", day="2027-01-13", rule={"kind": "weekly", "weekdays": [0, 2, 4]}, at="18:00")
+    item(wk.conn, "choir", day="2027-01-04", rule={"kind": "weekly", "weekdays": [0, 4]}, end="2027-01-13")
+    item(wk.conn, "syrup", day="2027-01-05", rule={"kind": "daily"}, end="2027-01-13")
+    item(wk.conn, "walk the dog", day="2027-01-01", rule={"kind": "daily"})
+    by_text = {line.rsplit(" | ", 1)[1]: line for line in told(wk, "2027-01-11")}
+    assert (
+        "| every week on Monday, Wednesday, Friday | this week: Wednesday 2027-01-13, Friday 2027-01-15 |"
+        in (by_text["gym"])
+    )
+    assert "| every week on Monday, Friday | this week: Monday 2027-01-11 | until 2027-01-13 |" in by_text["choir"]
+    assert (
+        "| every day | this week: Monday 2027-01-11, Tuesday 2027-01-12, Wednesday 2027-01-13 | until"
+        in (by_text["syrup"])
+    )
+    assert "| every day | walk the dog" in by_text["walk the dog"]
+
+
+def test_what_has_not_begun_says_in_a_month_when_it_begins(core_db):
+    week = make_week(core_db, clock=nine("2027-04-01"))
+    item(week.conn, "gym", day="2027-04-12", rule={"kind": "weekly", "weekdays": [0]}, at="18:00")
+    assert "| every week on Monday | begins on Monday 2027-04-12 | at 18:00 |" in told(week, "2027-04-01")[0]
+
+
+def test_a_month_sent_late_does_not_say_that_what_has_begun_begins(core_db):
+    week = make_week(core_db, clock=nine("2027-04-03"))
+    made = item(week.conn, "pills", day="2027-04-02", rule={"kind": "daily"})
+    assert told(week, "2027-04-03") == [f"- f{made} | often | every day | pills"]
+
+
+@pytest.mark.parametrize("by_day", [False, True])
+@pytest.mark.parametrize(
+    ("rule", "done"),
+    [
+        (EVERY_THREE, (11, 14, 17)),
+        ({"kind": "weekly", "weekdays": [0, 2]}, (11, 13)),
+        ({"kind": "daily"}, range(11, 18)),
+    ],
+)
+def test_a_day_done_is_not_told_and_with_none_left_nothing_is(wk, rule, done, by_day):
+    made = item(wk.conn, "water the ferns", day="2027-01-11", rule=rule, todo=True)
+    for day in done[:-1]:
+        matters.close(wk.conn, made, f"2027-01-{day}", "owner", AT_NINE)
+    [only] = wk.items("owner", MONDAY, SUNDAY, left=True, by_day=by_day)
+    assert only.day == date(2027, 1, done[-1])
+    matters.close(wk.conn, made, f"2027-01-{done[-1]}", "owner", AT_NINE)
+    assert wk.items("owner", MONDAY, SUNDAY, left=True, by_day=by_day) == []
+
+
+def test_asked_for_the_week_a_repeat_on_three_days_stands_on_each_of_them(wk):
+    """The owner's syrup: every day until Wednesday, told at the top, was thought to be missing."""
+    course = item(wk.conn, "syrup", day="2027-01-05", rule={"kind": "daily"}, end="2027-01-13")
+    ferns = item(wk.conn, "water the ferns", day="2026-12-30", rule=EVERY_THREE, at="10:30", todo=True, kind="due")
+    dentist = item(wk.conn, "dentist", day="2027-01-11", at="09:15")
+    for at in ("20:00", "09:00"):
+        remind(wk.conn, course, at)
+    assert asked(wk) == [
+        (f"e{course}@2027-01-11", "09:00"),
+        (f"e{dentist}@2027-01-11", "09:15"),
+        (f"e{ferns}@2027-01-11", "10:30"),
+        (f"e{course}@2027-01-12", "09:00"),
+        (f"e{course}@2027-01-13", "09:00"),
+        (f"e{ferns}@2027-01-14", "10:30"),
+        (f"e{ferns}@2027-01-17", "10:30"),
+    ]
+    first = wk.items("owner", MONDAY, SUNDAY, left=False, by_day=True)[0]
+    assert (first.kind, first.times) == ("event", ("09:00", "20:00"))
+
+
+def test_asked_for_the_week_what_comes_on_four_days_stands_once_and_names_them(wk):
+    made = item(wk.conn, "water the ferns", day="2027-01-11", rule=EVERY_TWO)
+    [only] = wk.items("owner", MONDAY, SUNDAY, left=False, by_day=True)
+    assert (only.id, only.every, [day.day for day in only.days]) == (f"f{made}", 2, [11, 13, 15, 17])
+
+
+def test_a_thing_keeps_its_place_to_the_end_of_the_week(core_db):
+    """Asked on Friday: three days are left of what comes every day, and it is still told once."""
+    week = make_week(core_db, clock=nine("2027-01-15"))
+    dog = item(week.conn, "walk the dog", day="2027-01-01", rule={"kind": "daily"})
+    ferns = item(week.conn, "water the ferns", day="2027-01-11", rule=EVERY_THREE)
+    assert [ident for ident, _ in asked(week, date(2027, 1, 15))] == [f"f{dog}", f"e{ferns}@2027-01-17"]
+
+
+@pytest.mark.parametrize("reminders", [("16:00",), ("16:00", "18:00")])
+def test_a_repeat_stands_at_its_own_time_not_at_an_earlier_reminders(wk, reminders):
+    made = item(wk.conn, "gym", day="2027-01-11", rule={"kind": "weekly", "weekdays": [0, 4]}, at="18:00")
+    for at in reminders:
+        remind(wk.conn, made, at)
+    assert [at for _, at in asked(wk)] == ["18:00", "18:00"]
+
+
+def test_a_reminder_of_the_day_before_gives_a_repeat_no_time(wk):
+    made = item(wk.conn, "take out the bins", day="2027-01-11", rule={"kind": "weekly", "weekdays": [0, 4]})
+    remind(wk.conn, made, "19:00")
+    wk.conn.execute("UPDATE reminder SET days_before = 1")
+    assert [at for _, at in asked(wk)] == [None, None]
+
+
+def test_the_days_of_a_repeat_are_stored_and_read_again(wk):
+    from klepa_core.week import WeekItem
+
+    item(wk.conn, "water the ferns", day="2026-12-30", rule=EVERY_THREE)
+    [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
+    data = only.as_data()
+    assert (data["every_days"], data["days"]) == (3, ["2027-01-11", "2027-01-14", "2027-01-17"])
+    assert WeekItem.from_data(json.loads(json.dumps(data))) == only
+
+
+def test_a_summary_queued_before_the_days_were_kept_says_no_vague_rhythm(wk):
+    made = item(wk.conn, "water the ferns", day="2026-12-30", rule=EVERY_THREE)
+    wk.queue_day("2027-01-11")
+    summary, items = wk.conn.execute("SELECT id, items FROM week_summary WHERE person_id = 'owner'").fetchone()
+    [data] = json.loads(items)
+    del data["every_days"], data["days"]
+    wk.conn.execute("UPDATE week_summary SET items = ? WHERE id = ?", (json.dumps([data]), summary))
+    assert f"- f{made} | often | repeats | water the ferns" in wk.turn_text(summary)

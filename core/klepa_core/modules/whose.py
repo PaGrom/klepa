@@ -11,22 +11,28 @@ import asyncio
 import re
 import secrets
 import sqlite3
+import textwrap
 import time
 import unicodedata
 from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING
 
 from .. import papers
 from ..aio import sleep_or_stop
-from ..buttons import MAIL_ACTION, callback_data
+from ..buttons import BILL_ACTION, MAIL_ACTION, callback_data
 from ..db import transaction
 from ..events import EventLog
 from ..gatekeeper.outbox import Outbox
 from ..locale import Locale
 
+if TYPE_CHECKING:
+    from .bills import Bills
+
 WAIT_SECONDS = 86_400.0
 STEP_SECONDS = 60.0
 BUTTON_SECONDS = 30 * 86_400.0  # longer than any wait: what counts is whether the paper still waits
 NAME_CHARS = 60
+LINE_CHARS = 300  # as long as a filing may write one
 _ON_ITS_WAY = ("PENDING", "SENDING", "RETRY_WAIT")
 _LINKED = re.compile(r"\S*://\S*|\S+@\S+|\bwww\.\S*", re.IGNORECASE)
 _NUMBER = re.compile(r"\+?\d[\d ()./-]{5,}\d")
@@ -79,6 +85,7 @@ class Whose:
     ) -> None:
         self.conn, self.outbox, self.locale, self.events, self.clock = conn, outbox, locale, events, clock
         self.chats = {person: chat for chat, person in people.items()}  # a member's private chat has their own id
+        self.bills: Bills | None = None  # their questions are of another kind (bills.py)
 
     # ---- without a question ------------------------------------------------------------------------------------------
     def decide(self, person: str, sender: str | None, kind: str, says: str, for_all: bool) -> bool | None:
@@ -95,7 +102,12 @@ class Whose:
             return False
         if says == "household" and before:
             return True
-        return False if kind == "bill" else None
+        return None
+
+    def muted(self, person: str, sender: str | None) -> bool:
+        """They pressed "not mine" for a bill of this sender."""
+        found = self.conn.execute("SELECT 1 FROM mail_muted WHERE person_id = ? AND sender = ?", (person, sender))
+        return found.fetchone() is not None
 
     def _answered(self, person: str, sender: str | None, kind: str) -> bool | None:
         row = self.conn.execute(
@@ -114,7 +126,7 @@ class Whose:
         """Once for a paper that waits, whenever it is called."""
         row = self._paper(evidence_id)
         chat = None if row is None else self.chats.get(str(row["person_id"]))
-        if row is None or chat is None or row["settled_at"] is not None:
+        if row is None or chat is None or row["settled_at"] is not None or row["kind"] == "bill":
             return
         key, now = _key(evidence_id), self.clock()
         buttons = [(secrets.token_hex(16), choice) for choice in ("all", "mine")]
@@ -122,7 +134,7 @@ class Whose:
             {"text": self.locale.text(f"mail_whose_{choice}"), "callback_data": callback_data(button)}
             for button, choice in buttons
         ]
-        text = self.locale.text("mail_whose").format(paper=self._named(row), sender=self._from(row))
+        text = self.locale.text("mail_whose").format(paper=self.named(row), sender=self.sender(row))
         with transaction(self.conn):
             if not self.outbox.enqueue_text(key, chat, text, reply_markup={"inline_keyboard": [line]}):
                 return
@@ -134,6 +146,8 @@ class Whose:
 
     def pressed(self, button: sqlite3.Row, person_id: str | None) -> bool:
         """False: it is no question of theirs, or it was answered before."""
+        if str(button["action"]).startswith(BILL_ACTION):
+            return self.bills is not None and self.bills.pressed(button, person_id)
         choice, _, evidence_id = str(button["action"]).removeprefix(MAIL_ACTION).partition(":")
         row = self._paper(evidence_id)
         if row is None or person_id is None or row["person_id"] != person_id or choice not in ("all", "mine"):
@@ -155,12 +169,14 @@ class Whose:
                     (person, row["sender"], row["kind"], int(shared), now),
                 )
             told = "mail_whose_late" if how == "clock" else f"mail_whose_told_{'all' if shared else 'mine'}"
-            self._answered_as(evidence_id, self.locale.text(told).format(paper=self._named(row)))
+            self._answered_as(evidence_id, self.locale.text(told).format(paper=self.named(row)))
         self.events.log("mail_paper_settled", {"evidence_id": evidence_id, "shared": shared, "how": how})
         return True
 
     def closed(self, evidence_id: str) -> None:
         """They sent the same paper in the chat: where that went is the answer."""
+        if self.bills is not None:
+            self.bills.closed(evidence_id)
         key = _key(evidence_id)
         open_ = "SELECT 1 FROM button_action WHERE outbound_key = ? AND used_at IS NULL"
         if papers.waits(self.conn, evidence_id) or self.conn.execute(open_, (key,)).fetchone() is None:
@@ -170,13 +186,13 @@ class Whose:
         ).fetchone()
         if row is None:  # it became a part of another record
             with transaction(self.conn):
-                self._spent(key)
+                self.spent(key)
             return
         told = self.locale.text(f"mail_whose_told_{'all' if row['space_id'] == 'shared' else 'mine'}")
         with transaction(self.conn):
-            self._answered_as(evidence_id, told.format(paper=self._named(row)))
+            self._answered_as(evidence_id, told.format(paper=self.named(row)))
 
-    def _spent(self, key: str) -> None:
+    def spent(self, key: str) -> None:
         """No button of the question works any more, and one that has not left yet never does."""
         self.conn.execute(
             "UPDATE button_action SET used_at = ? WHERE outbound_key = ? AND used_at IS NULL", (str(self.clock()), key)
@@ -190,7 +206,7 @@ class Whose:
     def _answered_as(self, evidence_id: str, text: str) -> None:
         """The question becomes its answer; one that has not left yet never does."""
         key = _key(evidence_id)
-        self._spent(key)
+        self.spent(key)
         sent = self.conn.execute(
             "SELECT chat_id, telegram_message_id FROM outbound WHERE idempotency_key = ?", (key,)
         ).fetchone()
@@ -205,9 +221,12 @@ class Whose:
 
     def step(self) -> None:
         """Asks about what Core stopped over before it had asked; the day counts from when the question left."""
+        if self.bills is not None:
+            self.bills.step()
         for row in self.conn.execute(
             "SELECT p.evidence_id, p.person_id, p.asked_at, o.state FROM mail_paper p LEFT JOIN outbound o "
-            "ON o.idempotency_key = 'mail_whose:' || p.evidence_id WHERE p.settled_at IS NULL ORDER BY p.created_at"
+            "ON o.idempotency_key = 'mail_whose:' || p.evidence_id WHERE p.settled_at IS NULL AND p.kind != 'bill' "
+            "ORDER BY p.created_at"
         ).fetchall():
             evidence_id, now = str(row["evidence_id"]), self.clock()
             if row["person_id"] not in self.chats:  # nobody to ask
@@ -235,15 +254,29 @@ class Whose:
         ).fetchone()
         return row
 
-    def _named(self, row: sqlite3.Row) -> str:
+    def named(self, row: sqlite3.Row) -> str:
         kind, name = self.locale.text(f"mail_kind_{row['kind']}"), named(str(row["original_name"] or ""))
         return self.locale.text("mail_paper").format(kind=kind, name=name) if name else kind
 
-    def _from(self, row: sqlite3.Row) -> str:
-        if row["sender"] is not None:
-            return str(row["sender"])
-        shown = unfollowed(str(row["shown"]))[:NAME_CHARS].strip()
-        return self.locale.text("mail_from_unknown").format(name=shown) if shown else self.locale.text("mail_unknown")
+    def sender(self, row: sqlite3.Row) -> str:
+        return sent_by(self.locale, row)
+
+
+def sent_by(locale: Locale, row: sqlite3.Row) -> str:
+    """Of a `mail_paper`: the address the mail service vouches for, else the name written there, marked so."""
+    if row["sender"] is not None:
+        return str(row["sender"])
+    shown = unfollowed(str(row["shown"]))[:NAME_CHARS].strip()
+    return locale.text("mail_from_unknown").format(name=shown) if shown else locale.text("mail_unknown")
+
+
+def says(locale: Locale, conn: sqlite3.Connection, evidence_id: str, line: str) -> str:
+    """What a model wrote after it read a paper of a mail, for a message of Klepa's: marked as the letter's."""
+    row = conn.execute("SELECT sender, shown FROM mail_paper WHERE evidence_id = ?", (evidence_id,)).fetchone()
+    sender = locale.text("mail_unknown") if row is None else sent_by(locale, row)
+    return locale.text("mail_says").format(
+        sender=sender, line=textwrap.shorten(unfollowed(line), LINE_CHARS, placeholder="\u2026")
+    )
 
 
 def _key(evidence_id: str) -> str:
