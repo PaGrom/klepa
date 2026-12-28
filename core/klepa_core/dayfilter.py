@@ -69,16 +69,24 @@ def sentences(text: str) -> list[str]:
     return [one.strip() for one in found if one.strip()]
 
 
+def is_pasted(text: str) -> bool:
+    """Longer than anybody types, or with a link or a quotation: somebody else's words may be in it."""
+    return len(text) > TYPED_CHARS or bool(_LINK.search(text) or _QUOTED.search(text))
+
+
 def _pasted(message: Message) -> bool:
-    if message.spoken:  # nobody pastes one, and a minute of talk is long
-        return False
-    return len(message.text) > TYPED_CHARS or bool(_LINK.search(message.text) or _QUOTED.search(message.text))
+    return not message.spoken and is_pasted(message.text)  # nobody pastes a voice note, and a minute of talk is long
+
+
+def says_secret(text: str) -> bool:
+    """It has a word of a password or a code."""
+    said = f" {' '.join(_WORD.findall(normalize(text)))} "
+    return any(f" {word} " in said for word in secret_words())
 
 
 def _secret(message: Message) -> bool:
     """It has a word for one, or is one: a single word of letters with figures, or a long one with signs in it."""
-    said = f" {' '.join(_WORD.findall(normalize(message.text)))} "
-    if any(f" {word} " in said for word in secret_words()):
+    if says_secret(message.text):
         return True
     alone = message.text.strip().strip(".,!?;:()\u2026")
     if len(alone.split()) != 1 or not any(ch.isalpha() for ch in alone):

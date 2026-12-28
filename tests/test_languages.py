@@ -28,6 +28,7 @@ from klepa_core.modules.bundle import read_bundle
 from klepa_core.modules.card import Card
 from klepa_core.modules.desk import SHIPPED, ships
 from klepa_core.not_told import NOT_TOLD, without
+from klepa_core.rounds.own import stands_in
 from klepa_core.search import find, index_names, index_pages
 from klepa_core.spaces import is_private_caption
 from klepa_core.still_says import gives_away, keeps_it_to_themselves, of_a_present, says_more
@@ -1826,3 +1827,19 @@ def test_the_modules_card_as_the_owner_reads_it():
     assert ru("module_list_add_button", title="Погода") == "Добавить: Погода"
     assert ru("module_updated", title="Почта") == "Готово. Почта: обновлено."
     assert ru("module_card_now_mail_file") == "Теперь Клепа может открыть файл из письма, когда ты о нём спросишь."
+
+
+@pytest.mark.parametrize(
+    ("text", "said", "same"),
+    [
+        ("Стоматолог, Соня", "запиши Соню к стоматологу на вторник", True),
+        ("Поездка к Миле", "мы едем к Миле, поездку уже оплатили", True),
+        ("Подписка продлена", "про это под вопросом", False),
+        ("Подарки на рынке", "купи подарок, рынок возле вокзала", True),
+        ("Sastanak u školi", "imam sastanak u skoli", True),
+        ("Poklon za majku", "pokloni su za majke", True),
+    ],
+)
+def test_a_russian_or_serbian_word_in_another_form_is_the_same_word(text, said, same):
+    """#638: a plan's words are the family's own when a member said them, in whatever form."""
+    assert stands_in(text, said) is same
