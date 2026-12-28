@@ -70,6 +70,7 @@ mail_whose_late = "Відповіді не було добу, тому це ли
 mail_paper = "{kind} «{name}»"
 mail_from_unknown = "«{name}» (відправника не підтверджено)"
 mail_unknown = "відправника не підтверджено"
+mail_says = "З пошти, {sender}: {line}"
 mail_kind_bill = "рахунок"
 mail_kind_receipt = "чек"
 mail_kind_ticket = "квиток"

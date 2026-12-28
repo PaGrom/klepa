@@ -17,6 +17,10 @@ def sender_of(*results, host=GMAIL, **more):
     return letter(mail(*results, **more), host).sender
 
 
+def test_what_gmail_fetched_from_another_mailbox_has_no_sender():
+    assert sender_of(PASS, more="X-Gmail-Fetch-Info: nina@mail.example 1 pop.mail.example 995 nina") is None
+
+
 def test_gmail_vouches_by_dmarc():
     found = letter(mail(PASS), GMAIL)
     assert found.sender == "bills@energy.example"

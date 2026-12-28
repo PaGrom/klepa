@@ -70,6 +70,7 @@ mail_whose_late = "Nije bilo odgovora ceo dan, pa je ovo ostalo samo kod tebe: {
 mail_paper = "{kind} „{name}“"
 mail_from_unknown = "„{name}“ (pošiljalac nije potvrđen)"
 mail_unknown = "pošiljalac nije potvrđen"
+mail_says = "Iz pošte, {sender}: {line}"
 mail_kind_bill = "račun"
 mail_kind_receipt = "fiskalni račun"
 mail_kind_ticket = "karta"

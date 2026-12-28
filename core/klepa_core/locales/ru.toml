@@ -70,6 +70,7 @@ mail_whose_late = "Ответа не было сутки, поэтому это 
 mail_paper = "{kind} «{name}»"
 mail_from_unknown = "«{name}» (отправитель не подтверждён)"
 mail_unknown = "отправитель не подтверждён"
+mail_says = "Из почты, {sender}: {line}"
 mail_kind_bill = "счёт"
 mail_kind_receipt = "чек"
 mail_kind_ticket = "билет"

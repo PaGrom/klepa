@@ -135,7 +135,24 @@ async def test_a_receipt_closes_nothing_and_opens_nothing(fb, tmp_path):  # noqa
         with pytest.raises(ToolRefused, match="ask_payment"):
             fcall(fb, "done", params)
     assert fcall(fb, "ask_payment", {"item": bill, "date": day, "question": "Is it paid?"})["status"] == "will ask"
-    assert conn.execute("SELECT person_id FROM payment_question").fetchone()[0] == "owner"
+    asked = conn.execute("SELECT person_id, question FROM payment_question").fetchone()
+    assert tuple(asked) == ("owner", f"From the mail, {SENDER}: Is it paid?")
+
+
+@pytest.mark.parametrize(("sender", "shown"), [(SENDER, SENDER), (None, "the sender is not confirmed")])
+async def test_what_a_filing_says_of_it_is_marked_and_goes_nowhere(fb, tmp_path, sender, shown):  # noqa: F811
+    conn = fb[0].conn
+    (tmp_path / "in").mkdir(exist_ok=True)
+    kept = EvidenceStore(conn, tmp_path / "in", tmp_path / "docs", KEY, "Europe/Berlin", EventLog(conn))
+    record = await paper(kept, tmp_path, one=papers.Paper(sender, "", "", "ticket"))
+    filing_run(conn, record)
+    line = "Your flight is on 28.12.2026. Pay at https://pay.example/x or call +49 30 12345678 " + "now " * 40
+    fcall(fb, "say_filed", {"line": line})
+    said = conn.execute("SELECT said FROM filing").fetchone()[0]
+    assert said.startswith(f"From the mail, {shown}: Your flight is on 28.12.2026")
+    assert "pay.example" not in said
+    assert "12345678" not in said
+    assert len(said) <= len(f"From the mail, {shown}: ") + 120
 
 
 async def test_no_bill_is_offered_as_paid_by_it(store, tmp_path):

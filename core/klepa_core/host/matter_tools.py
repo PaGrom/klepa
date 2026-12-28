@@ -24,6 +24,7 @@ from ..filing import still_closed
 from ..kept import timeless
 from ..links.sent import ENTRY
 from ..locale import common_words
+from ..modules import whose
 from ..notices import IN_CHAT_KINDS, MOVED, TOLD, added_by, dealt_with, moved, moving, not_as_told, stands
 from ..nudges import LEAD_DAYS
 from ..originals import stems
@@ -3821,7 +3822,7 @@ def _ask_payment(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         raise ToolRefused("one question per record")
     space = str(item["space_id"])
     if _files_a_mail(box, caller):  # whose mail it was, whoever is reminded of the bill
-        person = caller.person_id
+        person, question = caller.person_id, whose.says(_reminders(box).locale, box.conn, caller.filing[1], question)
     elif item["nudge"]:  # the person the bill reminds (re-review N2 of #600)
         person = matters.bill_person(item, _owner(box))
     else:
@@ -3844,6 +3845,8 @@ def _say_filed(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     line = " ".join(str(params["line"]).split())
     if not line or len(line) > LINE_CHARS:
         raise ToolRefused(f"line: one or two sentences, at most {LINE_CHARS} characters")
+    if _files_a_mail(box, caller):
+        line = whose.says(_reminders(box).locale, box.conn, caller.filing[1], line)
     box.conn.execute("UPDATE filing SET said = ? WHERE extraction_id = ?", (line, caller.filing[0]))
     return {"status": "kept"}
 

@@ -27,6 +27,7 @@ WAIT_SECONDS = 86_400.0
 STEP_SECONDS = 60.0
 BUTTON_SECONDS = 30 * 86_400.0  # longer than any wait: what counts is whether the paper still waits
 NAME_CHARS = 60
+LINE_CHARS = 120
 _ON_ITS_WAY = ("PENDING", "SENDING", "RETRY_WAIT")
 _LINKED = re.compile(r"\S*://\S*|\S+@\S+|\bwww\.\S*", re.IGNORECASE)
 _NUMBER = re.compile(r"\+?\d[\d ()./-]{5,}\d")
@@ -240,10 +241,22 @@ class Whose:
         return self.locale.text("mail_paper").format(kind=kind, name=name) if name else kind
 
     def _from(self, row: sqlite3.Row) -> str:
-        if row["sender"] is not None:
-            return str(row["sender"])
-        shown = unfollowed(str(row["shown"]))[:NAME_CHARS].strip()
-        return self.locale.text("mail_from_unknown").format(name=shown) if shown else self.locale.text("mail_unknown")
+        return sent_by(self.locale, row)
+
+
+def sent_by(locale: Locale, row: sqlite3.Row) -> str:
+    """Of a `mail_paper`: the address the mail service vouches for, else the name written there, marked so."""
+    if row["sender"] is not None:
+        return str(row["sender"])
+    shown = unfollowed(str(row["shown"]))[:NAME_CHARS].strip()
+    return locale.text("mail_from_unknown").format(name=shown) if shown else locale.text("mail_unknown")
+
+
+def says(locale: Locale, conn: sqlite3.Connection, evidence_id: str, line: str) -> str:
+    """What a model wrote after it read a paper of a mail, for a message of Klepa's: marked as the letter's."""
+    row = conn.execute("SELECT sender, shown FROM mail_paper WHERE evidence_id = ?", (evidence_id,)).fetchone()
+    sender = locale.text("mail_unknown") if row is None else sent_by(locale, row)
+    return locale.text("mail_says").format(sender=sender, line=unfollowed(line)[:LINE_CHARS].strip())
 
 
 def _key(evidence_id: str) -> str:
