@@ -6,6 +6,7 @@ import pytest
 
 from klepa_core import db
 from klepa_core.modules import accounts as accounts_module
+from klepa_core.modules import bundle as bundle_module
 from klepa_core.modules.accounts import MOST, Mark
 from klepa_core.modules.bundle import BundleRefused, pinned, read_bundle
 from klepa_core.modules.store import ModuleStore
@@ -50,6 +51,33 @@ def test_a_module_says_that_it_can_have_several(tmp_path):
     assert tools["read"]["item"] == "id"
     assert tools["look"]["news"] is True
     assert not bundle_of(tmp_path / "b", change=(), add=CONNECT).connect.several
+
+
+TOLD = READ.replace('item = "id"', 'item = "id"\ntold_with = "look"')
+API_3 = (API[0], API[1].replace("1.2", "1.3"))
+
+
+def test_a_tool_may_be_told_of_with_the_answers_of_another(tmp_path):
+    bundle = bundle_of(tmp_path / "a", change=(API_3, RULES), add=TOLD + SEVERAL)
+    tools = pinned(bundle, LISTED)
+    assert tools["read"]["told_with"] == "look"
+    assert "told_with" not in tools["look"]
+
+
+@pytest.mark.parametrize(("name", "why"), [("read", "another tool"), ("nothing", "another tool"), ("", "told_with")])
+def test_told_with_names_another_tool(tmp_path, name, why):
+    with pytest.raises(BundleRefused, match=why):
+        bundle_of(tmp_path / "a", change=(API_3, RULES), add=TOLD.replace('"look"', f'"{name}"') + SEVERAL)
+
+
+def test_what_is_told_with_an_answer_is_short(tmp_path, monkeypatch):
+    bundle = bundle_of(tmp_path / "a", change=(API_3, RULES), add=TOLD + SEVERAL)
+    line = "demo_read(id: text): Reads one."
+    monkeypatch.setattr(bundle_module, "MAX_TOLD", len(line))
+    pinned(bundle, LISTED)
+    monkeypatch.setattr(bundle_module, "MAX_TOLD", len(line) - 1)
+    with pytest.raises(BundleRefused, match="told_with"):
+        pinned(bundle, LISTED)
 
 
 def test_what_was_approved_before_stays_the_same(tmp_path):

@@ -3,6 +3,7 @@ each (#1174)."""
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -14,13 +15,14 @@ from hub_stand import CUT, HEAD, FakeProcess
 from klepa_core.host.tools import ToolRefused
 from klepa_core.modules import hub as hub_module
 from klepa_core.modules.accounts import MOST, Mark
-from klepa_core.modules.budget import ACCOUNTS_CHARS, accounts_line
+from klepa_core.modules.budget import NAME_CHARS, accounts_line, accounts_room, link_line, module_lines, prompt_lines
 from klepa_core.modules.bundle import pinned, read_bundle
 from klepa_core.modules.link import WAIT_SECONDS
 from klepa_core.modules.mailserver import Found
 from klepa_core.modules.process import Answer, ModuleFailed
 from klepa_core.modules.released import RELEASED
 from klepa_core.modules.several import News, news_line
+from klepa_core.modules.store import described
 from klepa_core.servicebot import MODULES_ACTION
 from modules_kit import IMAP, NO_HOSTS, write_bundle
 from test_channel_intake import NOW
@@ -104,7 +106,7 @@ async def test_what_the_model_is_told_of_them(stand):
     await stand.link_box("ann")
     part = stand.hub.part("member")
     assert "demo_look(place?: text, new?: true|false)" in part
-    assert "demo_link(address: text, server?: text): Links a further account." in part
+    assert "demo_link(address: text, server?: text): Links a further account" in part
     assert "demo_unlink():" in part
     assert "takes this one's place" not in part
     assert "ann@example.org" not in part
@@ -116,6 +118,56 @@ async def test_what_the_model_is_told_of_them(stand):
     assert "demo_unlink(account: text)" in part
     assert "demo: 2 accounts are linked: ann@example.org, work@example.org." in part
     assert "example.org" not in stand.hub.part("owner")
+
+
+def told_with(stand, tool, other):
+    """As a module of the interface 1.3 has it."""
+    row = json.loads(stand.conn.execute("SELECT tools FROM module").fetchone()["tools"])
+    row[tool]["told_with"] = other
+    stand.conn.execute("UPDATE module SET tools = ?", (json.dumps(row),))
+
+
+async def test_a_tool_told_of_with_an_answer_is_not_in_every_prompt(stand):
+    await stand.link_box("ann")
+    told_with(stand, "read", "look")
+    assert "demo_read" not in stand.hub.part("member")
+    answer = await stand.look()
+    line = "demo_read(id: text): Reads one."
+    assert answer.text == f"{hub_module.NEXT}{line}\n{HEAD}mail of ann"
+    assert line not in (await stand.look(tool="demo_read", id="1.1")).text  # it works, whoever knows of it
+
+
+async def test_several_accounts_tell_of_it_once(two):
+    told_with(two, "read", "look")
+    line = "demo_read(id: text): Reads one."
+    text = (await two.look()).text
+    assert text.startswith(f"{hub_module.NEXT}{line}\n{HEAD}")
+    assert text.count(line) == 1  # not for each account
+
+
+async def test_an_answer_that_is_none_tells_of_no_tool(stand):
+    await stand.link_box("ann")
+    told_with(stand, "read", "look")
+    stand.boxes["ann"] = Answer("no such place", error=True)
+    assert (await stand.look()).text == f"{hub_module.FAILED}{HEAD}no such place"
+
+
+async def test_a_long_address_is_shortened_in_the_prompt_and_can_be_named_so(stand):
+    long = "ann-" + "x" * 50
+    await stand.link_box(long)
+    await stand.link_box("work")
+    part = stand.hub.part("member")
+    short = f"{long}@example.org"[: NAME_CHARS - 3] + "..."
+    assert f"{short}, work@example.org." in part
+    for name in (short, f"{long}@example.org"):
+        assert (await stand.look(account=name)).text.endswith(f"mail of {long}")
+
+
+async def test_two_that_look_alike_when_shortened_must_be_named_whole(stand):
+    for end in "ab":
+        await stand.link_box("ann-" + "x" * 50 + end)
+    with pytest.raises(ToolRefused, match=r"xa@example\.org, .*xb@example\.org"):
+        await stand.look(account=("ann-" + "x" * 50)[: NAME_CHARS - 3] + "...")
 
 
 async def test_the_same_mailbox_is_not_linked_twice(two):
@@ -541,6 +593,31 @@ async def test_of_mail_the_owners_list_counts_mailboxes(service_stand, monkeypat
     assert "(2 accounts)" in desk._on_for(["member"], "demo")
 
 
-def test_the_longest_line_of_accounts_is_in_the_budget():
-    longest = [f"{n}{'a' * 63}@{'b' * 100}" for n in range(MOST)]
-    assert len(accounts_line(SimpleNamespace(id="mail"), longest)) + 1 <= ACCOUNTS_CHARS
+@pytest.mark.parametrize("module_id", ["mail", "a" * 16])
+@pytest.mark.parametrize("letter", ["a", "\u044f", "\U0001f600"])
+def test_the_longest_line_of_accounts_is_in_the_budget(module_id, letter):
+    module = SimpleNamespace(id=module_id, connect=SimpleNamespace(several=True))
+    longest = [f"{n}{letter * 63}@{'b' * 100}" for n in range(MOST)]
+    assert len(f"\n{accounts_line(module, longest)}".encode()) <= len(accounts_room([module]))
+
+
+def described_with_help(tmp_path, words):
+    helped = SEVERAL.replace("the mailbox address", words)
+    bundle = read_bundle(
+        write_bundle(tmp_path / "h", change=[API, RULES, NO_HOSTS], add=READ + helped), forbidden_hosts=()
+    )
+    return described(bundle, pinned(bundle, LISTED))
+
+
+def test_the_card_shows_what_who_has_linked_nothing_is_told(tmp_path):
+    module = described_with_help(tmp_path, "as they wrote it")
+    lines = module_lines(module)
+    assert link_line(module) in lines
+    assert "as they wrote it" in link_line(module)
+    assert link_line(module, further=True) in lines
+
+
+def test_the_budget_counts_the_longer_of_the_two_states(tmp_path):
+    module = described_with_help(tmp_path, "x" * 150)
+    counted = "\n".join(prompt_lines(replace(module, tools={})))
+    assert counted == "\n".join([link_line(module), module.hint])

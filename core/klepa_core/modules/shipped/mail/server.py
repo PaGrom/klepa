@@ -456,7 +456,7 @@ def main() -> None:
             answer["result"] = {
                 "protocolVersion": message["params"]["protocolVersion"],
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "mail", "version": "0.4.0"},
+                "serverInfo": {"name": "mail", "version": "0.4.1"},
             }
         elif method == "tools/list":
             answer["result"] = {"tools": TOOLS}

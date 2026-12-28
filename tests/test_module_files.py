@@ -13,6 +13,7 @@ from klepa_core.host.tools import ToolRefused
 from klepa_core.modules import files
 from klepa_core.modules import hub as hub_module
 from klepa_core.modules.files import FileRefused, empty, prepare, take
+from klepa_core.modules.hub import FAILED
 from klepa_core.modules.opener import Opener
 from klepa_core.modules.process import Answer
 from klepa_core.modules.released import RELEASED
@@ -224,7 +225,7 @@ async def test_a_long_one_comes_in_parts_without_a_second_fetch(mail):
     assert "This is part 3 of 3." in third.text
     assert mail.fetches() == 1
     assert [size > 1000 for _, _, size in mail.log()] == [True, True]  # each counts as a stranger's words
-    assert (await mail.open(attempt="a", part=4)).text == HEAD + "The file has 3 parts."
+    assert (await mail.open(attempt="a", part=4)).text == FAILED + HEAD + "The file has 3 parts."
     await mail.open(attempt="b")
     assert mail.fetches() == 2
     mail.now += 1000
@@ -294,7 +295,7 @@ async def test_what_the_module_says_of_a_file_it_cannot_fetch(mail):
 
     mail.answer = answer
     shown = await mail.open()
-    assert (shown.text, shown.error) == (HEAD + "The mail has no attachments.", True)
+    assert (shown.text, shown.error) == (FAILED + HEAD + "The mail has no attachments.", True)
 
 
 async def test_a_sign_in_refused_meanwhile_is_told_as_ever(mail):

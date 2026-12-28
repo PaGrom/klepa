@@ -74,7 +74,7 @@ class = "query"
 |---|---|
 | `id` | 2 to 16 small Latin letters and digits, a letter first. The model sees a tool as `<id>_<tool>` |
 | `version` | three numbers, `1.2.3` |
-| `klepa` | the versions of this interface the module works with. This one is 1.2; 1.0 had no `[about]`, 1.1 no `several`, `item` and `news` |
+| `klepa` | the versions of this interface the module works with. This one is 1.3; 1.0 had no `[about]`, 1.1 no `several`, `item` and `news`, 1.2 no `told_with` |
 | `kind`, `scope` | `ability` and `personal`; other values are for later |
 | `title`, `author` | for the owner's card, one line each, 60 and 80 characters |
 | `[about.en]` | what a person reads of it, see [the card](#the-card) |
@@ -84,10 +84,24 @@ class = "query"
 | `class` | `read`: it reads the person's own account. `query`: what is asked goes to a third party |
 | `item` | of a tool: the argument that takes an id from `items`; see [several accounts](#several-accounts) |
 | `news` | of one tool: `true` when it says [what is new](#what-is-new) |
+| `told_with` | of a tool: another tool, with whose answers Klepa is told of this one; see [the prompt is small](#the-prompt-is-small) |
 | `[connect]` | what it needs of the person's account; see [below](#an-account-of-the-persons) |
 | `[needs]` | other modules it works with; see [below](#a-module-that-needs-another) |
 
 A key this page does not name is refused, so a misspelt one is found at once.
+
+### The prompt is small
+
+All that a person's modules say of themselves stands in each of their messages to the model, and there is little room: when it is used up, the owner cannot turn another module on. So say little, and what is only of use after another tool has answered, say then:
+
+```toml
+[[tool]]
+name = "file"
+class = "read"
+told_with = "read"
+```
+
+Klepa then hears of `file` with each answer of `read`, above your text and as Core's words, and of nothing before that. Hint at it in your `hint`, or she tells a person that it cannot be done. The tool it names must be one that is in the prompt itself, and all such tools of a module take at most 1,200 characters. The owner's card shows them like the others.
 
 ### The two classes
 

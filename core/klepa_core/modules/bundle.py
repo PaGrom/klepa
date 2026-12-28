@@ -18,10 +18,12 @@ from typing import Any
 
 from ..processing.sandbox import MODULE_ENV
 from .builtin import BUILTINS, MODULES_CARD
-from .schema import NAME, SchemaRefused, check_schema, plain
+from .schema import NAME, SchemaRefused, check_schema, one_line, plain
 
-MODULE_API = (1, 2)
-# 1.1: [about], and server of [connect]. 1.2: several of [connect], item and news of [[tool]]
+MODULE_API = (1, 3)
+# 1.1: [about], and server of [connect]. 1.2: several of [connect], item and news of [[tool]].
+# 1.3: told_with of [[tool]]
+MAX_TOLD = 1200  # characters of all that is told with one answer, which OpenClaw writes to a file from 16,000 on
 MAX_FILES = 200
 MAX_ENTRIES = 1000  # files and folders
 MAX_BYTES = 5 * 1024 * 1024
@@ -82,6 +84,7 @@ class ToolRule:
     cls: str  # "read": the person's own account; "query": what is asked goes to a third party
     item: str = ""  # the argument that is the id of a thing it named before: that one's account is asked
     news: bool = False  # with `new: true` it tells what came since the person last asked
+    told_with: str = ""  # the tool with whose answers the model is told of this one, instead of in every prompt
 
 
 @dataclass(frozen=True)
@@ -268,7 +271,16 @@ def pinned(bundle: Bundle, listed: Sequence[Mapping[str, Any]]) -> dict[str, Any
             raise BundleRefused(f"tool {rule.name}: account is an argument of Klepa's own")
         known: dict[str, Any] = {"class": rule.cls, "description": description, "schema": schema}
         # only when they are there: what an owner approved before stays the same
-        result[rule.name] = known | ({"item": rule.item} if rule.item else {}) | ({"news": True} if rule.news else {})
+        known |= {"item": rule.item} if rule.item else {}
+        known |= {"told_with": rule.told_with} if rule.told_with else {}
+        result[rule.name] = known | ({"news": True} if rule.news else {})
+    late = [
+        one_line(f"{bundle.id}_{name}", tool["schema"], tool["description"])
+        for name, tool in result.items()
+        if "told_with" in tool
+    ]
+    if sum(map(len, late)) > MAX_TOLD:
+        raise BundleRefused(f"tool: the tools with told_with take more than {MAX_TOLD} characters")
     if bundle.connect is not None and bundle.connect.check not in found:
         raise BundleRefused(f"connect: check {bundle.connect.check}: the server does not list it")
     return result
@@ -605,7 +617,7 @@ def _tools(tools: object) -> tuple[ToolRule, ...]:
             raise BundleRefused(f"tool {name}: class {cls} needs a newer Klepa")
         if cls not in ("read", "query"):
             raise BundleRefused(f"tool {name}: class must be read or query")
-        _table(tool, f"tool {name}", {"name", "class", "item", "news"}, later={})
+        _table(tool, f"tool {name}", {"name", "class", "item", "news", "told_with"}, later={})
         if name in found:
             raise BundleRefused(f"tool {name} is named twice")
         item, news = tool.get("item", ""), tool.get("news", False)
@@ -613,7 +625,13 @@ def _tools(tools: object) -> tuple[ToolRule, ...]:
             raise BundleRefused(f"tool {name}: item must name one of its arguments")
         if not isinstance(news, bool):
             raise BundleRefused(f"tool {name}: news must be true or false")
-        found[name] = ToolRule(name, cls, item, news)
+        told_with = tool.get("told_with", "")
+        if not isinstance(told_with, str) or ("told_with" in tool and not NAME.fullmatch(told_with)):
+            raise BundleRefused(f"tool {name}: told_with must name another tool")
+        found[name] = ToolRule(name, cls, item, news, told_with)
+    for rule in found.values():
+        if rule.told_with and (rule.told_with not in found or found[rule.told_with].told_with):
+            raise BundleRefused(f"tool {rule.name}: told_with must name another tool, one that is in the prompt")
     if sum(rule.news for rule in found.values()) > 1:
         raise BundleRefused("tool: a module has no two tools with news")
     return tuple(found.values())

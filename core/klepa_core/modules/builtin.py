@@ -27,6 +27,7 @@ class Builtin:
     title: str
     hint: str
     tools: Mapping[str, Mapping[str, Any]]  # as Installed.tools
+    told_with: str = ""  # the tool of the module of that id with whose answers its lines go, not in every prompt
 
 
 LINKS = Builtin(
@@ -74,6 +75,7 @@ MAIL_KEEP = Builtin(
             },
         }
     },
+    told_with="read",
 )
 
 # Of the owner alone, whether they have any or not (#1112, #1144): it changes nothing, a press on the card does.
@@ -85,7 +87,7 @@ MODULES_CARD = Builtin(
         "card": {
             "class": "builtin",
             "description": "A card in their service chat. all: they ask what modules there are, or for a new one. "
-            "links: turn them on or off for a member. Only a press changes it.",
+            "links: on or off for a member. Only a press changes it.",
             "logged": ("which",),
             "schema": {
                 "type": "object",
