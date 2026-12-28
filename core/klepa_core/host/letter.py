@@ -7,7 +7,6 @@ import json
 import sqlite3
 from collections.abc import Collection
 from dataclasses import dataclass
-from datetime import datetime
 from typing import TYPE_CHECKING
 
 from .. import keeping
@@ -68,7 +67,7 @@ def letter(box: ToolBox, reader: str | None, record: str) -> Letter:
     from . import one_space  # it builds on `tools`, which builds on this
 
     family, names = relatives(box.conn, record), tuple(box.names.values())
-    rows = [row for row in _kept(box.conn, reader, family) if not _given(box.conn, reader, row)]
+    rows = [row for row in _kept(box.conn, reader, family) if not keeping.given(box.conn, reader, row)]
     kept: list[tuple[Said, str | None, int | None]] = []
     own = _their_own(box, reader, family) if rows else []
     for row in rows:
@@ -105,20 +104,6 @@ def _kept(conn: sqlite3.Connection, reader: str | None, family: list[str]) -> li
         "WHERE e.id IN (SELECT value FROM json_each(?)) AND k.person_id IS NOT ? ORDER BY k.id, s.rowid",
         (json.dumps(family), reader),
     ).fetchall()
-
-
-def _given(conn: sqlite3.Connection, reader: str | None, row: sqlite3.Row) -> bool:
-    """Whether another than its keeper sent the paper in before it was kept, or this reader did at any time."""
-    sent = conn.execute(
-        "SELECT authenticated_subject, received_at FROM evidence WHERE id = :record UNION ALL "
-        "SELECT authenticated_subject, received_at FROM arrival WHERE evidence_id = :record",
-        {"record": row["record"]},
-    ).fetchall()
-    return any(
-        who is not None and (who == reader or (
-            who != row["person_id"] and datetime.fromisoformat(at).timestamp() < row["since"]))
-        for who, at in sent
-    )  # fmt: skip
 
 
 def _has_all(own: Said, fact: Said, names: Collection[str]) -> bool:

@@ -107,6 +107,8 @@ interim_cancelled = "Cancelled. The file is saved."
 cancelled_named = "Cancelled: {what}. The file is saved."
 migrated_by = "{name} (moved over)"  # stage 3c: who sent an original the old Klepa kept
 reminder_fire = "Reminder: {text}"
+reminder_no_words = "Reminder: something is set for this time, but I can no longer say what it is."
+plan_no_words = "something I can no longer name"
 reminder_when = "When: {when}"
 reminder_from = "from {name}"
 reminder_late = "(late by {late})"
@@ -742,6 +744,23 @@ little = [
 # asks: what asks to remember and says nothing itself; knows: with a "not" it is a secret too;
 # others: who it is, a fact that names somebody must not say by itself
 [own_words]
+# what a number is the number of (#1039, #1153), each form by itself: words that also mean something else beside a
+# number ("office 7 pm", "class 7") are left out
+room = ["room", "rooms", "ward"]
+floor = ["floor"]
+gate = ["gate"]
+seat = ["seat", "seats"]
+platform = ["platform"]
+carriage = ["carriage"]
+row = ["row"]
+door = ["door"]
+flat = ["flat", "apartment"]
+house = ["house"]
+locker = ["locker"]
+number = ["number"]
+limit = ["more", "less", "over", "exceed", "most", "max", "maximum"]
+by = ["by", "before", "until", "till"]
+or = ["or"]
 me = ["i", "me", "my", "mine", "myself"]
 you = ["you", "your", "yours", "yourself"]
 links = ["a", "an", "the", "is", "are", "am", "'s", "'re", "'m"]

@@ -132,6 +132,21 @@ def by_others(conn: sqlite3.Connection, viewer: str | None, record: str) -> list
     ).fetchall()
 
 
+def given(conn: sqlite3.Connection, reader: str | None, row: sqlite3.Row) -> bool:
+    """Whether another than its keeper sent the paper in before it was kept, or this reader did at any time: then it is
+    not kept from them. The row has the `record`, the keeper and since when."""
+    sent = conn.execute(
+        "SELECT authenticated_subject, received_at FROM evidence WHERE id = :record UNION ALL "
+        "SELECT authenticated_subject, received_at FROM arrival WHERE evidence_id = :record",
+        {"record": row["record"]},
+    ).fetchall()
+    return any(
+        who is not None and (who == reader or (
+            who != row["person_id"] and datetime.fromisoformat(at).timestamp() < row["since"]))
+        for who, at in sent
+    )  # fmt: skip
+
+
 # ---- the signed journal (#1120) ----
 _NEWS = """
 WITH last AS (SELECT substr(item, 6) AS id, action, person_id, source, MAX(seq) FROM privacy_journal

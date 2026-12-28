@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import cards, keeping, notes, statuscard
+from . import cards, keeping, next_value, notes, statuscard
 from .config import Config
 from .daynotes import OFF
 from .db import VOICE_SUFFIXES, connect, migrate, owner_service_chat, seed, transaction
@@ -44,6 +44,7 @@ from .merge import resolve
 from .own_voice import make_theirs
 from .privacy import MIRROR_SUBDIR, ZERO, PrivacyJournal, entry_hash, mirror_name, read_mirror, verify_entry
 from .reminders import restart_repeats, skip_through
+from .rounds import store as rounds
 from .search import index_names, index_pages
 from .signing import verify
 from .snapshot import DOCUMENTS_SUBDIR, SnapshotError, verify_snapshot
@@ -269,6 +270,8 @@ def _apply(conn: sqlite3.Connection, entry: dict[str, Any]) -> str:
         if hide:
             conn.execute("UPDATE fact SET status = 'hidden' WHERE id = ?", (row["id"],))
             keeping.forgotten(conn, ident, time.time())
+            if entry.get("source"):  # #1126
+                next_value.forgotten(conn, row, str(resolve(conn, str(entry["source"])) or entry["source"]))
             return "applied"
         if row["field_kind"] is not None and row["conflict_with"] is None and newer_value(conn, row) is not None:
             return "kept"
@@ -642,6 +645,7 @@ def _restore_db(
             # #1031: what was forgotten after the snapshot is not known here, so no day of before becomes a note
             conn.execute("DELETE FROM host_setting WHERE key LIKE 'day_notes_from:%'")
             conn.execute("UPDATE day_note SET state = 'cancelled', ended_at = ? WHERE lines IS NULL", (now,))
+            rounds.after_restore(conn, now)  # #638: nobody has the mode until they turn it on again
             # the gateway's sessions hold turns from after the snapshot: forgotten before anything is served
             conn.execute(
                 "INSERT INTO host_setting(key, value) VALUES (?, ?) "

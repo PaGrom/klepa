@@ -1541,6 +1541,13 @@ def test_a_no_said_after_the_snapshot_is_still_a_no(scene, last):
     assert conn.execute("SELECT 1 FROM host_setting WHERE key LIKE 'day_notes_from:%'").fetchone() is None
 
 
+def test_a_restore_turns_the_rounds_off(scene):
+    """#638: what was said or forgotten since the snapshot is not known, so nobody is written to by themselves."""
+    scene.conn.execute("INSERT INTO round_pref(person_id, given_at, on_since) VALUES ('owner', 1, 2)")
+    conn, _ = restore(scene, snapshot(scene))
+    assert tuple(conn.execute("SELECT given_at, on_since, off_why FROM round_pref").fetchone()) == (1, None, "restore")
+
+
 # ---- #1120: what somebody kept of a family letter after the snapshot -------------------------------------------------
 def kept_of(scene, record_id):
     from klepa_core.knowledge import Said

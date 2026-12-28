@@ -40,6 +40,7 @@ from .host.websearch import MONTH_DAYS, WebSearches
 from .keys import KeyFileError, ensure_private_dir, key_from_paper, load_key, paper_copy, restore_key
 from .logs import configure_logging
 from .modules import command as module_command
+from .rounds import command as rounds_command
 from .servicebot import bind_owner_chat, new_bind_code
 from .setup import MOVE_STEP_NAMES, STEP_NAMES
 from .setup.discover import LOCALES
@@ -163,6 +164,10 @@ def _parser() -> argparse.ArgumentParser:
         action.add_argument("--config", required=True, type=Path)
         if name in ("on", "off"):
             action.add_argument("--person", required=True, help="the member's person_id in the config")
+    rounds = commands.add_parser("rounds").add_subparsers(dest="action", required=True)  # #638
+    shown = rounds.add_parser("picture")
+    shown.add_argument("--config", required=True, type=Path)
+    shown.add_argument("--person", required=True, help="the member's person_id in the config")
     keys = commands.add_parser("keys").add_subparsers(dest="action", required=True)
     for name in ("paper-backup", "restore"):
         keys.add_parser(name).add_argument("--config", required=True, type=Path)
@@ -475,6 +480,8 @@ def main(argv: list[str] | None = None) -> int:
             return _web_search(cfg, args)
         if args.command == "module":
             return module_command.run(cfg, args)
+        if args.command == "rounds":
+            return rounds_command.run(cfg, args)
         if args.command == "restore" and args.done:
             return restore.leave_hold(cfg, agent_loaded=lambda: macos.status(instance=cfg.instance) != "not installed")
         if args.command == "restore":

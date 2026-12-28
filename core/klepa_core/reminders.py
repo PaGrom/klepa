@@ -48,6 +48,7 @@ from .recurrence import (
     place,
     quiet_end,
 )
+from .set_before import NO_WORDS, Unsaid
 
 NO_ACTION = "filing_no:"  # "Not needed" under what a filing added (bills PR 2a)
 ACTION = "remind:"  # a button that sets a reminder another person's turn could not set alone
@@ -233,6 +234,7 @@ class Reminders:
                 state = self.conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()[0]
                 if state != "open":
                     raise ItemOver("the thing was dropped") if state == "cancelled" else ItemDone("the thing is over")
+            made = item is None
             item = (
                 item
                 if item is not None
@@ -277,6 +279,10 @@ class Reminders:
                 ),
             )
             reminder = int(cursor.lastrowid or 0)
+            if since is not None:  # its words are those of the question the press answers (#1153)
+                self.conn.execute("UPDATE reminder SET text_at = ? WHERE id = ?", (since, reminder))
+                if made:
+                    self.conn.execute("UPDATE item SET text_at = ? WHERE id = ?", (since, item))
             comes: datetime | None = first
             if rule.kind != "once":
                 comes = self.to_come(self.conn.execute("SELECT * FROM reminder WHERE id = ?", (reminder,)).fetchone())
@@ -330,6 +336,8 @@ class Reminders:
             self.conn, item, now, at_time=self._time_ahead(row, day), end_date=row["end_date"] if _once(row["rule"])
             else None, matter_id=None if matter is None else int(matter["id"]), in_summary=0,
         )  # fmt: skip
+        since = row["created_at"] if row["text_at"] is None else row["text_at"]  # its words are no newer (#1153)
+        self.conn.execute("UPDATE item SET text_at = ? WHERE id = ?", (since, item))
         return item, (day - start).days
 
     def day_ahead(self, thing: sqlite3.Row | Mapping[str, Any]) -> date | None:
@@ -1328,12 +1336,13 @@ class Reminders:
             )
         }
         payer = matters.bill_person(item, owner)
-        text = self.locale.text(key).format(who=self._name(person), text=item["text"])
         for who, member in self.members.items():
             if who == person or not (who == payer or member.telegram_id in chats):
                 continue
             if matters.item_visible(self.conn, who, item) and not self._untold(int(item["id"]), who):
                 stamp = int(self.clock() * 1000)  # dropped and brought back again: told each time
+                told = self.named_to(who, item, str(item["text"]))
+                text = self.locale.text(key).format(who=self._name(person), text=told)
                 self.outbox.enqueue_text(f"bill_{what}:{item['id']}:{who}:{stamp}", member.telegram_id, text)
 
     def _untold(self, item: int, person: str) -> bool:
@@ -1376,14 +1385,17 @@ class Reminders:
                 if row["next_due"] is not None and author in (row["created_by"], *json.loads(row["recipients"]))
             ]
             who = self._name(person)
+            name = self.named_to(author, before if called == before["text"] else after, called)
             if seen and still:
                 text = self.locale.text("reminder_changed_by").format(
-                    who=who, text=called, when=self.when(self._local(min(still)))
+                    who=who, text=name, when=self.when(self._local(min(still)))
                 )
             elif gone:
-                text = self.locale.text("reminder_cancelled_by").format(who=who, text=gone[0]["text"])
+                text = self.locale.text("reminder_cancelled_by").format(
+                    who=who, text=self._told(gone[0], author) or self.locale.text("plan_no_words")
+                )
             else:
-                text = self.locale.text("reminder_changed_now").format(who=who, text=called)
+                text = self.locale.text("reminder_changed_now").format(who=who, text=name)
             self.outbox.enqueue_text(
                 f"reminder_changed:{item}:{author}:{secrets.token_hex(4)}", member.telegram_id, text
             )
@@ -1397,7 +1409,8 @@ class Reminders:
         item = self.conn.execute("SELECT * FROM item WHERE id = ?", (row["item_id"],)).fetchone()
         if item is not None and not matters.item_visible(self.conn, author.person_id, item):
             return
-        text = self.locale.text(key).format(who=self._name(person), text=row["text"])
+        told = self._told(row, author.person_id) or self.locale.text("plan_no_words")
+        text = self.locale.text(key).format(who=self._name(person), text=told)
         self.outbox.enqueue_text(f"reminder_{what}:{row['id']}:{row['version'] + 1}", author.telegram_id, text)
 
     def move(
@@ -2162,7 +2175,7 @@ class Reminders:
         recipients = [str(other) for other in (people if people is not None else json.loads(row["recipients"]))]
         facts = {
             "to": self._name(person),
-            "text": str(row["text"]),
+            "text": self._told(row, person),
             "set_by": None if row["created_by"] == person else self._name(str(row["created_by"])),
             "also_to": [self._name(other) for other in recipients if other != person and other in self.members],
             "repeats": Rule.from_json(row["rule"]).kind,
@@ -2260,7 +2273,7 @@ class Reminders:
         if row is None:
             return None
         facts = json.loads(row[0])
-        lines = [f"Write the reminder message to {facts['to']}.", f"Reminder: {facts['text']}"]
+        lines = [f"Write the reminder message to {facts['to']}.", f"Reminder: {facts['text'] or NO_WORDS}"]
         now = self.zone_now()  # as the turn reads it: midnight may have passed since the firing
         if facts.get("thing"):
             lines.append(f"When it is: {_said_when(facts['thing'], now)}")
@@ -2497,6 +2510,19 @@ class Reminders:
                 task.cancel()
 
     # ---- helpers --------------------------------------------------------------------------------------------------
+    def _told(self, row: sqlite3.Row, person: str) -> str:
+        """Its words for this person, without what was forgotten or is kept from them since (#1153)."""
+        return Unsaid(self.conn, person, self.clock()).reminder(row)
+
+    def named_to(self, person: str, item: sqlite3.Row, called: str) -> str:
+        """The same of a plan's words, for a line about it."""
+        told = Unsaid(self.conn, person, self.clock()).item({**dict(item), "text": called})
+        return told or self.locale.text("plan_no_words")
+
+    def says_more(self, person: str, line: str, at: float) -> bool:
+        """Whether a line written of a document at that time says what this person is not told any more (#1153)."""
+        return Unsaid(self.conn, person, self.clock()).left(line, at, paper=True) != line
+
     def _thing(self, row: sqlite3.Row, firing: int) -> dict[str, str | None] | None:
         """When the thing of a firing is, which is often not when its reminder comes (#725): its day, the last day of a
         span, and its own time. None when that is not known; a day that cannot be read holds no reminder back."""
@@ -2575,7 +2601,8 @@ class Reminders:
     def _text(
         self, row: sqlite3.Row, person: str, late: float, missed: int, thing: dict[str, str | None] | None
     ) -> str:
-        lines = [self.locale.text("reminder_fire").format(text=row["text"])]
+        told = self._told(row, person)
+        lines = [self.locale.text("reminder_fire").format(text=told) if told else self.locale.text("reminder_no_words")]
         when = None if thing is None else self._when_line(row, thing)
         if when is not None:
             lines.append(when)

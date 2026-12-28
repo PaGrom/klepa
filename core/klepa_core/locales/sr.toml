@@ -107,6 +107,8 @@ interim_cancelled = "Otkazala sam. Fajl je sačuvan."
 cancelled_named = "Otkazala sam: {what}. Fajl je sačuvan."
 migrated_by = "{name} (preneto)"
 reminder_fire = "Podsećam: {text}"
+reminder_no_words = "Podsetnik: za ovo vreme je nešto zakazano, ali više ne mogu da kažem šta."
+plan_no_words = "nešto što više ne mogu da imenujem"
 reminder_when = "Kada: {when}"
 reminder_from = "od {name}"
 reminder_late = "(zakasnila sam {late})"
@@ -785,6 +787,28 @@ little = [
 # in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;
 # not: one that is lost turns the fact round; ends: what is written after a number; secret: it is no family fact then
 [own_words]
+# what a number is the number of (#1039, #1153), each form by itself: words that also mean something else beside a
+# number ("office 7 pm", "class 7") are left out
+room = [
+    "soba", "sobe", "sobi", "sobu", "kabinet", "kabineta", "kabinetu", "ordinacija", "ordinacije", "ordinaciji",
+    "ordinaciju", "učionica", "učionice", "učionici", "učionicu", "соба", "собе", "соби", "собу", "кабинет",
+    "кабинета", "кабинету", "ординација", "ординације", "ординацији", "ординацију", "учионица", "учионице",
+    "учионици", "учионицу",
+]
+floor = ["sprat", "sprata", "spratu", "спрат", "спрата", "спрату"]
+gate = ["gejt", "gejta", "gejtu", "гејт", "гејта", "гејту"]
+seat = ["sedište", "sedišta", "sedištu", "седиште", "седишта", "седишту"]
+platform = ["peron", "perona", "peronu", "перон", "перона", "перону"]
+carriage = ["vagon", "vagona", "vagonu", "вагон", "вагона", "вагону"]
+row = []
+door = ["vrata", "vratima", "врата", "вратима"]
+flat = ["stan", "stana", "stanu", "стан", "стана", "стану"]
+house = ["kuća", "kuće", "kući", "kuću", "кућа", "куће", "кући", "кућу"]
+locker = ["ormarić", "ormarića", "ormariću", "ормарић", "ормарића", "ормарићу"]
+number = ["broj", "broja", "broju", "број", "броја", "броју"]
+limit = ["više", "manje", "preko", "najviše", "maksimum", "maks", "више", "мање", "преко", "највише", "максимум", "макс"]
+by = ["do", "pre", "до", "пре"]
+or = ["ili", "или", "nego", "već", "него", "већ"]
 me = [
     "ja", "mene", "me", "meni", "mi", "mnom", "moj", "moja", "moje", "moji", "mog", "moga", "mojoj", "mom", "mome",
     "mojim", "mojih", "moju", "ја", "мене", "ме", "мени", "ми", "мном", "мој", "моја", "моје", "моји", "мог", "мога",

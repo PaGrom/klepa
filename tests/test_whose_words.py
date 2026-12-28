@@ -121,7 +121,8 @@ READERS = {
     "host/one_space.py": "compares",
     "host/holds.py": "compares",
     "host/letter.py": "compares: what the others are not told of a letter's text",
-    "host/no_longer.py": "compares: what goes from Klepa's own messages of the day; it only takes lines out",
+    "no_longer.py": "compares: what goes from Klepa's own messages of the day; it only takes lines out",
+    "set_before.py": "compares: what goes from a plan's words; it only takes words out",
     "not_told.py": "the same",
     "keeping.py": "what a person keeps from the others, for comparisons; shows it to nobody",
     "host/out_of_sight.py": "compares",
@@ -131,12 +132,15 @@ READERS = {
     "filing.py": "a record's own facts, for the filing of that record",
     "periods.py": "a record's own facts, compared",
     "payments.py": "a record's own facts, compared",
+    "next_value.py": "a fact's own quote, kept with it on its day in the same space; shown to nobody",
     "forgetting.py": "a background look through notes, which answers with the numbers of lines",
     "db.py": "the schema",
     "move/movefile.py": "the owner's file of a move, checked",
     "move/apply.py": "the same, written",
     "host/replies.py": "the message a person replies to, in the same chat",
     "host/intake.py": "the same",
+    "daynotes.py": "compares: what a wish to forget takes from the notes",
+    "rounds/own.py": "shows it to who said it; for another, and for what is kept, compares",
 }
 
 

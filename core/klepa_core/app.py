@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db, filing, keeping, periods, restore, retention, upgrade_job
+from . import botapi, db, filing, keeping, next_value, periods, restore, retention, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
@@ -98,6 +98,7 @@ from .processing.removal import remove as remove_folder
 from .processing.sandbox import sandbox_available, sandbox_for
 from .recurrence import in_quiet_hours
 from .reminders import Reminders
+from .rounds import store as rounds_store
 from .schedule import DailyJob, Scheduler
 from .selfcheck import FullPath
 from .servicebot import ServiceBot, tell_dead, tell_unbound
@@ -1597,6 +1598,7 @@ async def _voice_retention(cfg: Config, store: EvidenceStore, alerts: Alerts, da
     ModuleStore(store.conn, cfg.modules_dir, cfg.module_keys_dir).forget_old()
     link.forget_old(store.conn, now=time.time())
     forget_old_looks(store.conn, now=time.time())
+    rounds_store.forget_old(store.conn, time.time())
     WebSearches(store.conn, events, zone=ZoneInfo(cfg.timezone)).forget_old()
     removed = await retention.remove_expired(
         store.conn, incoming_dir=store.incoming_dir, documents=store.documents, key=store.key,
@@ -1844,6 +1846,9 @@ async def run_service(
                 )
                 if host is not None:
                     host.tools.voice_days = cfg.retention.voice_days
+                    if host.tools.knowledge is not None:  # #1126
+                        begin_values = functools.partial(next_value.on_day, host.tools.knowledge)
+                        scheduler.jobs.append(DailyJob("next_values", next_value.BEGIN_AT, begin_values))
                 reminders = Reminders(  # stage 4a: sent by Core itself, also while the host is held
                     conn,
                     outbox,

@@ -13,7 +13,7 @@ from pathlib import Path
 import fakemodel
 
 from .budget import Budget, Stopped, may_go_on
-from .checks import Verdict, check
+from .checks import Verdict, as_told, check
 from .dialogue import Dialogue, filled
 from .judge import Ask, Judged, answers, judge
 from .pace import Pace, paces, summary
@@ -139,7 +139,7 @@ class Exam:
                     played = await player.play()
                     with made.core() as conn:
                         self.budget.look(conn, made.failed)
-                        one.verdicts = [check(wanted, played, conn) for wanted in dialogue.checks]
+                        one.verdicts = [check(wanted, played, conn, as_told) for wanted in dialogue.checks]
                     who = [None if step.hasten else 1 + (step.who == "second") for step in dialogue.steps]
                     try:
                         one.paces = paces(played, who, await made.steps())

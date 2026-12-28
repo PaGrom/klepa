@@ -107,6 +107,8 @@ interim_cancelled = "Скасувала. Файл збережено."
 cancelled_named = "Скасувала: {what}. Файл збережено."
 migrated_by = "{name} (перенесено)"
 reminder_fire = "Нагадую: {text}"
+reminder_no_words = "Нагадування: на цей час щось призначено, але сказати, що саме, я вже не можу."
+plan_no_words = "щось, чого я вже не можу назвати"
 reminder_when = "Коли: {when}"
 reminder_from = "від {name}"
 reminder_late = "(запізнилася на {late})"
@@ -774,6 +776,26 @@ little = [
 # in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;
 # not: one that is lost turns the fact round; ends: what is written after a number; secret: it is no family fact then
 [own_words]
+# what a number is the number of (#1039, #1153), each form by itself: words that also mean something else beside a
+# number ("office 7 pm", "class 7") are left out
+room = [
+    "кабінет", "кабінету", "кабінеті", "кабінетом", "каб", "кімната", "кімнати", "кімнаті", "кімнату", "палата",
+    "палати", "палаті", "палату", "аудиторія", "аудиторії", "аудиторію",
+]
+floor = ["поверх", "поверху", "поверсі"]
+gate = ["гейт", "гейта"]
+seat = ["місце", "місця"]
+platform = ["платформа", "платформи", "платформі", "платформу"]
+carriage = ["вагон", "вагона", "вагоні", "вагону"]
+row = ["ряд", "ряду"]
+door = ["двері", "дверей"]
+flat = ["квартира", "квартири", "квартирі", "квартиру", "кв"]
+house = ["будинок", "будинку"]
+locker = ["комірка", "комірки", "комірці", "комірку", "шафка", "шафці"]
+number = ["номер", "номера", "номеру"]
+limit = ["більше", "менше", "понад", "перевищувати", "щонайбільше", "максимум", "макс"]
+by = ["до", "к"]
+or = ["або", "чи"]
 me = [
     "я", "мене", "мені", "мною", "мій", "моя", "моє", "мої", "мого", "моєї", "моєму", "моїй", "моїм", "моїх", "моїми",
     "мою",

@@ -459,6 +459,21 @@ def test_a_background_turn_the_account_refuses_is_heard_too(monkeypatch, kind, m
     assert failed == [kind]
 
 
+def test_the_probe_core_blocks_itself_is_no_failed_turn(monkeypatch):
+    """#1191: its end looks like a failure; the other probe asks the model, so its failure is one."""
+    from klepa_core.host import adapter
+
+    monkeypatch.setattr(adapter.AdapterServer, "_turn_end", lambda self, boot_id, message: {"ok": True})
+    failed = []
+    with ExitStack() as stack:
+        for patch in hearing(failed):
+            stack.enter_context(patch)
+        for name in ("klepa-probe", "klepa-modelprobe"):
+            end = {"session_key": f"agent:main:{name}:1f", "success": False, "error_kind": "other"}
+            assert adapter.AdapterServer._turn_end(None, "b", end) == {"ok": True}
+    assert failed == ["other"]
+
+
 def test_a_run_stops_in_the_middle_of_a_dialogue_when_its_hours_end(monkeypatch):
     import exam.budget as module
 
