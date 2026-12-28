@@ -4956,7 +4956,7 @@ flowchart TD
 
 Code: `klepa_core/rounds/`; `klepa rounds picture` prints what a round of a person would begin with now. Issue #638.
 
-Klepa is to look around by herself: at each person's own times she looks at what is near for them, and tells them one thing worth knowing, or nothing. It is built in steps. **So far there are the picture of now and the clock, and nothing in Core starts either:** no model runs, nobody is told anything, and nothing is written but the empty tables of schema 65.
+Klepa is to look around by herself: at each person's own times she looks at what is near for them, and tells them one thing worth knowing, or nothing. It is built in steps. **So far there are the picture of now and the clock, and nothing in Core starts either:** no model runs, nobody is told anything, and nothing is written but the empty tables of schema 67.
 
 ```mermaid
 flowchart TD
