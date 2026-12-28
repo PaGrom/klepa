@@ -11,7 +11,7 @@ from typing import Any
 from ..host.served import clean
 from ..links.desk import Said
 from ..links.sent import ENTRY
-from ..papers import KINDS
+from ..papers import DEBITED, KINDS
 from .schema import one_line
 
 SAYS = ("mine", "everyone", "household", "unsure")  # whose the model takes a paper to be
@@ -56,7 +56,9 @@ BUILTINS: Mapping[str, Builtin] = {LINKS.id: LINKS}
 MAIL_KEEP = Builtin(
     "mail",
     "Mail",
-    "",
+    "mail_keep: debited is a bill whose money is plainly taken by itself (a direct debit that is set up, a card on "
+    "file). When the mail does not say how a bill is paid, look in the file first: mail_file. In doubt, or when that "
+    "is only offered or stands under an if: bill.",
     {
         "keep": {
             "class": "builtin",
@@ -68,7 +70,7 @@ MAIL_KEEP = Builtin(
                 "properties": {
                     "id": {"type": "string"},
                     "number": {"type": "integer"},
-                    "kind": {"type": "string", "enum": list(KINDS)},
+                    "kind": {"type": "string", "enum": [*KINDS, DEBITED]},
                     "whose": {"type": "string", "enum": list(SAYS)},
                     "sum": {"type": "string"},
                     "due": {"type": "string"},

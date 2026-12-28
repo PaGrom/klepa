@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from . import merge
 
 KINDS = ("bill", "receipt", "ticket", "contract", "certificate", "other")
+DEBITED = "debited"  # what a model may call a bill whose money goes by itself (#1214): kept as any other paper
 ROWS = ("job", "evidence_text", "scan_page", "reading", "evidence_fts")  # what Core made of a record by reading it
 SENT = "('telegram', 'mail')"  # the channels of what people gave Klepa themselves: not the old Klepa's, not Core's own
 _WAITING = "EXISTS (SELECT 1 FROM mail_paper w WHERE w.evidence_id = {record} AND w.settled_at IS NULL)"

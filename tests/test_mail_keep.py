@@ -110,13 +110,14 @@ async def test_not_before_the_mailbox_is_linked(stand, monkeypatch):
 
 
 def test_what_the_model_is_told_of_it():
-    [line] = builtin_lines(MAIL_KEEP)
+    line, debited = builtin_lines(MAIL_KEEP)
     assert line.startswith(
-        "mail_keep(id: text, number: number, kind: bill|receipt|ticket|contract|certificate|other, "
+        "mail_keep(id: text, number: number, kind: bill|receipt|ticket|contract|certificate|other|debited, "
         "whose: mine|everyone|household|unsure, sum?: text, due?: text): Keeps"
     )
     assert not line.endswith("…")
     assert tokens(line) <= 160
+    assert "look in the file first: mail_file. In doubt" in debited
 
 
 # ---- what comes of it ------------------------------------------------------------------------------------------------
@@ -132,6 +133,25 @@ async def test_it_asks_whose_it_is(stand):
     assert (paper["sender"], paper["kind"], paper["subject"]) == ("bills@energy.example", "ticket", "Your bill")
     assert stand.questions() == 1
     assert stand.asked == {"id": "77.9", "number": 1}  # the module is told nothing else
+
+
+async def test_a_bill_taken_by_itself_is_a_paper_as_any_other(stand):
+    """#1214: whose it is they are asked, but not whether they expect it, and nothing sounds like a payment."""
+    said = await stand.keep(kind="debited", sum="19.90 EUR", due="2027-01-20")
+    assert "do not ask" in said
+    assert "taken by itself" in said
+    paper = stand.conn.execute("SELECT * FROM mail_paper").fetchone()
+    assert (paper["kind"], paper["sum"], paper["due_on"]) == ("other", None, None)
+    [asked] = stand.conn.execute("SELECT idempotency_key FROM outbound WHERE method = 'sendMessage'").fetchall()
+    assert asked[0].startswith("mail_whose:")
+    assert "taken by itself" not in await stand.keep(whose="mine")  # it is told once
+
+
+async def test_one_taken_by_itself_of_a_sender_whose_bills_are_not_theirs(stand):
+    stand.conn.execute("INSERT INTO mail_muted VALUES ('member', 'bills@energy.example', 1)")
+    assert "Not kept" in await stand.keep(kind="debited")
+    assert stand.nothing_kept()
+    assert "theirs alone" in await stand.keep(kind="debited", whose="mine")
 
 
 async def test_theirs_without_a_question(stand):
