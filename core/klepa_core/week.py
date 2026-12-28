@@ -656,7 +656,7 @@ class Week:
         wrong = _wrong_ids(items, told, left_out)
         if text:
             wrong += self._wrong_text(summary, text, items, set(told), month)
-        elif told or any(item.weight == "must" for item in items):
+        elif told:  # what must be told is in there, or refused already
             wrong.append("text: write it; there are things to tell")
         elif self.mode(str(row["person_id"])) == "on":
             wrong.append("text: write it; this person wants to hear it also when nothing is planned")
