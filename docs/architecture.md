@@ -2101,6 +2101,7 @@ flowchart TD
 | A member's chat with Klepa's tab, or another topic of it | `agent:m<k>:telegram:direct:<chat>`, `…:thread:<chat>:<topic>` |
 | A reminder's words | `agent:m<k>:klepa-say:<host message>`: the recipient's agent |
 | A reader's background job | `agent:main:klepa-job:<host message>` |
+| A small step of the rounds (#638, switched off) | `agent:rounds:klepa-job:<host message>` |
 | A run that reads a page behind a link | `agent:main:klepa-link:<host message>` |
 | The gate's probes | `agent:main:klepa-probe:<hex>`; the model probe `agent:m<k>:klepa-modelprobe:<hex>` |
 | A chat with no member's agent | `agent:main:telegram:direct:<chat>`, as before |
@@ -2858,7 +2859,7 @@ sequenceDiagram
 Code: `klepa_core/host/jobs.py` (`JobLauncher`), `turns.py` (`job_person`), `sessions.py` (`delete_jobs`). A page's
 reading, a record's extraction, its filing (bills PR 2a, Filing documents below), a week or month summary and a morning's
 bill nudge (bills PR 2b, Bill nudges below) are the reader's units, and so is a look through a member's notes for
-forgotten things (#627, Forgetting a thing below), and a member's day (#1031, Each member's own memory above). They are queued, issued one at a time, and given an
+forgotten things (#627, Forgetting a thing below), a member's day (#1031, Each member's own memory above) and the small steps of the rounds (#638, The rounds below). They are queued, issued one at a time, and given an
 instruction and tools of their own:
 
 - **The launch.** The reader issues the unit's message (kind `reading`) to the reader peer of its space. Core then
@@ -2884,7 +2885,7 @@ instruction and tools of their own:
   a busy provider or an expired login backs off, and is no attempt; a job refused at its start reached no model, and
   counts as one the gateway did not take.
 - **A clean session each time.** Once a unit is settled, before anything else is issued, every
-  `agent:main:klepa-job:` session is deleted with its transcript (`sessions.delete`, no reset, which would make it
+  `klepa-job:` session, on `main` and on `rounds`, is deleted with its transcript (`sessions.delete`, no reset, which would make it
   again), so no unit sees an earlier one's record. The gateway stops a run that is still on before it deletes its
   session, and refuses when it does not stop; then the next unit waits. Core's deletes and its sweep of the archives
   they leave go one at a time, whichever thread asks: the gateway opens an archive just after it made it (#555).
@@ -4113,7 +4114,7 @@ sequenceDiagram
 
 ### Papers kept from a mail
 
-Code: `klepa_core/modules/keeper.py`, `whose.py` and `sender.py`, `klepa_core/papers.py`, `Readers.keepable` (#986). **Switched off** (`keeper.KEEPS`) until bills and receipts from a mail are ready; all else here is in place. `mail_keep {id, number, kind, whose}` makes an attachment a record of the person's, like a file they sent in the chat. The model names the paper's kind and whom it takes it to be for; the person alone gives it to the family.
+Code: `klepa_core/modules/keeper.py`, `whose.py`, `bills.py`, `payees.py` and `sender.py`, `klepa_core/papers.py`, `Readers.keepable` (#986). Whoever has linked a mailbox has it. `mail_keep {id, number, kind, whose, sum, due}` makes an attachment a record of the person's, like a file they sent in the chat. The model names the paper's kind and whom it takes it to be for; the person alone gives it to the family.
 
 ```mermaid
 flowchart TD
@@ -4125,7 +4126,9 @@ flowchart TD
     K -->|yes| H{"these bytes are<br/>here already?"}
     H -->|"yes, and settled"| HS["said; theirs goes to all<br/>by their own words only"]
     H -->|"yes, and it waits"| W
-    H -->|no| D{"do their words, or an earlier<br/>answer, say whose it is?"}
+    H -->|no| Q{"is it a bill<br/>that somebody pays?"}
+    Q -->|yes| BW["a record that waits, theirs:<br/>see the next picture"]
+    Q -->|no| D{"do their words, or an earlier<br/>answer, say whose it is?"}
     D -->|yes| R["a record, theirs or for all"]
     D -->|no| W["a record that waits, theirs;<br/>Core asks: For all, Only me"]
     W -->|"a button, their words,<br/>or the paper sent in the chat"| R
@@ -4142,15 +4145,41 @@ What is asked, and what not (`Whose.decide`, the first line that fits):
 | they want it for everyone (`everyone`) | their own message says so, and gave no other file to all | for all; an earlier "only me" is forgotten |
 | anything | they answered "only me" for this sender and kind before | theirs |
 | it is about the home or the family (`household`) | they answered "for all" for this sender and kind before | for all |
-| anything | it is a bill | theirs |
 | anything else | | asked |
 
 - **A letter shares nothing.** The model has read the mail, and the mail may tell it what to do. So its word alone gives nothing to the family: it takes a press, now or earlier, or "for everyone" in what the person surely wrote themselves (`OwnMessages.text`, strict).
-- **An answer is remembered** for the sender's whole address and the kind of paper, and only when the mail service vouches for the sender: `Authentication-Results` on top, by the service's documented name, passing for the domain of From. That is Gmail today. For others Klepa says "the sender is not confirmed", asks each time and remembers nothing.
+- **A bill that is taken by itself** (a direct debit that is set up, a card on file) is nothing to pay, so it goes the way of any other paper, and Klepa says that it is taken (#1214). The model calls it `debited`, and looks into the file first when the mail does not say how it is paid; in doubt it is a bill. It is kept under the kind `other`, whose answers count for it; a sender whose bills are not theirs stays muted. Klepa says it as the sender's words. When a letter claims it falsely and the filing finds something to pay in the paper, it is held and its person is asked, with the word about another account; a demand that the filing takes for a task is not (#1215).
+
+A bill goes another way, since anybody can write one and a wrong yes costs money:
+
+```mermaid
+flowchart TD
+    B["a bill waits until it is read,<br/>10 minutes at most"] --> S{"all its accounts were said yes to<br/>in bills of this sender?"}
+    S -->|yes| Y["theirs or for all, as before;<br/>no question"]
+    S -->|no| Q["Core asks: Yes, for all / Yes, only me / Not mine.<br/>Another account than before, or none, is said"]
+    Q -->|yes| Y2["settled; its accounts are known<br/>for this sender from now on"]
+    Q -->|"no answer"| A["asked once more on the day before it is due,<br/>or on the second day; then it waits on"]
+    A --> Q
+    Q -->|not mine| N["put away: found nowhere;<br/>no more bills of this sender unasked"]
+    N -->|"Bring it back, within a day"| Q
+    N -->|a day later| G["its file and its text are gone"]
+    Y --> F["facts, filing, reminders"]
+    Y2 --> F
+    C["a contract, a certificate..., kept and settled"] --> D{"does its filing find<br/>something to pay?"}
+    D -->|no| F
+    D -->|"yes, and the accounts<br/>are not known"| H["held; Core asks: shall I remind you?"]
+    H -->|yes| F
+    H -->|do not remind| K["it stays as it is, and nothing is filed of it"]
+```
+
+- **A bill is theirs by a press alone.** No words count, for the model that would pass them on has read the letter. Until then nothing reminds of it.
+- **Accounts** are found by their form and check digits (`payees.py`): an IBAN, a Serbian domestic number, a Russian one beside its bank's code. Only a sender the mail service vouches for has known ones, each person their own. The question shows the sum and the day only when the paper itself has them. A paper of which a page was not read, or only a part, is never of a known series: the rest may name another account.
+- **What a paper of a mail says is a stranger's word**, as the mail is. In a person's own turn `get` and `view_page` leave a stub in the session, the turn closes, removes and silences nothing, and `search` and `recall` give no words of it: of a fact out of a paper whose sender never got a yes only that it is there (`"from": "a mail, not confirmed"`). Its filing closes and opens nothing; of a receipt it asks. What Klepa's messages take from such a filing is marked "From the mail", and neither they nor the things it makes have links or phone numbers in their names. A reminder of such a thing says its name alone.
+- **An answer is remembered** for the sender's whole address and the kind of paper, and only when the mail service vouches for the sender: `Authentication-Results` on top, by the service's documented name, passing for the domain of From. That is Gmail today. Not a mail that Gmail fetched from another mailbox (`X-Gmail-Fetch-Info`). For others Klepa says "the sender is not confirmed", asks each time and remembers nothing.
 - **While it waits** nothing is built on it: it is read, but gives no facts, dates, filing or copy, and what remembers or plans refuses to name it. Once settled it counts as come at that moment, so its dates are new to who sees them. The day runs from when the question left; a question that has not left yet when the answer comes never does, and one that was sent turns into its answer.
 - **What is kept at all** is stricter than what is read, since a person will open it with their own programs: `.pdf`, `.docx`, `.xlsx`, `.odt`, `.ods`, `.txt`, `.csv` and pictures. Not a PDF with JavaScript (`pdfinfo`, every page), not an Office file with macros, embedded objects or outside templates (`processing/office_look.py`), nothing with a password, no `.doc` or `.rtf`, and nothing that cannot be looked into. Its ending and type come from what it is, never from the mail. It is no search for viruses.
-- **Tables** (schema 65): `mail_paper` (a record of a mail: its sender, kind, when asked and settled) and `mail_answer` (person, sender, kind, the answer).
-- **What is not promised.** A paper kept for oneself and later given to all is two records. A bill that the model takes for something else can be asked about like any paper. Nothing reminds of an open question; after a day the paper is theirs.
+- **Tables** (schema 65): `mail_paper` (a record of a mail: its sender, kind, when asked and settled) and `mail_answer` (person, sender, kind, the answer). Schema 69: of a bill its sum, day, accounts and how it went (in `mail_paper`), `mail_payee` (person, sender, account, whether for all) and `mail_muted` (person, sender).
+- **What is not promised.** A paper kept for oneself and later given to all is two records. A bill that the model takes for something else is asked about like any paper, and once more when its filing finds what to pay. After a day without an answer such a paper is theirs, and a bill waits on. A press says that they expect the bill, not that the letter is true: a sender whose own mailbox was broken into, with the same account, is not told apart. What a filing made of a paper of a mail, a thing or an item, carries its words into later turns. A backup made before "Not mine" and restored later brings the bill back as one that waits, for its person alone and without its file.
 
 ### The rules
 
@@ -4785,7 +4814,7 @@ flowchart TD
   W -->|"nothing left that says anything"| N["it says that something is set for this time,<br/>and who set it"]
 ```
 
-  - *What goes* is as little as tells it. A room's, floor's, gate's, seat's, platform's or locker's number goes wherever it is called one (each locale lists the words in `own_words`, for a letter's room is often remembered in the letter's words). Any other number goes where the text is about the same thing and names the number alike: a forgotten fee of 100 euro takes nothing from "take bus 100 to the dentist". One of four digits or more that is no year and not round needs the thing or no other name ("flight 4711" is not the gate's code). A day or an hour goes only from the part that is about the thing, and not a deadline ("pay for swimming by 18 January"). With a number goes what belongs to it: the "not" of "not in room 7", the "or 8" after it. Of a quantity that is limited or comes with a second one only the thing's name stays, for half a dose is a wrong one. What has no number goes when the text says most of the words that tell it, the thing and people's names not counted, and only where it names the thing or the person the fact is about: "Ann likes milk" takes nothing from "buy milk". A present that is kept goes by one word. The part's own hour stays.
+  - *What goes* is as little as tells it. A room's, floor's, gate's, seat's, platform's or locker's number goes wherever it is called one (each locale lists the words in `own_words`, for a letter's room is often remembered in the letter's words). Any other number goes where the text is about the same thing and names the number alike: a forgotten fee of 100 euro takes nothing from "take bus 100 to the dentist". One of four digits or more that is no year and not round needs the thing or no other name ("flight 4711" is not the gate's code). A day or an hour goes only from the part that is about the thing, and not a deadline ("pay for swimming by 18 January"), which is a word such as "by" right before a day ("drop by the dentist on 18 January" is none). A day goes whole, with its weekday, and however it is written: "the 18th of January" is read as "18 January", and "the 18th" alone as the fact's day when that is the 18th and it is no other thing's number ("the 18th floor", "room 18") nor the start of a span ("from the 18th to 20 January") (`_days_in_full`, #1199). No spellings are added here any more: #1203 lets the turn reword the plan itself. Of the fact's hour on another day only the hour goes, and that day stays as it was written. With a number goes what belongs to it: the "not" of "not in room 7", the "or 8" after it. Of a quantity that is limited or comes with a second one only the thing's name stays, for half a dose is a wrong one. What has no number goes when the text says most of the words that tell it, the thing and people's names not counted, and only where it names the thing or the person the fact is about: "Ann likes milk" takes nothing from "buy milk". A present that is kept goes by one word. The part's own hour stays.
   - *What stays:* the name of the thing, for nobody may miss the dentist because the room was forgotten, or because somebody said in their own chat that they are afraid of the dentist. A present that is kept goes with its name. The reader's own reminder loses nothing by what another keeps: a hole in one's own words would tell that there is a secret. Nor does what a paper told everybody, by what another says for themselves alone; and, as in the letter itself (#1108), nobody is kept from what they sent in themselves, nor from a paper that somebody else than its keeper sent in before (`keeping.given`; Klepa's own messages go by it too, #1142). A plan's own day and hour are never cut out of it: they are no part of its words. So a secret that is the thing's own name ("clinic, cancer", where the memory calls the thing "cancer") is still said. The words of a reminder are those of whoever made the plan: "remind me too" makes them nobody else's own.
   - *Since when:* `text_at` of `item` and `reminder`; empty: when it was made. A new text of a plan keeps the old time, or "and milk too" would tell the others the ring that the plan has said without them. It counts from now only when all in it that somebody is not told is untold to whoever changes it too, and is in their own message again: "it is in room 7 after all". What another keeps no change of the plan frees; the one who keeps it hears what the others are told. A change by somebody who was not told the whole keeps in the plan what another keeps of it. A reminder that waited for a press has the time of its question. The words of a plan that a paper gave are as old as the paper (when it came), and so is the line its filing wrote: "the room only for me" is often said right after the letter, while the letter is still being filed. One set later with the plan's old words has them from the plan.
   - *Who is told:* whoever has it forgotten or keeps it hears which of the plans they see come without it and what is left of each, and is asked what a plan without words should say. Where they still hear it all themselves, the others who see the plan are named; that one of these is told it all the same, for they keep it too, is not said. The plan is named to them as they were told it before, so what somebody else keeps of it is not in the answer. Nobody else is told anything.
@@ -4932,7 +4961,8 @@ flowchart TD
     P -- "yes, asked again" --> M
     P -- no --> M["makes its own, filed_in set"]
 ```
-- **The words sent with a document lead its filing** (#727). A ticket whose caption said that guests were coming was filed as their two departures, for the turn was given the record's name alone. Now the instruction says that those words, where they say what the paper is for, come before what such a paper usually means, and names the case: a travel ticket is guests' when the words say so or none of the travellers it names could be of the family, and then filed by their arrival, with its time and number, and the day they leave, with no reminder unless the words say who meets them; it adds nothing when the words say that it is neither's; any other is a trip of the family (its departures, reminded the evening before). A filing has the facts alone, so the extractor remembers both ends of every leg, the place in the field's name: a field knows no digits, so two arrivals told apart by a number would be one field, and the later would take the earlier one's place. For the same reason a ticket's facts are about the ticket, by its number and first day, never about the traveller alone: the next ticket of the same way would move the first one's event. Its travellers are facts with no field, or the second would take the first one's place and a member with a guest would look like guests alone. The words are data, as the record is: they close no bill and set no reminder beyond the filing's rules. A photo's caption no longer stands for its name in the message's first line, where it came uncleaned.
+- **The words sent with a document lead its filing** (#727). A ticket whose caption said that guests were coming was filed as their two departures, for the turn was given the record's name alone. Now the instruction says that those words, where they say what the paper is for, come before what such a paper usually means, and names the case: a travel ticket is guests' when the words say so or none of the travellers it names could be of the family, and then filed by their arrival, with its time and number, and the day they leave, with no reminder unless the words say who meets them (one that tells no arrival, by its departure on the way here: #1206); it adds nothing when the words say that it is neither's; any other is a trip of the family (its departures, reminded the evening before). A filing has the facts alone, so the extractor remembers both ends of every leg, the place in the field's name: a field knows no digits, so two arrivals told apart by a number would be one field, and the later would take the earlier one's place. For the same reason a ticket's facts are about the ticket, by its number and first day, never about the traveller alone: the next ticket of the same way would move the first one's event. Its travellers are facts with no field, or the second would take the first one's place and a member with a guest would look like guests alone. The words are data, as the record is: they close no bill and set no reminder beyond the filing's rules. A photo's caption no longer stands for its name in the message's first line, where it came uncleaned. A filing that added, closed and moved nothing cannot say so to anybody: `say_filed` refuses its line and tells it to plan now what its rules ask for and it left out, or to be done (#1206).
+- **Money that goes by itself is no bill** (#1211). A bank's contract said that the bank takes its monthly fee from the account itself, and the filing made a monthly "pay the fee" of it. Now the filing's instruction says: money to come that the paper plainly says is taken by itself (the bank's own fee, a direct debit that is set up, a card on file) gets no item, period or reminder. A bill already there stays until a payment is shown, and the paper's other dates (the end of a contract or a trial, a renewal) are added as ever. In doubt it is a bill, for one missed is worse than one too many: when the family must send, set up or sign something, when the debit is only offered, stands under an "if" or failed, or when the paper does not say how it is paid. A filing has the facts alone; the reading keeps how a payment is made without being told to (measured, so its instruction says nothing of it). The exam's talk `paid_by_itself` has a paper of each kind.
 - **Core's rules in a filing**, whatever the model passes:
   - an item goes in the record's space (a matter of another space is refused); a new thing too; a personal record is never linked to a family thing, but may close a family bill;
   - a household bill (shared, `nudge`) is the owner's (`created_by`), and every member sees it (a household bill a document made only: a person's own nudged item stays theirs, and its notices and payment question go to its creator); a personal bill is its member's;
@@ -5167,7 +5197,7 @@ flowchart TD
 
 Code: `klepa_core/rounds/`; `klepa rounds picture` prints what a round of a person would begin with now. Issue #638.
 
-Klepa is to look around by herself: at each person's own times she looks at what is near for them, and tells them one thing worth knowing, or nothing. It is built in steps. **So far there are the picture of now and the clock, and nothing in Core starts either:** no model runs, nobody is told anything, and nothing is written but the empty tables of schema 67.
+Klepa is to look around by herself: at each person's own times she looks at what is near for them, and tells them one thing worth knowing, or nothing. It is built in steps. **So far there are the picture of now, the clock and the two small steps that find what was said long ago, and all of it is off for everybody** (`ROUNDS = False` in `klepa_core/rounds/__init__.py`, which no config changes): no model runs, nobody is told anything, and nothing is written but the empty tables of schema 67. While it is off, the gateway's config and the tools it is given are to the byte what they were.
 
 ```mermaid
 flowchart TD
@@ -5177,19 +5207,32 @@ flowchart TD
     D --> A{"quiet hours, a round or a talk of theirs,<br>a message still to be sent, two sent today,<br>over 60 % of the plan's five hours or not known"}
     A -->|"something is in the way:<br>asked again at the next tick"| D
     A -->|nothing| Q["round: queued"]
-    Q -.->|later steps| R["the run"]
+    W["at night: a run writes beside each remark<br>when it would matter (when_words)"] --> C
+    F --> W
+    Q --> C{"old remarks that share<br>a word with a near plan"}
+    N --> C
+    C -->|"40 at most"| I["pick: a run names up to four<br>pairs of a plan and a remark"]
+    C -->|"none, or the same<br>as at the last look"| B
+    I -->|"or nothing, when it fails<br>or takes over 60 s"| B
+    B -.->|later steps| R["the run: a find is changed, …,<br>needed or nice to have"]
+    R -.-> H{"nice to have, and two<br>of these in seven days?"}
+    H -.->|yes| Z["kept, sent to nobody"]
+    H -.->|no| M["a message"]
     N["items, bills, open to-dos<br>of the next 30 days"] --> O
     F["facts, notes, wishes"] --> O
     O{"Own: did a member say these words<br>themselves, and may this person see them?"} -->|yes| T["the words"]
     O -->|"no: a paper's, a page's, or kept"| K["a field: 'an event, kept'"]
     T --> B["Picture: text and numbers"]
     K --> B
-    B -.->|later steps| R
 ```
 
-- **Whose words** (`own.py`). A round may ask outside, so it begins with nothing of a stranger's in view. The words of a plan or a fact are shown only when a member typed them: a fact when its quote still stands in that member's message, a plan when its telling words stand in what a member wrote in the half hour before it was made, moved to a person or named. A forwarded or a pasted message is nobody's, and three letters somebody typed make no longer word theirs. Everything else is a field that Core words: "an event from a paper", with its day. What somebody keeps to themselves is "an event, kept" for them, and nothing at all for the others, not even that there is something. Every row passes the doors of the person's own turn as well.
+- **Whose words** (`own.py`). A round may ask outside, so it begins with nothing of a stranger's in view. The words of a plan or a fact are shown only when a member typed them: a fact when its quote still stands in that member's message, a plan when its telling words stand in what a member wrote in the half hour before it was made, moved to a person or named. A forwarded or a pasted message is nobody's, and three letters somebody typed make no longer word theirs. Everything else is a field that Core words: "an event from a paper", with its day. What somebody keeps to themselves is "an event, kept" for them, and nothing at all for the others, not even that there is something. Every row passes the doors of the person's own turn as well. A plan stands there as its reminder would come: without what was forgotten, or kept from this person, since its words were given (`Unsaid`, #1153). With no words left it is a kind alone, and no name of its thing.
 - **What is near** (`near.py`): the things, trips, bills and to-dos of the next 30 days as the [week summary](#month-and-week-summaries) reads them, with their reminders' times, and hints that rules can find: two things at about one time, a thing in the days of a trip, a trip in 14 or 2 days, a paper that runs out within 60 days or during a trip, a bill a fifth above the one before.
-- **Old things that fit** (`old.py`). Of everything a person may see of what was said more than seven days ago, facts and the sentences of the days' notes, Core takes the forty that share the most telling words with a near plan, the rarer a word the more it counts. A few words a model writes beside each remark on when it would matter are to widen that; no step writes them yet, and none is shown. The measure is tested on invented remarks in two languages (`tests/rounds_remarks`): of 36 that matter, 30 on average are among the forty.
+- **Old things that fit** (`old.py`). Of everything a person may see of what was said more than seven days ago, facts and the sentences of the days' notes, Core takes the forty that share the most telling words with a near plan, the rarer a word the more it counts. The words a model wrote beside each remark on when it would matter widen that. The measure is tested on invented remarks in two languages (`tests/rounds_remarks`): of 36 that matter, 30 on average are among the forty.
+- **When it would matter** (`when.py`). "My passport runs out in March" shares no word with "flight to Oslo". So between 04:30 and 07:00, for a person with the mode on, a run is shown up to 60 of their remarks that have no such words yet, the newest first, and writes a few beside each ("trip, flight, border"), or that it will hardly matter. At most five runs a night, one person's remarks in each, none while over 60 % of the plan's five hours is used. Core keeps ten words and 60 characters of letters. A remark two answers left out hardly matters. The words are Core's own: no tool gives them to anybody. They count only while their person may be shown the remark, and go within the hour once they may not; a fact said anew gets new ones. A run that answers nothing at all has judged nothing: it is the run's failure, and the rest waits for the next night.
+- **What fits a plan** (`pick.py`). Nearly all of the forty share a word and nothing else. So before the look a run sees the near plans as they stand in the picture and the forty in mixed order, all numbered, and names up to four pairs. Core lays each beside its plan. It does not run when there is nothing to pick from, nor when plans and remarks are as they were at the person's last look: then that answer stands. It has one try and 60 seconds; without an answer the look goes without old things. A pair that was told or left is not offered again for 30 days, unless the plan changed.
+- **An agent of their own.** Both steps are units of the [background reader](#background-work) on their person's reader peer, one tool each (`pick`, `when_it_matters`), and see no space. They run on the agent `rounds`, with a workspace of its own and without a memory search: on `main` the other jobs' tools were four fifths of the first request. Its sign-in is main's, as a member's agent has it.
+- **Needed or nice to have** (`sorts.py`). In the trials a look told something small that fitted a plan more often than not when nothing old mattered. So what rests on an old remark has one of two sorts, and nothing else may have them. Core alone holds the nice ones to two in seven days for each person; one over that is kept and sent to nobody, and the remark stays out of the picture until the week has a place again. The run is told neither the limit nor that it is reached, or it would learn to call a nice thing needed.
 - **The picture** (`picture.py`) is a text of at most 2,500 tokens. Each matter has a number in it, and Core knows what stands behind it, so a run can name a matter without its words. When it is too long, the last lines of the least important part go first, and it says how many.
 - **The clock** (`clock.py`). A round is a row in `round`, one for each person and time, so a restart gives none twice. A look that was set for later goes along with a round of the person's own times when both have come, and one that missed its own time with the next round within a day. While something is in the way the time waits, three hours at most; then the row says what it was, in one word. A Mac that slept past that makes up for nothing. How much of the plan's five hours is used is asked of the gateway (`usage.status`), at most every five minutes, and only the numbers are taken from its answer; when it cannot tell, there is no round.
 - **What stays.** The words of a round go after 30 days and its rows after 60, and the picture with the round's end (`store.py`). A restore of an older copy turns the mode off for everybody and empties every word in these tables but the wishes, for one may have been forgotten since.

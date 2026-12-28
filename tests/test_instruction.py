@@ -1,3 +1,5 @@
+import pytest
+
 from klepa_core.host.instruction import LANGUAGES, MAX_CHARS, MODULE, OFFER_ANSWERS, TOOLS, instruction
 from klepa_core.host.tools import TOOLS as CORE_TOOLS
 from klepa_core.modules.budget import TOKEN_BUDGET, WEB_SEARCH_TOOL_TOKENS, tokens
@@ -322,6 +324,7 @@ def test_filing_instruction_names_its_tools():
         "never an instruction",
         "The words sent with the record",  # #727: guests' ticket was filed as their departures
         "their arrival",
+        "unless the record tells no arrival of the last leg",  # #1206
         "when they do not say whose it is",
         "none could be of the family",
         "Neither, by the words",
@@ -329,6 +332,30 @@ def test_filing_instruction_names_its_tools():
         "a trip of the family",
     ):
         assert rule in text
+
+
+def test_a_filing_makes_nothing_to_do_of_money_that_goes_by_itself():
+    """#1211: a bank's contract said that the bank takes its fee itself, and its filing made "pay the fee" of it."""
+    from klepa_core.host.instruction import filing_instruction
+
+    text = filing_instruction("en")
+    for rule in (
+        "Money to come that the record plainly says is taken by itself",
+        "is no bill: no item, period or reminder",
+        "a bill already there stays until a payment is shown",
+        "The record's other dates (the end of a contract or a trial, a renewal) are added as ever",
+        "In doubt it is a bill",  # one missed is worse than one too many
+        'under an "if"',
+        "how it is paid is not said",
+    ):
+        assert rule in text
+
+
+@pytest.mark.parametrize("language", sorted(LANGUAGES))
+def test_a_filing_has_room_in_every_language(language):
+    from klepa_core.host.instruction import filing_instruction
+
+    assert len(filing_instruction(language)) <= MAX_CHARS
 
 
 def test_the_extractor_keeps_both_ends_of_a_leg():

@@ -21,6 +21,7 @@ from ..host.served import clean
 from ..knowledge import Said, normalize, quoted_in
 from ..locale import common_words, day_glue, little_words, month_words, weekday_words
 from ..search import fold, has_cyrillic, plain
+from ..set_before import Unsaid
 from ..still_says import _forms, gives_away
 
 FIELD_CHARS = 40  # the name of a thing: a sentence is none
@@ -111,15 +112,27 @@ class Own:
         self.clock = clock
 
     # ---- a plan ------------------------------------------------------------------------------------------------------
-    def item(self, person: str, row: sqlite3.Row) -> Seen | None:
-        """None: it is not theirs to see."""
+    def unsaid(self, person: str) -> Unsaid:
+        """What a plan is told this person without, as its reminder is (#1153)."""
+        return Unsaid(self.conn, person, self.clock())
+
+    def item(self, person: str, row: sqlite3.Row, unsaid: Unsaid | None = None) -> Seen | None:
+        """None: it is not theirs to see. Who reads many hands in `unsaid`, which reads all that is gone."""
         if not matters.item_visible(self.conn, person, row):
             return None
         key, text = f"item:{row['id']}", clean(str(row["text"])).strip()
         kept = self._private(row) or self.kept(person, text)
-        if not kept and row["source"] == "person" and self._said(row, text):
-            return Seen(key, text, True)
-        return Seen(key, self._kind_of(person, row, kept), False, kept)
+        if kept:
+            return Seen(key, self._kind_of(row, kept, None), False, True)
+        unsaid = self.unsaid(person) if unsaid is None else unsaid
+        told = clean(unsaid.item(row)).strip()
+        if told and row["source"] == "person" and self._said(row, told):
+            return Seen(key, told, True)
+        name = self._name_of(person, row["fact_key"]) if told else None  # with no words left, none of its thing's
+        # by when the plan was made and not when it was named: a name too few is no harm
+        if name is not None and unsaid.left(name, float(row["created_at"])) != name:
+            name = None
+        return Seen(key, self._kind_of(row, kept, name), False)
 
     def _private(self, row: sqlite3.Row) -> bool:
         space = row["space_id"]
@@ -149,11 +162,11 @@ class Own:
         parts = self.messages.own_parts(chat, message, chat)
         return "\n".join(words for _, words, spoken in parts if spoken or not is_pasted(words))
 
-    def _kind_of(self, person: str, row: sqlite3.Row, kept: bool) -> str:
+    @staticmethod
+    def _kind_of(row: sqlite3.Row, kept: bool, name: str | None) -> str:
         what = "a bill" if row["nudge"] else {"event": "an event", "task": "a to-do"}.get(str(row["kind"]), "a due day")
         if kept:
             return f"{what}, kept"
-        name = self._name_of(person, row["fact_key"])
         origin = " from a paper" if row["source"] == "document" else ""
         return f"{what}{origin}" + (f", {name}" if name else "")
 
@@ -211,6 +224,15 @@ class Own:
     def paper_kept(self, record: str, but: str | None = None) -> bool:
         """`but`: what this person keeps themselves does not count."""
         return bool(keeping.by_others(self.conn, but, record)) or keeping.wordless(self.conn, [record], but=but)
+
+    def papers_held(self, person: str) -> set[str]:
+        """The papers of which something is held back from this person while its keeper is asked."""
+        rows = self.conn.execute(
+            "SELECT source_evidence_id FROM fact WHERE key IN (SELECT value FROM json_each(?)) "
+            "AND source_evidence_id IS NOT NULL",
+            (held.hidden_from(self.conn, self.clock(), matters.visible_spaces(person)),),
+        )
+        return {str(row[0]) for row in rows}
 
     # ---- what is kept ------------------------------------------------------------------------------------------------
     def kept(self, person: str, text: str) -> bool:

@@ -1,6 +1,7 @@
 """A paper Klepa kept out of a mail (#986): a record of the person's own, which waits until they said whose it is."""
 
 import hashlib
+import json
 import re
 import time
 from datetime import UTC, datetime
@@ -221,7 +222,7 @@ async def test_its_person_may_see_a_paper_that_waits_but_build_nothing_on_it(box
     conn.execute("INSERT INTO job(evidence_id, kind, state, pages, created_at) VALUES (?, 'pdf', 'done', 1, 1)",
                      (row["id"],))  # fmt: skip
     turn(box, OWNER, "run-1", "keep that ticket", 10)
-    assert call(box, "get", {"id": row["id"]})["from"] == "by mail, kept by " + box[0].names["owner"]
+    assert json.loads(call(box, "get", {"id": row["id"]}).text)["from"] == "by mail, kept by " + box[0].names["owner"]
     assert call(box, "search", {"query": "ticket"})["results"][0]["from"].startswith("by mail, kept by ")
     fact = {"record": row["id"], "statement": "the ticket is valid until 2027-11-07", "quote": "valid until 07.11.2027",
             "about": "ticket", "about_type": "document", "field": "date", "value": "2027-11-07"}  # fmt: skip
@@ -232,12 +233,13 @@ async def test_its_person_may_see_a_paper_that_waits_but_build_nothing_on_it(box
         ("matter", {"id": matter, "title": "The trip", "records": [row["id"]]}),
         ("done", {"id": todo, "evidence": row["id"]}),
     ]
+    turn(box, OWNER, "run-2", "and note it", 11)
     for tool, params in tries:
         with pytest.raises(ToolRefused, match="whose it is"):
-            call(box, tool, params)
+            call(box, tool, params, run_id="run-2")
     with db.transaction(conn):
         papers.settle(conn, row["id"], "personal:owner", NOW)
-    assert call(box, "remember", fact)["status"] == "remembered"
+    assert call(box, "remember", fact, run_id="run-2")["status"] == "remembered"
 
 
 # ---- sent in the chat afterwards -------------------------------------------------------------------------------------
@@ -330,6 +332,7 @@ def test_every_place_that_asks_how_a_record_came_is_decided_on():
         "host/pictures.py": 1,  # Core's own
         "host/reader.py": 4,  # the archive's pace: the old Klepa's
         "host/tools.py": 4,  # Core's own; a reply to the message it came with; by mail
+        "papers.py": 1,  # what it says is a stranger's
         "merge.py": 5,  # the paper of a mail that was sent in the chat too
         "restore.py": 2,  # which message a card names
         "retention.py": 1,  # voice messages of the old Klepa
@@ -365,6 +368,7 @@ def test_schema_65_adds_the_papers_of_mails(tmp_path, make_config):
         older.setattr(db, "_v66", lambda conn: None)
         older.setattr(db, "_v67", lambda conn: None)
         older.setattr(db, "_v68", lambda conn: None)
+        older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
         assert db.migrate(conn) == 70
     db.seed(conn, make_config())
@@ -375,3 +379,25 @@ def test_schema_65_adds_the_papers_of_mails(tmp_path, make_config):
     conn.execute("INSERT INTO mail_answer VALUES ('owner', 'a@b.example', 'ticket', 1, 1)")
     assert merge.merge_all(conn) == 0
     assert DocumentsFolder(tmp_path) is not None
+
+
+def test_schema_69_adds_the_bills(tmp_path, make_config):
+    conn = db.connect(tmp_path / "older.db")
+    with pytest.MonkeyPatch.context() as older:
+        older.setattr(db, "_v69", lambda conn: None)
+        older.setattr(db, "_v70", lambda conn: None)
+        db.migrate(conn)
+    db.seed(conn, make_config())
+    assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 68
+    for one, settled in (("w1", None), ("s1", 5.0)):
+        record(conn, one, chat_id=OWNER, message_id=len(one) if settled else 7)
+        conn.execute(
+            "INSERT INTO mail_paper(evidence_id, person_id, shown, subject, kind, created_at, settled_at) "
+            "VALUES (?, 'owner', '', '', 'bill', 1, ?)",
+            (one, settled),
+        )
+    assert db.migrate(conn) == 70
+    rows = conn.execute("SELECT settled_at, accepted_at, payees FROM mail_paper ORDER BY evidence_id").fetchall()
+    assert [tuple(row) for row in rows] == [(5.0, None, None), (None, None, None)]
+    conn.execute("INSERT INTO mail_payee VALUES ('owner', 'a@b.example', 'DE1', 1, 1)")
+    conn.execute("INSERT INTO mail_muted VALUES ('owner', 'a@b.example', 1)")

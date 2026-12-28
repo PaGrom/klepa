@@ -186,7 +186,16 @@ def test_what_their_word_only_touches_is_named_and_stays_theirs(mem):  # noqa: F
 def before_the_table(conn):
     """The database as schema 62 left it: the facts, and the versions of #1090 for each message."""
     later = [made.split()[2] for made in reversed(db.SCHEMA_V67) if made.startswith("CREATE TABLE")]
-    for table in ("keeping_said", "keeping", "mail_paper", "mail_answer", "module_account", *later):
+    for table in (
+        "keeping_said",
+        "keeping",
+        "mail_paper",
+        "mail_answer",
+        "mail_payee",
+        "mail_muted",
+        "module_account",
+        *later,
+    ):
         conn.execute(f"DROP TABLE {table}")
     for table in ("item", "reminder"):
         conn.execute(f"ALTER TABLE {table} DROP COLUMN text_at")

@@ -53,6 +53,7 @@ def test_an_install_of_before_gets_the_tables_and_keeps_its_things(tmp_path, mon
     conn = db.connect(tmp_path / "core.db")
     monkeypatch.setattr(db, "_v67", lambda conn: None)
     monkeypatch.setattr(db, "_v68", lambda conn: None)
+    monkeypatch.setattr(db, "_v69", lambda conn: None)
     monkeypatch.setattr(db, "_v70", lambda conn: None)
     db.migrate(conn)
     db.seed(conn, make_config())

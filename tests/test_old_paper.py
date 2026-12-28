@@ -785,6 +785,7 @@ def test_v61_takes_whatever_may_be_a_persons_for_a_persons(tmp_path, monkeypatch
         older.setattr(db, "_v66", lambda conn: None)
         older.setattr(db, "_v67", lambda conn: None)
         older.setattr(db, "_v68", lambda conn: None)
+        older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
         assert db.migrate(conn) == 70
     db.seed(conn, make_config())

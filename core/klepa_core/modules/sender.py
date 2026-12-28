@@ -18,6 +18,8 @@ from email.utils import getaddresses
 # The mailbox's IMAP server, and the name its service writes first into the header. Yandex, iCloud and Mail.ru write one
 # too, but no page of theirs says how, and a wrong guess would let a sender vouch for themselves.
 VOUCHES: Mapping[str, str] = {"imap.gmail.com": "mx.google.com"}
+# Gmail's own, on what it fetched from another mailbox of theirs: what stands on top there may be the sender's (#1151)
+FETCHED = "X-Gmail-Fetch-Info"
 MOST_FROM = 998  # a line of a mail (RFC 5322); Python's parser goes a level deeper with every colon of a longer one
 # no "/", "?" or "#", which a mail address may have: it stands in Klepa's question, and must not read as a link there
 _LOCAL = re.compile(r"[a-z0-9.!$%&'*+=^_`{|}~-]{1,64}")
@@ -52,6 +54,8 @@ def _vouched(head: Message, address: str, host: str) -> str | None:
     local, _, domain = address.lower().rpartition("@")
     known, own = _ascii(domain), VOUCHES.get(host)
     results = head.get_all("Authentication-Results", [])
+    if head.get(FETCHED) is not None:
+        return None
     if own is None or known is None or not results or not _LOCAL.fullmatch(local):
         return None
     text = _without_comments(str(results[0]))

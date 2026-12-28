@@ -73,6 +73,25 @@ mail_whose_late = "Nije bilo odgovora ceo dan, pa je ovo ostalo samo kod tebe: {
 mail_paper = "{kind} „{name}“"
 mail_from_unknown = "„{name}“ (pošiljalac nije potvrđen)"
 mail_unknown = "pošiljalac nije potvrđen"
+mail_says = "Iz pošte, {sender}: {line}"
+mail_bill = "Račun iz pošte: {bill}\nOd koga: {sender}"
+mail_bill_named = "„{name}“"
+mail_bill_nameless = "bez naziva"
+mail_bill_until = "{bill} do {day}"
+mail_bill_other_account = "Traže da se novac uplati na drugi račun, a ne na onaj od ranije. Proveri ga pre nego što platiš."
+mail_bill_no_account = "U papiru ne piše na koji račun da se uplati novac, a ranije je pisalo. Proveri kome plaćaš."
+mail_bill_ask = "Da li ga očekuješ?"
+mail_bill_all = "Da, za sve"
+mail_bill_mine = "Da, samo za mene"
+mail_bill_no = "Nije moj"
+mail_bill_refused = "Ne čuvam: {paper}"
+mail_bill_back = "Vrati"
+mail_held = "U papiru iz pošte ima nešto da se plati ili uradi do roka: {paper}\nOd koga: {sender}"
+mail_held_ask = "Da li da podsećam?"
+mail_bill_yes = "Da"
+mail_bill_stay = "Ne podsećaj"
+mail_held_told_yes = "Podsećaću: {paper}"
+mail_held_told_stay = "Neću podsećati na ovo: {paper}"
 mail_kind_bill = "račun"
 mail_kind_receipt = "fiskalni račun"
 mail_kind_ticket = "karta"
@@ -642,7 +661,7 @@ module_card_details_stranger = "Ovo je tuđ modul."
 module_card_now_mail_file = "Klepa sada može da otvori fajl iz pisma kad je pitaš za njega."
 module_card_now_mail_several = "Svako sada može da poveže više sandučića, a Klepa da kaže šta je stiglo otkad je poslednji put pitana."
 module_does_mail = "Klepa nalazi i čita pisma kad je neko to zamoli."
-module_does_mail_files = "Klepa nalazi i čita pisma i otvara fajlove iz njih kad je neko to zamoli."
+module_does_mail_files = "Klepa nalazi i čita pisma i otvara fajlove iz njih kad je neko to zamoli, i čuva papire iz njih: karte, ugovore, račune."
 module_does_weather = "Klepa gleda vremensku prognozu za mesto za koje je pitaju."
 module_does_links = "Klepa gleda šta je na linku koji joj neko pošalje i priča o tome."
 module_changed = "Fajlovi modula su se promenili posle kartice. Ništa nije instalirano: instalirajte ga ponovo."
@@ -827,6 +846,7 @@ not = [
     "немој", "нигде",
 ]
 ends = ["-og", "-ti", "-i", "-oj", "-om", "-ог", "-ти", "-и", "-ој", "-ом"]
+of_month = []
 asks = [
     "zapamti", "zapamtite", "zapiši", "molim te", "ne zaboravi", "nemoj da zaboraviš", "nemoj zaboraviti", "запамти",
     "запамтите", "запиши", "молим те", "не заборави", "немој да заборавиш", "немој заборавити",

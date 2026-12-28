@@ -1,4 +1,5 @@
 import dataclasses
+import re
 import sqlite3
 import time
 from datetime import UTC, date, datetime
@@ -64,6 +65,16 @@ def test_transaction_rolls_back_on_error(tmp_path):
     with pytest.raises(RuntimeError, match="boom"):
         insert_then_fail()
     assert conn.execute("SELECT COUNT(*) FROM event_log").fetchone()[0] == 0
+
+
+def test_no_step_is_left_out(tmp_path):
+    """A database past a number never gets it later, so one that is missing in between is missing for good."""
+    conn = db.connect(tmp_path / "core.db")
+    latest = db.migrate(conn)
+    steps = [int(name[2:]) for name in vars(db) if re.fullmatch(r"_v\d+", name)]
+    assert latest == max(steps)
+    kept = {row[0] for row in conn.execute("SELECT version FROM schema_version")}
+    assert kept == set(range(1, latest + 1))
 
 
 def test_v1_database_is_upgraded_in_place(tmp_path):
@@ -540,6 +551,7 @@ def test_schema_53_a_second_bill_from_before_gives_the_next_month_its_place_back
     monkeypatch.setattr(db, "_v66", lambda conn: None)
     monkeypatch.setattr(db, "_v67", lambda conn: None)
     monkeypatch.setattr(db, "_v68", lambda conn: None)
+    monkeypatch.setattr(db, "_v69", lambda conn: None)
     monkeypatch.setattr(db, "_v70", lambda conn: None)
     db.migrate(conn)
     monkeypatch.undo()
@@ -599,6 +611,7 @@ def _at_v42(tmp_path, monkeypatch, make_config):
     monkeypatch.setattr(db, "_v66", lambda conn: None)
     monkeypatch.setattr(db, "_v67", lambda conn: None)
     monkeypatch.setattr(db, "_v68", lambda conn: None)
+    monkeypatch.setattr(db, "_v69", lambda conn: None)
     monkeypatch.setattr(db, "_v70", lambda conn: None)
     db.migrate(conn)
     monkeypatch.undo()
@@ -698,6 +711,7 @@ def test_v57_keeps_the_effects_and_never_gives_an_id_again(tmp_path, monkeypatch
         older.setattr(db, "_v66", lambda conn: None)
         older.setattr(db, "_v67", lambda conn: None)
         older.setattr(db, "_v68", lambda conn: None)
+        older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
@@ -741,6 +755,7 @@ def test_v57_starts_with_a_row_that_points_at_nothing(tmp_path, monkeypatch, mak
         older.setattr(db, "_v66", lambda conn: None)
         older.setattr(db, "_v67", lambda conn: None)
         older.setattr(db, "_v68", lambda conn: None)
+        older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
@@ -831,6 +846,7 @@ def test_v58_leaves_every_mark_of_a_day(tmp_path, monkeypatch, make_config):
         older.setattr(db, "_v66", lambda conn: None)
         older.setattr(db, "_v67", lambda conn: None)
         older.setattr(db, "_v68", lambda conn: None)
+        older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
         assert db.migrate(conn) == 70
     db.seed(conn, make_config())
@@ -862,6 +878,7 @@ def test_v59_joins_nothing_from_before(tmp_path, monkeypatch, make_config):
         older.setattr(db, "_v66", lambda conn: None)
         older.setattr(db, "_v67", lambda conn: None)
         older.setattr(db, "_v68", lambda conn: None)
+        older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
@@ -896,6 +913,7 @@ def test_v60_brings_the_tables_of_links_and_one_look_a_message_and_link(tmp_path
         older.setattr(db, "_v66", lambda conn: None)
         older.setattr(db, "_v67", lambda conn: None)
         older.setattr(db, "_v68", lambda conn: None)
+        older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
@@ -923,6 +941,7 @@ def test_v62_counts_a_fact_from_before_as_asked_for(tmp_path, make_config):
         older.setattr(db, "_v66", lambda conn: None)
         older.setattr(db, "_v67", lambda conn: None)
         older.setattr(db, "_v68", lambda conn: None)
+        older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
@@ -945,6 +964,7 @@ def test_v70_keeps_every_habit_and_takes_a_wish_for_the_summary(tmp_path, monkey
     """#1209: a wish for the week's summary is a habit of a kind of its own; those there stay as they are."""
     conn = db.connect(tmp_path / "core.db")
     v70 = db._v70
+    monkeypatch.setattr(db, "_v69", lambda conn: None)
     monkeypatch.setattr(db, "_v70", lambda conn: None)
     db.migrate(conn)
     conn.execute(
@@ -967,6 +987,7 @@ def test_v70_puts_the_one_time_errands_back_that_nobody_kept_out(tmp_path, monke
     """#1209: the tool did not say when `in_summary` is for, and lone reminders were made with it off, unasked."""
     conn = db.connect(tmp_path / "core.db")
     v70 = db._v70
+    monkeypatch.setattr(db, "_v69", lambda conn: None)
     monkeypatch.setattr(db, "_v70", lambda conn: None)
     db.migrate(conn)
     conn.execute("INSERT INTO member(person_id, telegram_id, name, role) VALUES ('owner', 1, 'O', 'owner')")

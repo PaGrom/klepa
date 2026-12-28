@@ -292,6 +292,7 @@ def test_schema_66_adds_the_accounts(tmp_path, make_config):
         older.setattr(db, "_v66", lambda conn: None)
         older.setattr(db, "_v67", lambda conn: None)
         older.setattr(db, "_v68", lambda conn: None)
+        older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
