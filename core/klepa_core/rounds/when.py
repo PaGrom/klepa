@@ -6,15 +6,17 @@ were written for: they are used only while the remark may still be shown to that
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import date, datetime
 from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
 
+from ..aio import sleep_or_stop
 from ..daynotes import DayNotes
 from ..db import transaction
 from ..events import EventLog
@@ -25,6 +27,7 @@ from .old import Remark, remarks
 from .own import Own
 
 BEGINS, ENDS = time_of_day(4, 30), time_of_day(7)  # after the day's notes, before anybody is up
+TICK_SECONDS = 60.0
 MOST_A_RUN = 60
 RUNS_A_NIGHT = 5
 TRIES = 2  # a remark the answers left out as often hardly matters
@@ -149,6 +152,11 @@ class When:
             return 1
         return 0
 
+    async def run(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            await self.tick()
+            await sleep_or_stop(stop, TICK_SECONDS)
+
     def _sweep(self) -> None:
         for (person,) in self.conn.execute("SELECT DISTINCT person_id FROM when_words").fetchall():
             there = self._found(str(person))
@@ -161,14 +169,14 @@ class When:
         return self.conn.execute(f"{sql} LIMIT 1", given).fetchone() is not None
 
     # ---- a run, as the reader's unit ---------------------------------------------------------------------------------
-    def next(self) -> tuple[int, str] | None:
-        """The run to start now, and whose remarks it holds."""
+    def next(self, served: Collection[str]) -> tuple[int, str] | None:
+        """The run to start now, and whose remarks it holds: somebody's of `served`."""
         for row in self.conn.execute("SELECT * FROM when_run WHERE state = 'queued' ORDER BY id").fetchall():
             if not self._night():
                 self._end(int(row["id"]), "failed")
             elif not self._shown(row):
                 self._end(int(row["id"]), "done")
-            elif self.clock() >= self._waits.get(int(row["id"]), 0.0):
+            elif str(row["person_id"]) in served and self.clock() >= self._waits.get(int(row["id"]), 0.0):
                 return int(row["id"]), str(row["person_id"])
         return None
 
@@ -253,7 +261,7 @@ class When:
 
     def _end(self, run: int, state: str) -> None:
         self.conn.execute(
-            "UPDATE when_run SET state = ?, host_message_id = NULL, ended_at = ? WHERE id = ?",
+            "UPDATE when_run SET state = ?, ended_at = ? WHERE id = ?",
             (state, None if state == "queued" else self.clock(), run),
         )
         if state != "queued":

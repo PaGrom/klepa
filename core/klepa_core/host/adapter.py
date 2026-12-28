@@ -40,6 +40,7 @@ from ..events import EventLog
 from ..keys import ensure_private_dir
 from ..knowledge import Knowledge
 from ..locale import Locale
+from ..rounds.steps import KINDS as ROUND_STEPS
 from ..slowsends import SlowSends
 from . import asked
 from .agents import CORES
@@ -603,6 +604,9 @@ class AdapterServer:
                 phase = "pick" if self.day_phase is None else self.day_phase(self.turns.message_of(run_id))
                 return {"ok": True, "instruction": day_instruction(phase), "tools_allow": list(DAY_TOOLS),
                         "failure": ""}  # fmt: skip
+            if kind in ROUND_STEPS and self.reader is not None and self.reader.steps is not None:  # #638
+                told, allowed = self.reader.steps.turn(kind)
+                return {"ok": True, "instruction": told, "tools_allow": allowed, "failure": ""}
             if kind == "arrange":  # #412: the old Klepa's photos of one document
                 return {"ok": True, "instruction": arrange_instruction(), "tools_allow": list(ARRANGE_TOOLS),
                         "failure": ""}  # fmt: skip

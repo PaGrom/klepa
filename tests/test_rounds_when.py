@@ -9,7 +9,7 @@ import pytest
 from klepa_core.events import EventLog
 from klepa_core.knowledge import Refused
 from klepa_core.rounds.when import MOST_A_RUN, RUNS_A_NIGHT, When
-from rounds_home import ZONE, Home, at
+from rounds_home import CHATS, ZONE, Home, at
 
 NIGHT = "2026-12-29 04:35"
 
@@ -33,7 +33,7 @@ class Night(Home):
 
     def begin(self):
         """The reader takes the next run."""
-        found = self.when.next()
+        found = self.when.next(CHATS)
         if found is not None:
             self.when.started(found[0], 1000 + found[0])
         return found
@@ -175,7 +175,7 @@ def test_a_busy_provider_costs_no_try_and_waits(night):
     run, _ = night.begin()
     night.when.over(run, "busy")
     assert night.runs() == ["queued"]
-    assert night.when.next() is None  # it backs off
+    assert night.when.next(CHATS) is None  # it backs off
     night.now[0] += 61
     assert night.begin() == (run, "owner")
 
@@ -205,7 +205,7 @@ def test_one_that_waited_into_the_day_does_not_run_there(night):
     night.fact("My passport runs out in March", days_ago=20)
     night.tick()
     night.now[0] = at("2026-12-29 09:00")
-    assert night.when.next() is None
+    assert night.when.next(CHATS) is None
     assert night.runs() == ["failed"]
 
 

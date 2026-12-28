@@ -34,6 +34,8 @@ from ..forgetting import Forgetting
 from ..knowledge import Knowledge
 from ..nudges import NUDGE_TURN_SECONDS, Nudges
 from ..processing.jobs import BEING_READ, being_read
+from ..rounds import steps as rounds
+from ..rounds.steps import Steps
 from ..week import WEEK_TURN_SECONDS, Week
 from . import arrange, extraction
 from .jobs import JOB_SECONDS  # a job's end is reported, so its time only catches a lost end (#427)
@@ -87,7 +89,8 @@ class _Current:
     peer: int
     running_seconds: float = 0.0
     reply: tuple[bool, str | None] | None = None
-    # "reading", "extraction", "week", "arrange" (#412), "filing" (bills PR 2a), "nudge" (2b) or "forget" (#627)
+    # "reading", "extraction", "week", "arrange" (#412), "filing" (bills PR 2a), "nudge" (2b), "forget" (#627), "day"
+    # (#1031), or a small step of the rounds (#638), which settles itself: "pick", "when"
     kind: str = "reading"
 
     @property
@@ -152,6 +155,7 @@ class Reader:
         self.nudges: Nudges | None = None  # bills PR 2b: the morning's bill nudge, right after the week
         self.forgetting: Forgetting | None = None  # #627: a forgotten thing's lines in the members' notes
         self.days: DayNotes | None = None  # #1031: a member's own sentences of a day
+        self.steps: Steps | None = None  # #638: the rounds' small steps; None while they are switched off
         self.failing: Callable[[int], str | None] = lambda message: None  # the adapter's: a job between two attempts
         self.quiet: Callable[[], bool] = lambda: False  # bills PR 2a: silent filings wait out quiet hours
 
@@ -268,6 +272,8 @@ class Reader:
                 self.queue.retire(int(row["host_message_id"]))
         if self.days is not None:  # #1031: so does a day
             self.days.recover()
+        for message in [] if self.steps is None else self.steps.recover():  # #638
+            self.queue.retire(message)
 
     # ---- what the adapter reports ------------------------------------------------------------------------------------
     def is_reading(self, host_message_id: int | None) -> bool:
@@ -275,7 +281,8 @@ class Reader:
 
     def current_kind(self, peer: int | None, host_message_id: int | None = None) -> str | None:
         """What the peer's running background turn is: "reading", "extraction", "week", "arrange", "filing", "nudge",
-        "forget", "day", or None; None too for a job of an earlier unit, by its message, when that is known (#338)."""
+        "forget", "day", "pick", "when", or None; None too for a job of an earlier unit, by its message, when that is
+        known (#338)."""
         if self.current is None or peer != self.current.peer:
             return None
         if host_message_id is not None and host_message_id != self.current.message_id:
@@ -341,6 +348,8 @@ class Reader:
         ).fetchone()
         if run is not None:
             return True
+        if current.kind in rounds.KINDS:
+            return self.steps is None or not self.steps.running(current.message_id)
         row = self.conn.execute(
             f"SELECT state FROM {current.table} WHERE {current.key} = ?", (current.reading_id,)
         ).fetchone()
@@ -360,6 +369,9 @@ class Reader:
         none of it counts against a unit: a long outage must not cost a document its facts (#338)."""
         if current.kind in ONE_CHANCE:
             self._end(current, "failed")
+            return
+        if current.kind in rounds.KINDS:
+            self._step_over(current, "not started")
             return
         row = self.conn.execute(
             f"SELECT uncounted FROM {current.table} WHERE {current.key} = ?", (current.reading_id,)
@@ -393,6 +405,9 @@ class Reader:
     def _settle(self) -> None:
         current = self.current
         assert current is not None
+        if current.kind in rounds.KINDS:
+            self._settle_step(current)
+            return
         limit = READ_SECONDS if current.kind == "reading" else JOB_SECONDS
         if current.reply is None and current.running_seconds >= limit:
             failed = self.failing(current.message_id)
@@ -475,13 +490,41 @@ class Reader:
         else:
             self._settle_extraction(current, row)
 
+    def _settle_step(self, current: _Current) -> None:
+        """#638: a small step is over with its turn's reply, or with its time; the step says what comes of it."""
+        assert self.steps is not None
+        if not self.steps.running(current.message_id):
+            self._close(current)
+            return
+        if current.reply == (False, BLOCKED):
+            self._launch_failed()
+            self._step_over(current, "not started")
+            return
+        if current.reply is None:
+            if current.running_seconds < self.steps.seconds[current.kind]:
+                return
+            current.reply = (False, self.failing(current.message_id))
+        ok, kind = current.reply
+        busy = not ok and kind in NOT_COUNTED
+        if busy:
+            self._account_busy(kind)
+        self._step_over(current, "ok" if ok else "busy" if busy else "failed")
+
+    def _step_over(self, current: _Current, how: str) -> None:
+        assert self.steps is not None
+        self.steps.of_kind[current.kind].over(current.reading_id, how)
+        self._close(current)
+
     def _back_off(self, current: _Current) -> None:
         key = (current.kind, current.reading_id)
         backoffs = self._backoffs.get(key, 0) + 1
         self._backoffs[key] = backoffs
         backoff = BACKOFF_SECONDS[min(backoffs, len(BACKOFF_SECONDS)) - 1]
         self._end(current, "queued", not_before=self.clock() + backoff)
-        if current.reply is None or current.reply[1] != "rate_limit":
+        self._account_busy(None if current.reply is None else current.reply[1])
+
+    def _account_busy(self, kind: str | None) -> None:
+        if kind != "rate_limit":
             return  # a timeout or an error of the provider is this unit's trouble: the others go on (review of #430)
         self._busy_streak += 1  # #419: a usage limit is the account's, for every unit, not for this one
         pause = BUSY_PAUSE_SECONDS[min(self._busy_streak, len(BUSY_PAUSE_SECONDS)) - 1]
@@ -638,6 +681,8 @@ class Reader:
             if self._issue_extraction(people_only=True):
                 return
             if self._issue_day():  # #1031: what the person's own records say is known by then
+                return
+            if self._issue_step():  # #638
                 return
         if row is None:
             if not self._issue_extraction():  # stage 3b: the archive's facts only when no reading waits
@@ -910,6 +955,25 @@ class Reader:
         message = self.queue.add_day(day, peer)
         self.current = _Current(day, message, peer, kind="day")
         self.events.log("day_issued", {})
+        return True
+
+    def _issue_step(self) -> bool:
+        """The rounds' next small step (#638), on its person's own reader. True when one was issued."""
+        steps = self.steps
+        peers = {space.removeprefix("personal:"): peer for peer, space in self.queue.peers.reader_peers().items()}
+        found = None if steps is None else steps.next(peers.keys())
+        if steps is None or found is None:
+            return False
+        kind, unit, person = found
+        step, peer = steps.of_kind[kind], peers[person]
+        self.conn.execute(
+            "INSERT INTO reader_peer(peer_id, needs_reset) VALUES (?, 1) "
+            "ON CONFLICT(peer_id) DO UPDATE SET needs_reset = 1",
+            (peer,),
+        )
+        message = self.queue.add_step(peer, lambda message: step.started(unit, message))
+        self.current = _Current(unit, message, peer, kind=kind)
+        self.events.log(f"{kind}_issued", {})
         return True
 
     # ---- the loop ----------------------------------------------------------------------------------------------------

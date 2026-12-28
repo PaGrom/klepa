@@ -13,7 +13,7 @@ import random
 import re
 import sqlite3
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
 from ..db import transaction
@@ -74,13 +74,14 @@ class Picking:
         said = sorted([remark.key, remark.text] for remark, _ in pairs)
         return hashlib.sha256(json.dumps([plans, said], ensure_ascii=False).encode()).hexdigest()
 
-    def next(self) -> tuple[int, str] | None:
-        """The next round that needs this step, and whose it is. One that needs none is ready for its look at once."""
+    def next(self, served: Collection[str]) -> tuple[int, str] | None:
+        """The next round that needs this step, and whose it is: somebody's of `served`. One that needs none is ready
+        for its look at once."""
         for row in self.conn.execute(
             "SELECT id, person_id FROM round WHERE state = 'queued' AND near_sha IS NULL ORDER BY queued_at, id"
         ).fetchall():
             number, person = int(row["id"]), str(row["person_id"])
-            if person not in self.pictures.chats:
+            if person not in served or person not in self.pictures.chats:
                 continue
             plans = self.pictures.plans(person)
             pairs = self._pairs(person, plans.near)
@@ -107,7 +108,7 @@ class Picking:
                     "UPDATE round_pick SET round_id = ? WHERE round_id = ? AND state = 'waiting'", (number, before)
                 )
             self.conn.execute(
-                "UPDATE round SET state = 'queued', near_sha = ?, picture = NULL, host_message_id = NULL WHERE id = ?",
+                "UPDATE round SET state = 'queued', near_sha = ?, picture = NULL WHERE id = ?",
                 (sha, number),
             )
 

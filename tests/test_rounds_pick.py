@@ -8,7 +8,7 @@ from klepa_core.events import EventLog
 from klepa_core.knowledge import Refused
 from klepa_core.rounds.pick import MOST, Picking
 from klepa_core.rounds.picture import Pictures
-from rounds_home import ZONE, Home
+from rounds_home import CHATS, ZONE, Home
 
 
 class Words(dict):
@@ -34,7 +34,7 @@ class Table(Home):
         ).lastrowid
 
     def begin(self):
-        found = self.pick.next()
+        found = self.pick.next(CHATS)
         if found is not None:
             self.pick.started(found[0], 1000 + found[0])
         return found
@@ -77,7 +77,7 @@ def test_a_pair_lands_beside_its_plan(table):
     assert table.picked(number) == [("Some day I want to hear fado live in Lisbon", f"item:{trip}")]
     state, sha, kept = table.state(number)
     assert (state, kept, len(sha)) == ("queued", None, 64)
-    assert table.pick.next() is None  # it is ready for the look itself
+    assert table.pick.next(CHATS) is None  # it is ready for the look itself
     shown = table.pictures.make("owner", old=table.pick.picked(number)).text
     assert 'o1, for 1: "Some day I want to hear fado live in Lisbon"' in shown
 
@@ -152,7 +152,7 @@ def test_a_remark_kept_or_forgotten_meanwhile_is_not_shown(table):
 def test_one_forgotten_between_question_and_text_is_not_in_the_text(table):
     _, fado = lisbon(table)
     number = table.round()
-    table.pick.next()
+    table.pick.next(CHATS)
     table.knowledge.forget(("shared", "personal:owner"), "owner", f"fact:{fado}")
     assert "fado" not in table.pick.prompt(number)
 
@@ -226,7 +226,7 @@ def test_the_order_of_the_remarks_tells_nothing(table):
     orders = set()
     for _ in range(3):
         number = table.round()
-        table.pick.next()
+        table.pick.next(CHATS)
         orders.add(tuple(re.findall(r"number (\d+)$", table.pick.prompt(number), re.MULTILINE)))
         table.conn.execute("UPDATE round SET state = 'done', near_sha = 'failed' WHERE id = ?", (number,))
     assert len(orders) == 3

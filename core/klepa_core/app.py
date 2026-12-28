@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db, filing, keeping, periods, restore, retention, upgrade_job
+from . import botapi, db, filing, keeping, periods, restore, retention, rounds, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
@@ -39,7 +39,7 @@ from .gatekeeper.service import Gatekeeper
 from .health import Health, check_documents
 from .host import gatewaycall, memoryassets, memorypart, reference, sessions, standins
 from .host.adapter import AdapterServer
-from .host.agents import MAIN, Agents
+from .host.agents import MAIN, ROUNDS_AGENT, Agents
 from .host.answers import QuickAnswers
 from .host.channel import ChannelGate
 from .host.cut import Cutter
@@ -97,6 +97,12 @@ from .processing.sandbox import sandbox_available, sandbox_for
 from .recurrence import in_quiet_hours
 from .reminders import Reminders
 from .rounds import store as rounds_store
+from .rounds.clock import LIMIT_CALL_SECONDS, Limit
+from .rounds.own import Own
+from .rounds.pick import Picking
+from .rounds.picture import Pictures as RoundPictures
+from .rounds.steps import Steps
+from .rounds.when import When
 from .schedule import DailyJob, Scheduler
 from .selfcheck import FullPath
 from .servicebot import ServiceBot, tell_dead, tell_unbound
@@ -1115,6 +1121,30 @@ def _voice(
     return voice
 
 
+def _rounds(
+    cfg: Config, conn: sqlite3.Connection, host: HostParts, days: DayNotes, week: Week, events: EventLog
+) -> Callable[[asyncio.Event], Awaitable[None]]:
+    """#638: the small steps of the rounds, as units of the reader. What is returned queues the night's runs."""
+    from .host.round_tools import ROUND_TOOLS
+
+    zone, gateway, tools, messages = ZoneInfo(cfg.timezone), _own_gateway(cfg), host.tools, host.tools.messages
+    assert host.reader is not None
+    assert messages is not None
+    own = Own(
+        conn,
+        messages,
+        {member.person_id: member.telegram_id for member in cfg.members},
+        {member.person_id: member.name for member in cfg.members},
+    )
+    limit = Limit(lambda: gatewaycall.call(gateway, "usage.status", {}, seconds=LIMIT_CALL_SECONDS))
+    words = When(own, days, zone, limit.used, events)
+    steps = Steps(Picking(RoundPictures(own, days, week, zone), words.words, events), words)
+    host.reader.steps = tools.steps = steps
+    tools.tools |= {tool.name: tool for tool in ROUND_TOOLS}
+    host.queue.step_text, host.adapter.turns.is_round = steps.text, steps.is_step
+    return words.run
+
+
 def _file_turns(
     cfg: Config, conn: sqlite3.Connection, host: HostParts, journal: InboundJournal, events: EventLog
 ) -> FileTurns:
@@ -1152,7 +1182,8 @@ def _workspaces(
 ) -> Workspaces:
     """#969: every agent's workspace, looked after while the gateway runs."""
     layout, by_chat = reference.layout_of(cfg), turns.agents.by_chat
-    folders = {agent: reference.agent_workspace(layout, agent) for agent in (MAIN, *by_chat.values())}
+    cores = (MAIN, ROUNDS_AGENT) if rounds.ROUNDS else (MAIN,)
+    folders = {agent: reference.agent_workspace(layout, agent) for agent in (*cores, *by_chat.values())}
     people = {by_chat[m.telegram_id]: m.name for m in cfg.members if m.telegram_id in by_chat}
     return Workspaces(conn, turns, folders, people, alerts, events)
 
@@ -1401,7 +1432,14 @@ def _drafts(
         host.supervisor,
         _job_reset(cfg),
         # Core starts each unit as a job of the agent RPC (v3 phase 1b-4)
-        JobLauncher(adapter.turns, host.queue, _agent_rpc(cfg), lambda: adapter.boots.boot_id, events),
+        JobLauncher(
+            adapter.turns,
+            host.queue,
+            _agent_rpc(cfg),
+            lambda: adapter.boots.boot_id,
+            events,
+            key=adapter.turns.job_session,
+        ),
         events,
         alerts=alerts,
         album_quiet=cfg.album_quiet_seconds,
@@ -1863,6 +1901,9 @@ async def run_service(
                     host.queue.filing_text = lambda unit: filing.filing_text(
                         conn, unit, names, datetime.now(ZoneInfo(cfg.timezone)).date(), ZoneInfo(cfg.timezone)
                     )
+                nights = None
+                if rounds.ROUNDS and host is not None and host.reader is not None and host.tools.days is not None:
+                    nights = _rounds(cfg, conn, host, host.tools.days, week, events)  # #638: off for everybody so far
                 voice = None
                 if host is not None and host.reader is not None:
                     voice = _voice(cfg, conn, host, reminders, events)  # 2026-12-18: reminders in the model's words
@@ -1909,6 +1950,7 @@ async def run_service(
                     ("reminders", reminders.run),
                     ("slow_sends", slow.run),
                     *([("reminder_voice", voice.run)] if voice is not None else []),
+                    *([("when_words", nights)] if nights is not None else []),
                     ("week", week.run),
                     ("filing_notices", notices.run),
                     ("bill_nudges", nudges.run),
