@@ -155,6 +155,7 @@ TEXT_KEYS = (
     "summary_every",  # #1209: with counts.every_days
     "summary_every_until",
     "summary_next",
+    "summary_from",
     "summary_open",
     "summary_more",
     "month_head",

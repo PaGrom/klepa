@@ -594,10 +594,34 @@ def test_a_weekly_thing_that_has_not_begun_names_its_first_day_in_a_month(core_d
     week = make_week(core_db, clock=nine("2027-04-01"))
     item(week.conn, "gym", day="2027-04-12", rule={"kind": "weekly", "weekdays": [0]}, at="18:00")
     summary, template = queued(week, "2027-04-01")
-    assert "| every week on Monday | next on Monday 2027-04-12 | at 18:00 |" in told(week, summary)[0]
-    monday = names_of(week)[0]
-    following = week.locale.text("summary_next").format(day=f"{monday} 12.04")
-    assert template.splitlines()[2].endswith(f" — {monday}, {following} (18:00)")
+    assert "| every week on Monday | begins on Monday 2027-04-12 | at 18:00 |" in told(week, summary)[0]
+    begins = week.locale.text("summary_from").format(day="12.04")
+    assert template.splitlines()[2].endswith(f" — {names_of(week)[0]}, {begins} (18:00)")
+
+
+def test_a_month_sent_late_does_not_say_that_what_has_begun_begins(core_db):
+    week = make_week(core_db, clock=nine("2027-04-03"))
+    made = item(week.conn, "pills", day="2027-04-02", rule={"kind": "daily"})
+    summary, _ = queued(week, "2027-04-03")
+    assert told(week, summary) == [f"- f{made} | often | every day | pills"]
+
+
+@pytest.mark.parametrize(
+    ("rule", "done"),
+    [
+        (EVERY_THREE, (11, 14, 17)),
+        ({"kind": "weekly", "weekdays": [0, 2]}, (11, 13)),
+        ({"kind": "daily"}, range(11, 18)),
+    ],
+)
+def test_a_repeat_with_every_day_of_the_week_done_is_not_in_it(wk, rule, done):
+    made = item(wk.conn, "water the ferns", day="2027-01-11", rule=rule, todo=True)
+    for day in done[:-1]:
+        matters.close(wk.conn, made, f"2027-01-{day}", "owner", AT_NINE)
+    [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
+    assert only.day == date(2027, 1, done[-1])  # never a day that is done
+    matters.close(wk.conn, made, f"2027-01-{done[-1]}", "owner", AT_NINE)
+    assert wk.items("owner", MONDAY, SUNDAY, left=True) == []
 
 
 def test_the_days_of_a_repeat_are_stored_and_read_again(wk):
@@ -616,4 +640,4 @@ def test_a_summary_queued_before_the_days_were_kept_says_no_vague_rhythm(wk):
     [data] = json.loads(wk.conn.execute("SELECT items FROM week_summary WHERE id = ?", (summary,)).fetchone()[0])
     del data["every_days"], data["days"]
     wk.conn.execute("UPDATE week_summary SET items = ? WHERE id = ?", (json.dumps([data]), summary))
-    assert told(wk, summary) == [f"- f{made} | often | repeats, next on Monday 2027-01-11 | water the ferns"]
+    assert told(wk, summary) == [f"- f{made} | often | repeats | water the ferns"]

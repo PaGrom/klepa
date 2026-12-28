@@ -96,7 +96,7 @@ class WeekItem:
             bool(data.get("daily", False)),
             tuple(_WEEKDAYS.index(str(each)) for each in _listed(data.get("weekdays")) if str(each) in _WEEKDAYS),
             bool(data.get("expected", False)),
-            int(str(data.get("every_days", 0))),
+            int(str(data.get("every_days") or 0)),
             tuple(date.fromisoformat(str(each)) for each in _listed(data.get("days"))),
         )
 
@@ -220,12 +220,14 @@ class Week:
             return self._bill(ident, text, start, end, left=left)
         event = kind == "event"
         if rule is not None and rule.kind != "once" and (often(rule) or (month and _weekly(rule))):
-            days = self._days(rule, first, start, end, last)
+            today = self._today()
+            days = [
+                day for day in self._days(rule, first, start, end, last) if day >= today and not self._done(ident, day)
+            ]
             weekdays = _weekdays(rule, first) if (_weekly(rule) or rule.kind == "weekly") and not _daily(rule) else ()
             every = 0 if weekdays or _daily(rule) else rule.every
-            said: list[date] = []  # what the rhythm alone leaves open, or would say of days before the first (#1209)
-            if every or first > start or (weekdays and not month):
-                said = [day for day in days if day >= self._today() and not self._done(ident, day)]
+            # what the rhythm alone leaves open, or would say of days before the first (#1209)
+            said = days if every or first > max(start, today) or (weekdays and not month) else []
             found = [WeekItem(f"f{ident}", "often", days[0], None, text, last, self._times(row), _daily(rule), weekdays,
                               every=every, days=tuple(said[:1] if month else said))] if days else []  # fmt: skip
             return found + self._left(ident, text, rule, first, start, last, todo=bool(row["todo"]) or kind == "due",
@@ -392,7 +394,11 @@ class Week:
             on = [names[day.weekday()] for day in item.days]
         elif item.days:
             dated = ", ".join(f"{names[day.weekday()]} {day.strftime('%d.%m')}" for day in item.days)
-            on.append(self.locale.text("summary_next").format(day=dated) if month else dated)
+            if month and item.every:
+                dated = self.locale.text("summary_next").format(day=dated)
+            elif month:  # any other names a day in a month only when it has not begun
+                dated = self.locale.text("summary_from").format(day=item.days[0].strftime("%d.%m"))
+            on.append(dated)
             times = times and f"({times})"
         when = " ".join(part for part in (", ".join(on), times) if part)
         line = self.locale.text(key).format(**fields)
@@ -509,11 +515,12 @@ class Week:
                     parts.append("every week on " + ", ".join(_WEEKDAYS[day] for day in item.weekdays))
                 elif item.daily or item.every:
                     parts.append("every day" if item.daily else f"every {item.every} days")
-                else:  # queued by a version that kept no more (#1209)
-                    parts.append(f"repeats, next on {_named(item.day)}")
-                if item.days:
-                    parts.append(f"next on {_named(item.days[0])}" if month else
-                                 "this week: " + ", ".join(map(_named, item.days)))  # fmt: skip
+                else:
+                    parts.append("repeats")  # queued by a version that kept no more (#1209)
+                if item.days and month:
+                    parts.append(f"{'next' if item.every else 'begins'} on {_named(item.days[0])}")
+                elif item.days:
+                    parts.append("this week: " + ", ".join(map(_named, item.days)))
                 if item.until is not None:
                     parts.append(f"until {item.until.isoformat()}")
                 if item.times:
