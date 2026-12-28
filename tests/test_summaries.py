@@ -145,22 +145,20 @@ def test_the_template_caps_at_40_lines(wk):
     for n in range(60):
         item(wk.conn, f"visit {n}", at=f"{8 + n % 12:02d}:00")
     items = wk.items("owner", MONDAY, SUNDAY, left=False)
-    lines = wk.template("owner", items, MONDAY).splitlines()
+    lines = wk.template(items, MONDAY).splitlines()
     assert len(lines) <= 41
     shown = sum(1 for line in lines if "visit" in line)
     assert lines[-1] == wk.locale.text("summary_more").format(n=60 - shown)
 
 
-def test_the_template_shows_often_first_and_open_last(wk):
+def test_the_template_shows_often_first(wk):
     item(wk.conn, "acyclovir", day="2027-01-09", rule={"kind": "daily"}, end="2027-01-14")
     item(wk.conn, "dentist", at="14:30")
-    item(wk.conn, "find a vet", kind="due", day=None, todo=True)
-    lines = [line for line in wk.template("owner", wk.items("owner", MONDAY, SUNDAY, left=True), MONDAY).splitlines()
+    lines = [line for line in wk.template(wk.items("owner", MONDAY, SUNDAY, left=True), MONDAY).splitlines()
              if line]  # fmt: skip
     assert lines[0] == wk.locale.text("week_head")
     assert lines[1].startswith(wk.locale.text("summary_every_day_until").format(end="14.01", text="acyclovir"))
-    assert lines[-1] == wk.locale.text("summary_open").format(items="find a vet")
-    assert "14:30 · dentist" in lines
+    assert lines[-1] == "14:30 · dentist"
 
 
 def test_the_week_tool_lists_no_reminder_time(tbox):  # noqa: F811
@@ -264,7 +262,7 @@ def test_the_month_template_on_a_monday_the_first_shows_its_first_week_by_day(co
     item(week.conn, "dentist", day="2027-02-03", at="14:30")
     item(week.conn, "Nexgard", day="2027-02-20")
     items = week.items("owner", date(2027, 2, 1), date(2027, 2, 28), left=True)
-    lines = week.template("owner", items, date(2027, 2, 1), period="month").splitlines()
+    lines = week.template(items, date(2027, 2, 1), period="month").splitlines()
     weekdays = [name.strip() for name in week.locale.text("week_weekdays").split(",")]
     assert f"{weekdays[2]}, 03.02" in lines
     assert "14:30 · dentist" in lines
@@ -294,7 +292,7 @@ def test_a_span_that_began_before_the_period_shows_on_its_first_day_in_it_with_i
     trip = item(wk.conn, "trip", day="2027-01-08", end="2027-01-15")
     [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
     assert (only.id, only.day, only.until) == (f"e{trip}@2027-01-11", MONDAY, date(2027, 1, 15))
-    assert "trip — 15.01" in wk.template("owner", [only], MONDAY)
+    assert "trip — 15.01" in wk.template([only], MONDAY)
     item(wk.conn, "old trip", day="2027-01-01", end="2027-01-10")
     assert len(wk.items("owner", MONDAY, SUNDAY, left=True)) == 1
 
@@ -321,12 +319,12 @@ def test_the_rest_of_a_month_stands_apart_from_its_first_week(core_db):
     week = make_week(core_db, clock=nine("2027-02-01"))
     item(week.conn, "dentist", day="2027-02-03", at="14:30")
     item(week.conn, "Nexgard", day="2027-02-20")
-    lines = week.template("owner", week.items("owner", date(2027, 2, 1), date(2027, 2, 28), left=True),
+    lines = week.template(week.items("owner", date(2027, 2, 1), date(2027, 2, 28), left=True),
                           date(2027, 2, 1), period="month").splitlines()  # fmt: skip
     assert lines[lines.index("20.02 · Nexgard") - 1] == ""
     week2 = make_week(core_db, clock=nine("2027-04-01"))
     item(week2.conn, "vet", day="2027-04-11")
-    lines = week2.template("owner", week2.items("owner", date(2027, 4, 1), date(2027, 4, 30), left=True),
+    lines = week2.template(week2.items("owner", date(2027, 4, 1), date(2027, 4, 30), left=True),
                            date(2027, 4, 1), period="month").splitlines()  # fmt: skip
     assert lines[1] == ""
 
@@ -350,14 +348,9 @@ def test_a_weekly_item_is_once_at_the_top_of_a_month(core_db):
     week = make_week(core_db, clock=nine("2027-04-01"))
     made = item(week.conn, "protein shake", day="2027-03-01", rule={"kind": "weekly", "weekdays": [0]}, at="16:30")
     assert week.queue_day("2027-04-01") == 2
-    summary, template = week.conn.execute(
-        "SELECT id, template FROM week_summary WHERE person_id = 'owner'").fetchone()  # fmt: skip
+    [summary] = week.conn.execute("SELECT id FROM week_summary WHERE person_id = 'owner'").fetchone()
     [only] = week.summary_items(summary)
     assert (only.id, only.kind, only.weekdays, only.times, only.daily) == (f"f{made}", "often", (0,), ("16:30",), False)
-    monday = week.locale.text("week_weekdays").split(",")[0].strip().lower()
-    line = week.locale.text("summary_often").format(text="protein shake") + f" — {monday} 16:30"
-    assert template.splitlines().count(line) == 1
-    assert "05.04" not in template
     assert f"- f{made} | often | every week on Monday | at 16:30 | protein shake" in week.turn_text(summary)
 
 
@@ -367,11 +360,11 @@ def test_a_one_day_weekly_item_stays_by_its_day_in_a_week(wk):
 
 
 def test_a_weekly_item_on_two_days_names_its_days_in_a_week(wk):
-    item(wk.conn, "gym", day="2027-01-04", rule={"kind": "weekly", "weekdays": [4, 0]}, at="18:00")
+    item(wk.conn, "gym", day="2027-01-04", rule={"kind": "weekly", "weekdays": [4, 0]}, at="18:00", end="2027-01-17")
     [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
     assert only.weekdays == (0, 4)
     names = [name.strip().lower() for name in wk.locale.text("week_weekdays").split(",")]
-    assert wk.template("owner", [only], MONDAY).splitlines()[2].endswith(f" — {names[0]}, {names[4]} 18:00")
+    assert wk.template([only], MONDAY).splitlines()[2].endswith(f" — {names[0]}, {names[4]} 18:00")
 
 
 def test_a_weeks_rule_in_a_month_names_its_own_day_not_a_stray_weekday(core_db):
@@ -426,25 +419,15 @@ def test_the_cap_never_ends_on_a_heading(wk):
         item(wk.conn, f"visit {number}", day="2027-01-12")
     item(wk.conn, "dentist", day="2027-01-13")  # its heading would be the 40th line
     items = wk.items("owner", MONDAY, SUNDAY, left=True)
-    lines = wk.template("owner", items, MONDAY).splitlines()
+    lines = wk.template(items, MONDAY).splitlines()
     assert lines[-1] == wk.locale.text("summary_more").format(n=1)
     assert lines[-2] == "visit 34"
-
-
-def test_a_hidden_open_line_counts_each_of_its_todos(wk):
-    for number in range(39):
-        item(wk.conn, f"visit {number}", day="2027-01-12")
-    for name in ("find a vet", "call the bank", "buy a lamp"):
-        item(wk.conn, name, kind="due", day=None, todo=True)
-    lines = wk.template("owner", wk.items("owner", MONDAY, SUNDAY, left=True), MONDAY).splitlines()
-    shown = sum(line.startswith("visit") for line in lines)
-    assert lines[-1] == wk.locale.text("summary_more").format(n=39 - shown + 3)
 
 
 def test_a_long_template_is_cut_by_whole_lines(wk):
     for number in range(20):
         item(wk.conn, f"{number} " + "x" * 400, day="2027-01-12")
-    text = wk.template("owner", wk.items("owner", MONDAY, SUNDAY, left=True), MONDAY)
+    text = wk.template(wk.items("owner", MONDAY, SUNDAY, left=True), MONDAY)
     lines = text.splitlines()
     assert len(text) <= 4000
     assert all(len(line) > 400 for line in lines[3:-1])
@@ -455,14 +438,13 @@ def test_a_weekly_rule_on_all_seven_days_is_every_day(wk):
     item(wk.conn, "walk the dog", day="2027-01-11", rule={"kind": "weekly", "weekdays": [0, 1, 2, 3, 4, 5, 6]})
     [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
     assert (only.daily, only.weekdays) == (True, ())
-    assert wk.locale.text("summary_every_day").format(text="walk the dog") in wk.template("owner", [only], MONDAY)
 
 
 def test_a_frequent_item_with_an_end_names_it(wk):
     item(wk.conn, "drops", day="2027-01-11", rule={"kind": "days", "every": 2}, end="2027-01-20")
     [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
     expected = wk.locale.text("summary_often_until").format(end="20.01", text="drops")
-    assert expected in wk.template("owner", [only], MONDAY)
+    assert expected in wk.template([only], MONDAY)
 
 
 def test_items_of_one_moment_stand_in_the_order_they_were_made(wk):
@@ -474,17 +456,9 @@ def test_items_of_one_moment_stand_in_the_order_they_were_made(wk):
 def test_one_very_long_thing_leaves_room_for_the_others(wk):
     item(wk.conn, "x" * 4100, day="2027-01-11")
     item(wk.conn, "dentist", day="2027-01-13")
-    text = wk.template("owner", wk.items("owner", MONDAY, SUNDAY, left=True), MONDAY)
+    text = wk.template(wk.items("owner", MONDAY, SUNDAY, left=True), MONDAY)
     assert "dentist" in text
     assert "xxx" in text
-
-
-def test_the_open_line_names_every_todo(wk):
-    for number in range(30):
-        item(wk.conn, f"a rather long to-do number {number}", kind="due", day=None, todo=True)
-    text = wk.template("owner", wk.items("owner", MONDAY, SUNDAY, left=True), MONDAY)
-    assert len(text) > 600
-    assert text.endswith("number 29")
 
 
 # ---- #1209: a repeat names its rhythm and its days, and asked for the week it stands on them -------------------------
@@ -735,3 +709,228 @@ def test_the_weights_are_stored_and_the_chats_answer_knows_none(wk):
     assert WeekItem.from_data(json.loads(json.dumps(only.as_data(stored=True)))) == only
     assert not {"weight", "say_day"} & only.as_data().keys()
     assert WeekItem.from_data(only.as_data()).weight == ""  # as a row of the version before
+
+
+# ---- what is checked, and what is sent (#1209) -----------------------------------------------------------------------
+def turn(week, start="2027-01-11"):
+    """The owner's summary of that day, its turn running."""
+    week.turns = True
+    week.set_mode("member", "off")
+    week.queue_day(start)
+    row = week.conn.execute("SELECT id FROM week_summary WHERE person_id = 'owner' AND state = 'queued'").fetchone()
+    if row is None:
+        return None
+    week.conn.execute("UPDATE week_summary SET state = 'running', started_at = 1 WHERE id = ?", (row["id"],))
+    return int(row["id"])
+
+
+def write(week, summary, text, *, left_out=()):
+    told = [each.id for each in week.summary_items(summary) if each.id not in left_out]
+    week.write(summary, text, told, list(left_out))
+
+
+def refused(week, summary, text, **more):
+    from klepa_core.week import WeekRefused
+
+    with pytest.raises(WeekRefused) as found:
+        write(week, summary, text, **more)
+    return str(found.value)
+
+
+def sent_text(week):
+    row = week.conn.execute("SELECT json_extract(payload, '$.text') FROM outbound").fetchone()
+    return None if row is None else row[0]
+
+
+CONTENT = {
+    "must": {"text": "dentist", "at": "14:30"},
+    "free": {"text": "walk the dog", "day": "2027-01-01", "rule": {"kind": "daily"}},
+    "ending": {"text": "drops", "day": "2027-01-01", "rule": {"kind": "daily"}, "end": "2027-01-13"},
+    "around": {"text": "guests", "day": "2027-01-05", "end": "2027-01-25"},
+    "open": {"text": "find a vet", "day": None, "kind": "due", "todo": True},
+    "nothing": None,
+}
+# by mode and content: what goes after a text, after an empty one, and when no text came. "template" and "empty" are
+# Core's own words, None is nothing; an empty text that is refused ends as one that did not come
+ON = {"must": ("text", "template", "template"), "free": ("text", "empty", "empty"),
+      "ending": ("text", "template", "template"), "around": ("text", "empty", "empty"),
+      "open": ("text", "empty", "empty"), "nothing": ("text", "empty", "empty")}  # fmt: skip
+UNSAID = {**dict.fromkeys(CONTENT, ("text", None, None)), "must": ("text", "template", "template")}
+SKIPPED = UNSAID | dict.fromkeys(("open", "nothing"), (None, None, None))
+OFF = dict.fromkeys(CONTENT, (None, None, None))
+
+
+@pytest.mark.parametrize("end", ["text", "empty text", "failed", "no reader"])
+@pytest.mark.parametrize("content", CONTENT)
+@pytest.mark.parametrize(("mode", "when_empty", "wanted"), [
+    ("on", False, ON), (None, True, ON), (None, False, UNSAID), ("skip_empty", True, SKIPPED), ("off", True, OFF),
+])  # fmt: skip
+def test_what_is_sent(core_db, mode, when_empty, wanted, content, end):
+    from klepa_core.week import WeekRefused
+
+    week = make_week(core_db, when_empty=when_empty)
+    if mode is not None:
+        week.set_mode("owner", mode)
+    if CONTENT[content] is not None:
+        item(week.conn, **CONTENT[content])
+    summary = turn(week)
+    assert (summary is None) is (wanted[content] == (None, None, None))  # no turn for nothing
+    if summary is not None and end in ("text", "empty text"):
+        try:
+            if end == "text":
+                write(week, summary, "A light week. The dentist is on Wednesday; drops, guests, a vet, a walk.")
+            else:
+                everything = [each.id for each in week.summary_items(summary)]
+                week.write(summary, " ", [], everything)
+        except WeekRefused:
+            assert end == "empty text"
+    if end == "no reader":
+        week.turns = False
+    week.conn.execute("UPDATE week_summary SET state = 'failed' WHERE state = 'running'")
+    week.send_pending()
+    week.send_pending()
+    found = {"text": 0, "empty text": 1}.get(end, 2)
+    texts = {"text": "A light week.", None: None}
+    texts |= {"empty": week.locale.text("week_empty"), "template": week.locale.text("week_head")}
+    said, expected = sent_text(week), texts[wanted[content][found]]
+    assert said == expected if expected is None else said is not None and said.startswith(expected)
+    if summary is not None:
+        state, error = week.conn.execute("SELECT state, error FROM week_summary WHERE id = ?", (summary,)).fetchone()
+        assert (state, error) == ("dropped", "empty") if expected is None else state == "sent"
+
+
+def test_the_newest_word_of_the_person_holds(core_db):
+    week = make_week(core_db, when_empty=False)
+    summary = turn(week)
+    week.set_mode("owner", "on")
+    assert "wants to hear it" in refused(week, summary, "")
+    write(week, summary, "A light week.")
+    week.set_mode("owner", "off")
+    assert week.send_pending() == 0
+    assert sent_text(week) is None
+    assert tuple(week.conn.execute("SELECT state, error FROM week_summary WHERE id = ?", (summary,)).fetchone()) == (
+        "dropped", "off")  # fmt: skip
+
+
+def test_an_empty_text_that_tells_a_thing_is_refused(core_db):
+    week = make_week(core_db, when_empty=False)
+    item(week.conn, "walk the dog", day="2027-01-01", rule={"kind": "daily"})
+    assert "text" in refused(week, turn(week), "")
+
+
+def test_one_refusal_names_all_that_is_wrong(wk):
+    bill = item(wk.conn, "pay rent", kind="due", day="2026-12-14", rule={"kind": "monthly", "day": 14}, todo=True,
+                nudge=1, source="document")  # fmt: skip
+    row = periods.add_row(wk.conn, bill, date(2027, 1, 14), date(2027, 1, 14), "one", "filing", AT_NINE)
+    visit = item(wk.conn, "dentist", at="14:30")
+    left = item(wk.conn, "renew the permit", kind="due", day="2027-01-06", todo=True)
+    said = refused(wk, turn(wk), "Rent, at 9:00. Pay on pay.example.org, 0660 1234567. " + "x" * 700,
+                   left_out=[f"l{left}@2027-01-06"])  # fmt: skip
+    for part in ("at most 700 characters", "09:00", "pay.example.org", "0660 1234567", f"p{row}",
+                 f"e{visit}@2027-01-13", f"never left out: l{left}@2027-01-06"):  # fmt: skip
+        assert part in said
+
+
+def test_a_bills_day_is_asked_for_every_time(wk):
+    bill = item(wk.conn, "pay rent", kind="due", day="2026-12-14", rule={"kind": "monthly", "day": 14}, todo=True,
+                nudge=1, source="document")  # fmt: skip
+    other = item(wk.conn, "pay gas", kind="due", day="2026-12-15", rule={"kind": "monthly", "day": 15}, todo=True,
+                 nudge=1, source="document")  # fmt: skip
+    for made, day in ((bill, 14), (other, 15)):
+        periods.add_row(wk.conn, made, date(2027, 1, day), date(2027, 1, day), "one", "filing", AT_NINE)
+    summary = turn(wk)
+    for _ in range(3):
+        assert "weekday or its date" in refused(wk, summary, "Pay the rent and the gas soon.")
+    assert "p2" in refused(wk, summary, "Pay the rent on Thursday, the gas soon.")
+    write(wk, summary, "Pay the rent and the gas on 14-15 January.")
+
+
+def test_a_bill_due_today_goes_through_as_today(wk):
+    bill = item(wk.conn, "pay rent", kind="due", day="2026-12-11", rule={"kind": "monthly", "day": 11}, todo=True,
+                nudge=1, source="document")  # fmt: skip
+    periods.add_row(wk.conn, bill, MONDAY, MONDAY, "one", "filing", AT_NINE)
+    write(wk, turn(wk), "The rent is due today.")
+
+
+def test_in_a_month_a_bill_needs_its_date(core_db):
+    week = make_week(core_db, clock=nine("2027-01-01"))
+    bill = item(week.conn, "pay rent", kind="due", day="2026-12-14", rule={"kind": "monthly", "day": 14}, todo=True,
+                nudge=1, source="document")  # fmt: skip
+    periods.add_row(week.conn, bill, date(2027, 1, 14), date(2027, 1, 14), "one", "filing", AT_NINE)
+    summary = turn(week, "2027-01-01")
+    assert "its date" in refused(week, summary, "Pay the rent on Thursday.")
+    write(week, summary, "Pay the rent on 14 January. " + "x" * 700)  # a month may be longer
+
+
+def test_a_guessed_day_of_a_bill_is_not_asked_for(wk, monkeypatch):
+    bill = item(wk.conn, "pay rent", kind="due", day="2026-12-14", rule={"kind": "monthly", "day": 14}, todo=True,
+                nudge=1, source="document")  # fmt: skip
+    periods.add_row(wk.conn, bill, date(2027, 1, 14), date(2027, 1, 14), "one", "filing", AT_NINE)
+    monkeypatch.setattr("klepa_core.week.expected", lambda conn, row: True)
+    write(wk, turn(wk), "The rent usually comes about the middle of the month.")
+
+
+def test_another_thing_not_found_in_the_text_is_asked_about_once(wk):
+    visit = item(wk.conn, "take the cat to the clinic", day="2027-01-14")
+    forms = item(wk.conn, "fill in the forms", kind="due", day="2027-01-06", todo=True)
+    summary = turn(wk)
+    said = refused(wk, summary, "The vet sees the cat.")  # no day, and no word of the forms
+    assert f"e{visit}@2027-01-14" in said
+    assert f"l{forms}@2027-01-06" in said
+    assert "once more" in said
+    write(wk, summary, "The vet sees the cat.")
+    assert wk.conn.execute("SELECT state FROM week_summary WHERE id = ?", (summary,)).fetchone()[0] == "written"
+
+
+def test_what_was_asked_about_once_is_asked_of_each_thing(wk):
+    visit = item(wk.conn, "clinic", day="2027-01-14")
+    party = item(wk.conn, "party", day="2027-01-15")
+    summary = turn(wk)
+    assert f"e{party}@2027-01-15" not in refused(wk, summary, "The party is on Friday.")
+    said = refused(wk, summary, "The clinic is on Thursday.")
+    assert (f"e{party}@2027-01-15" in said, f"e{visit}@2027-01-14" in said) == (True, False)
+
+
+def test_the_times_that_may_be_said_are_those_of_the_listed_things(wk):
+    item(wk.conn, "dentist", at="14:30", day="2027-01-12")
+    course = item(wk.conn, "drops", day="2027-01-01", rule={"kind": "daily"})
+    remind(wk.conn, course, "08:00")
+    item(wk.conn, "concert, doors at 19:00", day="2027-01-12")
+    write(wk, turn(wk), "On Tuesday the dentist at 14:30, the concert at 19:00, drops at 8:00.")
+
+
+def test_the_plain_template_holds_what_must_be_told_and_what_ends(wk):
+    item(wk.conn, "walk the dog", day="2027-01-01", rule={"kind": "daily"})
+    item(wk.conn, "syrup", day="2027-01-01", rule={"kind": "daily"}, end="2027-01-13")
+    item(wk.conn, "tablets", day="2027-01-01", rule={"kind": "daily"}, end="2027-01-30")
+    item(wk.conn, "find a vet", kind="due", day=None, todo=True)
+    item(wk.conn, "guests", day="2027-01-05", end="2027-01-25")
+    item(wk.conn, "dentist", at="14:30")
+    item(wk.conn, "choir", day="2027-01-06", rule=WEEKLY, at="18:00")
+    item(wk.conn, "last lesson", day="2027-01-06", rule=WEEKLY, at="17:00", end="2027-01-14")
+    item(wk.conn, "renew the permit", kind="due", day="2027-01-06", todo=True)
+    turn(wk)
+    [text] = wk.conn.execute("SELECT template FROM week_summary WHERE person_id = 'owner'").fetchone()
+    for there in ("syrup", "dentist", "last lesson", "renew the permit"):
+        assert there in text
+    for away in ("walk the dog", "tablets", "find a vet", "guests", "choir"):
+        assert away not in text
+
+
+def test_what_lies_over_the_whole_week_is_no_line(wk):
+    item(wk.conn, "guests", day="2027-01-05", end="2027-01-25")
+    made = item(wk.conn, "dentist", at="14:30")
+    assert [each.id for each in wk.summary_items(turn(wk))] == [f"e{made}@2027-01-13"]
+
+
+def test_a_row_of_the_version_before_goes_as_it_was_made(core_db):
+    """Its things have no weights, so no text could be judged: its own template goes."""
+    week = make_week(core_db, when_empty=False)
+    items = [{"id": "f1", "kind": "often", "day": "2027-01-11", "text": "walk the dog"}]
+    week.conn.execute(
+        "INSERT INTO week_summary(person_id, week_start, items, template, state, queued_at) "
+        "VALUES ('owner', '2027-01-11', ?, 'as it was', 'cancelled', ?)", (json.dumps(items), AT_NINE)
+    )  # fmt: skip
+    assert week.old(1)
+    assert week.send_pending() == 1
+    assert sent_text(week) == "as it was"

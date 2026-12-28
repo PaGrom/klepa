@@ -141,7 +141,7 @@ def test_a_day_with_no_period_yet_is_a_guess_too(scene):  # noqa: F811
     assert [one.expected for one in week.items("owner", date(2027, 3, 8), date(2027, 3, 14), left=False)] == [True]
     [late] = week.items("owner", date(2027, 3, 15), date(2027, 3, 21), left=True)
     assert (late.kind, late.expected) == ("left", True)
-    assert "about 10.03 · insurance" in week.template("owner", [late], date(2027, 3, 15))
+    assert "about 10.03 · insurance" in week.template([late], date(2027, 3, 15))
 
 
 @pytest.mark.parametrize("paid", [True, False])
@@ -200,7 +200,7 @@ def test_the_week_says_it_too(ahead):
     [item] = ahead.week.items("owner", ahead.today, date(2027, 2, 20), left=False)
     assert item.expected
     assert WeekItem.from_data(item.as_data(stored=True)) == item
-    text = ahead.week.template("owner", [item], ahead.today)
+    text = ahead.week.template([item], ahead.today)
     assert ahead.locale.text("week_expected").format(text="heating") in text
     assert ahead.locale.text("week_deadline").format(text="heating") not in text
 
@@ -209,7 +209,7 @@ def test_what_is_no_bill_is_not_called_a_payment(ahead):
     texts = ahead.locale.texts | {"week_expected_other": "Usually, no payment: {text}"}
     ahead.week.locale = replace(ahead.locale, texts=texts)
     renewal = WeekItem("d7@2027-02-16", "due", date(2027, 2, 16), None, "insurance", expected=True)
-    assert "Usually, no payment: insurance" in ahead.week.template("owner", [renewal], ahead.today)
+    assert "Usually, no payment: insurance" in ahead.week.template([renewal], ahead.today)
 
 
 def test_a_given_day_of_the_week_is_as_it_was(ahead):

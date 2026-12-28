@@ -1910,7 +1910,8 @@ def _write_week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if box.week is None or caller.week is None:
         raise ToolRefused("no week here")
     try:
-        box.week.write(caller.week, str(params["text"]), [str(item) for item in params["ids"]])
+        told, left_out = ([str(item) for item in params[key]] for key in ("told", "left_out"))
+        box.week.write(caller.week, str(params["text"]), told, left_out)
     except WeekRefused as exc:
         raise ToolRefused(str(exc)) from None
     return {"status": "written"}
@@ -2915,10 +2916,14 @@ TOOLS: tuple[Tool, ...] = (
         "write_week",
         "The person's week, written for them; Core sends it.",
         {
-            "text": {"type": "string", "description": "The summary, plain text"},
-            "ids": {"type": "array", "items": {"type": "string"}, "description": "Every listed id"},
+            "text": {
+                "type": "string",
+                "description": "The summary, plain text; empty only where the message allows it",
+            },
+            "told": {"type": "array", "items": {"type": "string"}, "description": "The ids the text tells"},
+            "left_out": {"type": "array", "items": {"type": "string"}, "description": "The ids it leaves out"},
         },
-        ("text", "ids"),
+        ("text", "told", "left_out"),
         _write_week,
     ),
     Tool(

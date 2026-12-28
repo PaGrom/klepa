@@ -813,10 +813,10 @@ class Reader:
         peers = {space: peer for peer, space in self.queue.peers.reader_peers().items()}
         for row in rows.fetchall():
             summary, peer = int(row["id"]), peers.get(f"personal:{row['person_id']}")
-            if peer is None:  # no reader for the person: the template goes
+            if peer is None or self.week.old(summary):  # no reader for the person, or no weights: the template goes
                 self.conn.execute(
                     "UPDATE week_summary SET state = 'cancelled', ended_at = ?, error = ? WHERE id = ?",
-                    (self.clock(), NO_READER, summary),
+                    (self.clock(), NO_READER if peer is None else "no weights", summary),
                 )
                 continue
             with transaction(self.conn):

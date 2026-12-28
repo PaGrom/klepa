@@ -33,11 +33,11 @@ from .nudges import KEPT
 from .periods import expected, guessed
 from .recurrence import OFTEN_DAYS, Rule, in_quiet_hours, occurrences, often, place
 from .set_before import Unsaid
+from .week_check import has_trace, most_chars, says_day, strange_times, strange_words, times_in
 
 MODES = ("on", "off", "skip_empty")
 WEEK_AT = time_of_day(9)  # the owner, 2026-12-06: "on Monday morning"
 WEEK_TURN_SECONDS = 600.0  # the model's one chance to write it; then Core's template goes
-TEXT_CHARS = 3500  # inside Telegram's 4096 for one message
 TEMPLATE_CHARS = 4000
 TICK_SECONDS = 30.0
 MONTH_LATE_DAYS = 3  # a month missed on the 1st is still sent up to the 3rd (R2.0.9)
@@ -193,6 +193,7 @@ class Week:
         self.events = events
         self.clock = clock
         self.turns = False  # a reader runs background turns: else the template goes at once
+        self._asked: dict[int, set[str]] = {}  # by summary: the things its text was once refused for (#1209)
 
     # ---- the items ---------------------------------------------------------------------------------------------------
     @staticmethod
@@ -289,6 +290,7 @@ class Week:
                 day,
                 at,
                 text,
+                until=last if habit and last is not None and last <= end else None,  # it ends now
                 expected=(guess := guessed(self.conn, row, day)),
                 weight="free" if habit else "must",
                 say_day=None if habit or guess else self._ahead(day),
@@ -372,13 +374,11 @@ class Week:
     def _today(self) -> date:
         return datetime.fromtimestamp(self.clock(), self.zone).date()
 
-    def template(
-        self, person: str, items: Sequence[WeekItem], start: date, *, period: str = "week", late: bool = False
-    ) -> str:
-        """Core's own text: what goes when no turn could write it. At most 40 lines and one message's length, cut by
-        whole lines; `late`: a month sent after its 1st (R2.7)."""
+    def template(self, items: Sequence[WeekItem], start: date, *, period: str = "week", late: bool = False) -> str:
+        """Core's own text of these things, "" for none: what goes when no turn could write it. At most 40 lines and
+        one message's length, cut by whole lines; `late`: a month sent after its 1st (R2.7)."""
         if not items:
-            return self.locale.text("month_empty" if period == "month" else "week_empty")
+            return ""
         head = "week_head" if period != "month" else "month_head_late" if late else "month_head"
         lines: list[tuple[str, int]] = [(self.locale.text(head), 0)]  # each with how many things it names
         often = [item for item in items if item.kind == "often"]
@@ -401,9 +401,6 @@ class Week:
         if left:
             lines += [("", 0), (self.locale.text("week_left_head"), 0)]
             lines += [(f"{self._said_day(item)} · {item.text}", 1) for item in left]
-        opened = [item.text for item in items if item.kind == "open"]
-        if opened:
-            lines += [("", 0), (self.locale.text("summary_open").format(items=", ".join(opened)), len(opened))]
         return self._fitted(lines)
 
     def _said_day(self, item: WeekItem) -> str:
@@ -412,10 +409,7 @@ class Week:
 
     def _fitted(self, lines: list[tuple[str, int]]) -> str:
         """The lines one message holds, never ending on a blank or a heading, then how many things are left out."""
-        lines = [  # the open to-dos' one line goes whole or not at all: what it names is counted
-            (line if len(line) <= LINE_CHARS or named > 1 else line[: LINE_CHARS - 1] + "…", named)
-            for line, named in lines
-        ]
+        lines = [(line if len(line) <= LINE_CHARS else line[: LINE_CHARS - 1] + "…", named) for line, named in lines]
 
         def text(kept: int) -> str:
             hidden = sum(named for _, named in lines[kept:])
@@ -428,12 +422,9 @@ class Week:
         return _cut(text(kept))
 
     def _line(self, item: WeekItem) -> str:
-        if item.kind == "often":
-            if item.until is not None:
-                key = "summary_every_day_until" if item.daily else "summary_often_until"
-                line = self.locale.text(key).format(end=item.until.strftime("%d.%m"), text=item.text)
-            else:
-                line = self.locale.text("summary_every_day" if item.daily else "summary_often").format(text=item.text)
+        if item.kind == "often" and item.until is not None:  # one without an end is in no template (#1209)
+            key = "summary_every_day_until" if item.daily else "summary_often_until"
+            line = self.locale.text(key).format(end=item.until.strftime("%d.%m"), text=item.text)
             weekdays = [name.strip().lower() for name in self.locale.text("week_weekdays").split(",")]
             when = " ".join(part for part in (", ".join(weekdays[day] for day in item.weekdays),
                                               ", ".join(item.times)) if part)  # fmt: skip
@@ -498,7 +489,9 @@ class Week:
                 self.events.log("week_failed", {"error": type(exc).__name__})
                 continue
             empty = not any(item.kind != "open" for item in items)
-            if empty and mode == "skip_empty":  # kept as dropped: a later day of the catch-up does not queue it
+            # who said so hears nothing of an empty period; for who said nothing a turn may still know of a holiday
+            # (#1209). Kept as dropped: a later day of the catch-up does not queue it
+            if empty and mode == "skip_empty" and self._said_mode(person):
                 self.conn.execute(
                     "INSERT OR IGNORE INTO week_summary(person_id, period, week_start, items, template, state, "
                     "queued_at, ended_at, error) VALUES (?, ?, ?, '[]', '', 'dropped', ?, ?, 'empty')",
@@ -512,14 +505,29 @@ class Week:
                     person,
                     period,
                     start.isoformat(),
-                    json.dumps([item.as_data() for item in items], ensure_ascii=False),
-                    self.template(person, items, start, period=period, late=self._today() > start),
+                    json.dumps(
+                        [item.as_data(stored=True) for item in items if item.weight != "around"], ensure_ascii=False
+                    ),
+                    self.template(  # what must be told, and what ends
+                        [
+                            item
+                            for item in items
+                            if item.weight == "must"
+                            or (item.weight == "free" and item.until is not None and item.until <= end)
+                        ],
+                        start,
+                        period=period,
+                        late=self._today() > start,
+                    ),
                     self.clock(),
                 ),
             )
             if cursor.rowcount:
                 queued.add(person)
         return queued
+
+    def _said_mode(self, person: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM week_pref WHERE person_id = ?", (person,)).fetchone() is not None
 
     async def on_day(self, day: str) -> None:
         """The daily job's form of `queue_day`."""
@@ -590,23 +598,68 @@ class Week:
             note += f" Sent late, on {queued.isoformat()}."
         return note
 
-    def write(self, summary: int, text: str, ids: Sequence[str]) -> None:
-        """The turn's text, kept only when it holds exactly the listed items."""
-        row = self.conn.execute("SELECT state FROM week_summary WHERE id = ?", (summary,)).fetchone()
+    def old(self, summary: int) -> bool:
+        """Queued by a version that gave its things no weight: no text can be judged, and its own template goes."""
+        return any(not item.weight for item in self.summary_items(summary))
+
+    def write(self, summary: int, text: str, told: Sequence[str], left_out: Sequence[str]) -> None:
+        """The turn's text, kept only when it says what must be told and nothing that no listed thing has (#1209). An
+        empty one, where there may be nothing worth a message, ends the summary."""
+        row = self.conn.execute("SELECT person_id, period, state FROM week_summary WHERE id = ?", (summary,)).fetchone()
         if row is None or row["state"] != "running":
             raise WeekRefused("the summary is written" if row is not None and row["state"] == "written" else
                               "the summary is over")  # fmt: skip
-        listed = {item.id for item in self.summary_items(summary)}
-        if set(ids) != listed or len(ids) != len(listed):
-            raise WeekRefused("ids: every listed id, each once, and no other")
-        text = text.strip()
-        if not text or len(text) > TEXT_CHARS:
-            raise WeekRefused(f"text: the summary, at most {TEXT_CHARS} characters")
+        items, text, month = self.summary_items(summary), text.strip(), row["period"] == "month"
+        wrong = _wrong_ids(items, told, left_out)
+        if text:
+            wrong += self._wrong_text(summary, text, items, set(told), month)
+        elif told or any(item.weight == "must" for item in items):
+            wrong.append("text: write it; there are things to tell")
+        elif self.mode(str(row["person_id"])) == "on":
+            wrong.append("text: write it; this person wants to hear it also when nothing is planned")
+        if wrong:
+            raise WeekRefused("; ".join(wrong))
+        self._asked.pop(summary, None)
+        state, kept, error = ("written", text, None) if text else ("dropped", None, "empty")
         self.conn.execute(
-            "UPDATE week_summary SET state = 'written', text = ?, ended_at = ? WHERE id = ? AND state = 'running'",
-            (text, self.clock(), summary),
+            "UPDATE week_summary SET state = ?, text = ?, error = ?, ended_at = ? WHERE id = ? AND state = 'running'",
+            (state, kept, error, self.clock(), summary),
         )
-        self.events.log("week_written", {})
+        self.events.log("week_written" if text else "week_not_needed", {})
+
+    def _wrong_text(
+        self, summary: int, text: str, items: Sequence[WeekItem], told: Collection[str], month: bool
+    ) -> list[str]:
+        """What is wrong with a text. A bill's known day is asked for each time; whether the other things are there no
+        rule can surely tell ("on New Year's night"), so each is asked about once."""
+        wrong, musts = [], [item for item in items if item.weight == "must"]
+        if len(text) > (most := most_chars(month, len(musts))):
+            wrong.append(f"text: at most {most} characters, it has {len(text)}")
+        times = {time for item in items for time in (item.time, *item.times, *times_in(item.text)) if time}
+        if strange := strange_times(text, times):
+            wrong.append("text: a time that no listed thing has: " + ", ".join(strange))
+        if strange := strange_words(text, [item.text for item in items]):
+            wrong.append("text: a link or a number that no listed thing has: " + ", ".join(strange))
+        today, how = self._today(), "its date" if month else "its weekday or its date"
+        dayless = {
+            item.id for item in musts
+            if item.say_day is not None and not says_day(text, item.say_day, month=month, today=today)
+        }  # fmt: skip
+        if bills := [item.id for item in musts if item.id in dayless and item.id.startswith("p")]:
+            wrong.append(f"text: a bill needs its day, as {how}: " + ", ".join(bills))
+        asked = self._asked.setdefault(summary, set())
+        missing = [
+            item.id for item in musts
+            if item.id in told and item.id not in asked and item.id not in bills
+            and (item.id in dayless or not has_trace(text, item.text))
+        ]  # fmt: skip
+        if missing:
+            asked.update(missing)
+            wrong.append(
+                f"text: these must be told, each by name and with {how} when it has one, and were not found: "
+                f"{', '.join(missing)}. If the text does say them, call once more with it as it is"
+            )
+        return wrong
 
     def send_pending(self) -> int:
         """Summaries ready to go: written ones as written, the others as Core's template; never in quiet hours, and
@@ -641,21 +694,48 @@ class Week:
         ).fetchall()
         count = 0
         for row in rows:
-            member = self.members.get(str(row["person_id"]))
-            written = row["state"] == "written"
-            text = str(row["text"]) if written else _cut(str(row["template"]))
+            member, written = self.members.get(str(row["person_id"])), row["state"] == "written"
+            mode = "off" if member is None else self.mode(member.person_id)  # as they want it now
+            text = str(row["text"]) if written else self._plain(row, mode)
+            if member is None or mode == "off" or not text:
+                self.conn.execute(
+                    "UPDATE week_summary SET state = 'dropped', error = ?, ended_at = ? WHERE id = ?",
+                    ("off" if mode == "off" else "empty", now, row["id"]),
+                )
+                self.events.log("week_dropped", {"summaries": 1})
+                continue
             with transaction(self.conn):
-                if member is not None:
-                    count += self.outbox.enqueue_text(f"week_summary:{row['id']}", member.telegram_id, text)
+                count += self.outbox.enqueue_text(f"week_summary:{row['id']}", member.telegram_id, text)
                 self.conn.execute("UPDATE week_summary SET state = 'sent', sent_at = ? WHERE id = ?", (now, row["id"]))
             self.events.log("week_sent", {"written": written})
         return count
+
+    def _plain(self, row: sqlite3.Row, mode: str) -> str:
+        """What goes when no text came: Core's template; when nothing must be told, only for who wants to hear it all
+        the same, and then at least that nothing is planned (#1209)."""
+        summary, template = int(row["id"]), _cut(str(row["template"]))
+        if self.old(summary) or any(item.weight == "must" for item in self.summary_items(summary)):
+            return template
+        if mode != "on":
+            return ""
+        return template or self.locale.text("month_empty" if row["period"] == "month" else "week_empty")
 
     async def run(self, stop: asyncio.Event) -> None:
         """Sends what is ready, also while no reader runs and after quiet hours."""
         while not stop.is_set():
             self.send_pending()
             await sleep_or_stop(stop, TICK_SECONDS)
+
+
+def _wrong_ids(items: Sequence[WeekItem], told: Sequence[str], left_out: Sequence[str]) -> list[str]:
+    listed, given = {item.id for item in items}, [*told, *left_out]
+    wrong = []
+    if set(given) != listed or len(given) != len(listed):
+        off = sorted(listed.symmetric_difference(given)) or sorted({one for one in given if given.count(one) > 1})
+        wrong.append("told and left_out: every listed id in one of them, once, and no other: " + ", ".join(off))
+    if lost := [item.id for item in items if item.weight == "must" and item.id in left_out]:
+        wrong.append("these must be told, never left out: " + ", ".join(lost))
+    return wrong
 
 
 def _named(day: date) -> str:

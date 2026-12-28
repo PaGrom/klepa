@@ -3716,7 +3716,8 @@ async def test_channel_a_week_summary_is_written_by_a_job(stand_args, fake_model
     now = datetime.now(ZoneInfo("Europe/Berlin"))
     quiet = "01:00-02:00" if not 1 <= now.hour < 2 else "13:00-14:00"
     today = now.date().isoformat()
-    items = [{"id": f"e1@{today}", "kind": "event", "day": today, "time": "18:00", "text": "water the plants"}]
+    items = [{"id": f"e1@{today}", "kind": "event", "day": today, "time": "18:00", "text": "water the plants",
+              "weight": "must"}]  # fmt: skip
     seen = []
 
     def script(request):
@@ -3724,7 +3725,7 @@ async def test_channel_a_week_summary_is_written_by_a_job(stand_args, fake_model
             seen.append(request.system)
             if not request.tool_results:
                 ids = re.findall(r"^- (\S+) \|", request.human, re.MULTILINE)
-                return fakemodel.Call("klepa__write_week", {"text": "WEEK: plants at six", "ids": ids})
+                return fakemodel.Call("klepa__write_week", {"text": "WEEK: plants at six", "told": ids, "left_out": []})
             return fakemodel.Say("done")
         return fakemodel.Say("ANSWERED")
 
@@ -3759,8 +3760,9 @@ async def test_channel_a_month_summary_is_written_by_a_job(stand_args, fake_mode
     first = now.date().isoformat()  # a month that starts today: never past its 3 days of catching up
     items = [
         {"id": "f1", "kind": "often", "day": first, "time": None, "text": "pill", "until": None, "times": ["08:00"],
-         "daily": True},
-        {"id": "p2", "kind": "due", "day": now.date().isoformat(), "time": None, "text": "pay rent"},
+         "daily": True, "weight": "free"},
+        {"id": "p2", "kind": "due", "day": now.date().isoformat(), "time": None, "text": "pay rent",
+         "weight": "must"},
     ]  # fmt: skip
     seen = []
 
@@ -3769,7 +3771,9 @@ async def test_channel_a_month_summary_is_written_by_a_job(stand_args, fake_mode
             seen.append(request.system)
             if not request.tool_results:
                 ids = re.findall(r"^- (\S+) \|", request.human, re.MULTILINE)
-                return fakemodel.Call("klepa__write_week", {"text": "MONTH: pill daily, rent due", "ids": ids})
+                return fakemodel.Call(
+                    "klepa__write_week", {"text": "MONTH: pill daily, rent due", "told": ids, "left_out": []}
+                )
             return fakemodel.Say("done")
         return fakemodel.Say("ANSWERED")
 

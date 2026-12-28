@@ -148,11 +148,8 @@ TEXT_KEYS = (
     "week_expected",
     "week_expected_other",
     "about_day",
-    "summary_every_day",  # bills PR 3: the month and week summaries over items
-    "summary_every_day_until",
-    "summary_often",
+    "summary_every_day_until",  # bills PR 3: the month and week summaries over items
     "summary_often_until",
-    "summary_open",
     "summary_more",
     "month_head",
     "month_head_late",
