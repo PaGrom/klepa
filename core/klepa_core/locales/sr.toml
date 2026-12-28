@@ -830,6 +830,7 @@ not = [
     "немој", "нигде",
 ]
 ends = ["-og", "-ti", "-i", "-oj", "-om", "-ог", "-ти", "-и", "-ој", "-ом"]
+of_month = []
 asks = [
     "zapamti", "zapamtite", "zapiši", "molim te", "ne zaboravi", "nemoj da zaboraviš", "nemoj zaboraviti", "запамти",
     "запамтите", "запиши", "молим те", "не заборави", "немој да заборавиш", "немој заборавити",

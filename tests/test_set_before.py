@@ -421,6 +421,7 @@ def test_a_number_goes_with_its_name_and_the_rest_stays(home, text, left):
     assert unsaid.left(text, at) == left
 
 
+UNDATED = ("The dentist is on the 21st of January at 9:30", {})
 BOTH = ("The dentist is on 21 January 2027 at 9:30", {"field": "date", "value": "2027-01-21"})
 
 
@@ -464,6 +465,16 @@ BOTH = ("The dentist is on 21 January 2027 at 9:30", {"field": "date", "value": 
         (*BOTH, "dentist floor 2 January 21 at 9:30", "dentist floor 2"),
         ("The dentist is on the 21st of January", {}, "dentist, on 21 January", "dentist"),
         ("The dentist is on January 21st", {}, "dentist, on 21 January", "dentist"),
+        ("The dentist is on 21 January or on 3 February", {}, "dentist, room 7", "dentist, room 7"),
+        (*UNDATED, "call the dentist on the 21st", "call the dentist"),
+        (*UNDATED, "buy flowers for the dentist on the 21st", "buy flowers for the dentist"),
+        ("The dentist is on the 21st of January at 9", {}, "call the dentist on the 21st", "call the dentist"),
+        ("The dentist is on the 21st of January at 9", {}, "dentist on the 21st with Felix", "dentist with Felix"),
+        ("The dentist in room 7 is on 21 January", {}, "dentist, room 7", "dentist"),
+        (*BOTH, "dentist on January 22nd at 9:30, call on January 2nd", "dentist on January 22nd, call on January 2nd"),
+        (*BOTH, "dentist, on the 22nd of January at 9:30", "dentist, on the 22nd of January"),
+        (*BOTH, "dentist at 9:30, call on 21 February, again on the 1st of February",
+         "dentist, call on 21 February, again on the 1st of February"),
         ("The dentist is on the 21st of January", {}, "dentist on the 21st of January, bring it", "dentist, bring it"),
         (*BOTH, "dentist on Thursday 21 January at 9:30", "dentist"),
         ("The dentist is at 9:30", {}, "dentist, from 9:30 to 10:00", "dentist"),
