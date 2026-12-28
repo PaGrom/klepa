@@ -130,11 +130,14 @@ class Card:
                 found += [self._say("links_stay")] if old.connect is not None else []
             else:  # what it does there is its author's word: Core knows only where it goes
                 found.append(self._say("new_tools", tools=self._say("can_connect_mail")))
-        tools = [rule.name for rule in new.tools if rule not in old.tools]
+        there = {(rule.name, rule.cls) for rule in old.tools}
+        tools = [rule.name for rule in new.tools if (rule.name, rule.cls) not in there]
         if self.own:  # in words: a tool's name tells a person nothing (#1138)
             said = [name for name in tools if (new.id, name) in NEW_TOOLS]
             found += [self._say(f"{'now' if done else 'new'}_{new.id}_{name}") for name in said]
             tools = [name for name in tools if name not in said]
+            if new.id == "mail" and _several(new) and not _several(old):
+                found.append(self._say(f"{'now' if done else 'new'}_mail_several"))
         if tools:
             found.append(self._say("new_tools", tools=", ".join(tools)))
         if new.connect is not None and old.connect is None:
@@ -163,6 +166,10 @@ class Card:
 
     def _say(self, key: str, **fields: Any) -> str:
         return self.locale.service_text(f"module_card_{key}", **fields)
+
+
+def _several(bundle: Bundle) -> bool:
+    return bundle.connect is not None and bundle.connect.several
 
 
 def _by_server(bundle: Bundle) -> bool:

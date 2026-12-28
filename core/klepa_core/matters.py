@@ -17,6 +17,7 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import NamedTuple
 
 from .originals import stems
+from .papers import SENT
 from .recurrence import Rule, anchored, occurrence_for
 
 STATES = ("open", "done", "cancelled")
@@ -405,7 +406,7 @@ def filed_alone(
         "JOIN matter_record r ON r.matter_id = m.id AND r.evidence_id = f.evidence_id "
         "JOIN evidence e ON e.id = f.evidence_id "
         "WHERE m.state = 'open' AND m.space_id = ? AND m.notes = '' AND m.touched = 0 "
-        "AND r.evidence_id = ? AND e.channel = 'telegram' AND e.authenticated_subject = ? "
+        f"AND r.evidence_id = ? AND e.channel IN {SENT} AND e.authenticated_subject = ? "
         "AND f.fresh = 1 AND f.state = 'done' "
         "AND NOT EXISTS (SELECT 1 FROM matter o WHERE o.filed_in = m.filed_in AND o.id != m.id) "
         "AND NOT EXISTS (SELECT 1 FROM filing_effect x WHERE x.filing_id = f.extraction_id) "

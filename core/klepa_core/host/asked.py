@@ -34,8 +34,8 @@ def _plan(asked: Given, answer: Given) -> bool:
     """A new thing with reminders for the person alone, each at the day and the time the call names. A time in the
     night is set only once Core asked about that very moment and the person answered, so nothing is left to tell."""
     if set(asked) - {"text", "date", "time", "todo", "kind", "repeat", "until", "remind", "night"}:
-        return False  # an id changes a thing that is there; a matter or `private` has somebody to name
-    if set(answer) != {"status", "reminders", "say", "id", "matter"} or answer["matter"] is not None:
+        return False  # an id changes a thing that is there; a matter, `private` or `for_everyone` has somebody to name
+    if set(answer) != {"status", "reminders", "say", "id", "matter", "seen_by"} or answer["matter"] is not None:
         return False
     wanted, made = asked.get("remind") or [], answer["reminders"]
     if answer["status"] != "planned" or answer["say"] != SAID_SET or not made or len(made) != len(wanted):

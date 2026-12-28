@@ -56,10 +56,10 @@ from ..reminders import (
 from ..set_before import NO_WORDS, Unsaid, comes_without, said_anew, with_what_is_kept
 from ..still_says import lost_just_it, only_without_it
 from ..week import taken_off
-from . import one_space, out_of_sight, tools
+from . import family_list, one_space, out_of_sight, tools
 from .messages import session_start
 from .served import EXPECTED, clean
-from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
+from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, record_to_build_on
 from .turns import JOB_PREFIX
 
 KINDS = {"m": "a matter", "i": "an item", "p": "a period"}
@@ -576,7 +576,7 @@ def _linkable(box: ToolBox, caller: Caller, space: str, records: list[str]) -> l
     """The records a thing of this space takes; refused before anything is written."""
     found = []
     for ident in records:
-        record = _record(box, caller, ident)
+        record = record_to_build_on(box, caller, ident)
         if space == "shared" and record["space_id"] != "shared":
             if caller.filing is not None:  # a personal receipt stays out of a family thing (R2.8)
                 continue
@@ -1757,7 +1757,26 @@ def _no_day_in_text(caller: Caller, text: str, days: Collection[date | None], cl
 
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     before = one_space.item_there(box, caller, params.get("id"))
-    answer = _planned(box, caller, params)
+    for_all = bool(params.get(family_list.FLAG)) and caller.filing is None
+    params = {name: value for name, value in params.items() if name != family_list.FLAG}
+    row = _item_row(box, caller, params["id"]) if for_all and "id" in params else None
+    stays = _stays_put(box, caller, params, row) if for_all else None
+    if row is not None and stays in family_list.KEPT:
+        params.pop("matter", None)
+    answer: Any
+    if row is not None and stays is not None and params.keys() == {"id"}:  # nothing else is asked
+        answer = {
+            "status": "not moved",
+            "id": f"i{row['id']}",
+            "item": item_view(box, caller, row),
+            "say": stays.removeprefix(". ") or "The family sees it",
+        }
+    elif stays is None and for_all:
+        answer = _on_the_list(box, caller, params)
+    else:
+        answer = _planned(box, caller, params)
+    if caller.filing is None:
+        answer = _who_sees(box, caller, params, answer, for_all, stays)
     if _has_a_guess(answer.get("item", {})):
         answer = answer | {"say": f"{answer.get('say', '')}. {EXPECTED}".removeprefix(". ")}
     if caller.filing is not None or answer.get("status") not in ("planned", "changed") or "id" not in answer:
@@ -1767,6 +1786,54 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return answer | {
         one_space.WAS: was | {"before": before, "written": one_space.item_there(box, caller, answer["id"])}
     }
+
+
+def _stays_put(box: ToolBox, caller: Caller, params: dict[str, Any], row: sqlite3.Row | None) -> str | None:
+    """#1169: why a call with `for_everyone` leaves the item's place as it is, in words for the answer; None when Core
+    puts it on the family's list. The place is the call's to name (`matter`); private wins."""
+    if row is not None and _in_family(box, row):
+        return ""
+    if params.get("private"):
+        return ""
+    if params.get("matter") is not None:
+        if _open_matter(box, caller, params["matter"])["space_id"] != "shared":
+            return family_list.PRIVATE
+        return "" if row is None else family_list.stays(box, caller, row) or ""
+    if family_list.right_now(params):
+        return ""
+    if not family_list.said_so(box, caller):
+        return family_list.UNSAID
+    return None if row is None else family_list.stays(box, caller, row)
+
+
+def _on_the_list(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    thing, made = family_list.the_list(box, caller)
+    try:
+        answer = _planned(box, caller, params | {"matter": f"m{thing}"})
+        return family_list.named(box, answer, thing, made)
+    finally:
+        if made:
+            family_list.drop_if_empty(box.conn, thing)
+
+
+def _who_sees(
+    box: ToolBox, caller: Caller, params: dict[str, Any], answer: Any, for_all: bool, stays: str | None
+) -> Any:  # fmt: skip
+    """#1169: every answer about an item says who sees it. It says too why one did not go to the family though the call
+    asked for that (`stays`), and, of one that the person alone sees, how it gets there if their words ask for it."""
+    if not re.fullmatch(r"i\d+", str(answer.get("id"))):
+        return answer
+    row = box.conn.execute("SELECT * FROM item WHERE id = ?", (int(answer["id"][1:]),)).fetchone()
+    answer = answer | {"seen_by": _item_seen_by(box, caller, int(row["id"]))}
+    alone, more = answer["seen_by"] == ALONE and not params.get("private"), ""
+    if answer["status"] == "not moved":
+        return answer
+    if stays is not None:
+        more = stays if alone or stays in family_list.KEPT else ""
+    elif alone and not family_list.right_now(params) and (for_all or family_list.in_words(box, caller)):
+        kept = family_list.stays(box, caller, row)
+        more = (kept or family_list.THERE) if for_all else "" if kept else family_list.SPOKEN
+    return answer | {"say": f"{answer.get('say', '')}{more}".removeprefix(". ")} if more else answer
 
 
 def _planned(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -3096,7 +3163,7 @@ def _in_chat(run: Run, kinds: Sequence[str]) -> Run:
         answer = run(box, caller, params)
         if caller.background or not isinstance(answer, dict) or answer.get("status") == "not_set" or "id" not in answer:
             return answer
-        if answer["status"] == "already there":
+        if answer["status"] in ("already there", "not moved"):
             _shown(box, caller, answer["item"])
         else:
             item, day = _ident(answer["id"], "i"), answer.get("occurrence")  # `done`: one of its days
@@ -3210,6 +3277,13 @@ PLAN_TOOL = Tool(
         "private": {
             "type": "boolean",
             "description": "true for a gift or a surprise for someone too, unless they say who may know",
+        },
+        "for_everyone": {
+            "type": "boolean",
+            "description": "true when this message puts it on the family's or our list, or says it is for us, for both "
+            "or for all: the family then sees it. Look in matters first: a list of theirs that fits goes in matter; "
+            "without one Core takes the family's own. Else only they and whom it reminds see it. seen_by tells who "
+            "does: never say more",
         },
         "again": {"type": "boolean"},
         "night": {"type": "boolean"},
@@ -3517,7 +3591,9 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if period is None:
             raise ToolRefused("no such period of this item")
         day = date.fromisoformat(str(period["cycle"]))
-    evidence = None if params.get("evidence") is None else str(_record(box, caller, params["evidence"])["id"])
+    evidence = (
+        None if params.get("evidence") is None else str(record_to_build_on(box, caller, params["evidence"])["id"])
+    )
     if undo and not _may_open(box, caller, int(row["id"]), day):
         raise ToolRefused("a paper filed by itself opens nothing again but what this filing marked: leave it done")
     if (
@@ -3816,7 +3892,7 @@ MATTER_TOOL = Tool(
     {
         "id": {"type": "string"},
         "title": {"type": "string", "description": "One line, in the person's language"},
-        "notes": {"type": "string"},
+        "notes": {"type": "string", "description": "What to know of it; one to-do is an item (plan), not a note"},
         "records": {"type": "array", "items": {"type": "string"}},
         "private": {
             "type": "boolean",

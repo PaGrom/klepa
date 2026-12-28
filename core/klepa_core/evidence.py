@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import cards, keeping, merge
+from . import cards, keeping, merge, papers
 from .db import transaction
 from .documents import DocumentsFolder
 from .durable import copy_new_atomically, make_dirs_durably, sha256_of, write_new_atomically
@@ -138,7 +138,7 @@ class EvidenceStore:
         if f.media_group_id is not None:
             return None
         rows: list[sqlite3.Row] = self.conn.execute(
-            f"SELECT * FROM evidence WHERE channel IN ('telegram', 'vault') "
+            f"SELECT * FROM evidence WHERE channel IN {merge.IN_ORIGINALS} "
             f"AND (space_id = ? OR (space_id = ? AND kind = 'voice' AND ? = 'voice')) AND sha256 = ? "
             f"AND state IN ({','.join('?' * len(merge.LIVE))}) ORDER BY space_id = 'shared', received_at",
             (f.space_id, f"personal:{f.person_id}", f.kind, digest, *merge.LIVE),
@@ -213,6 +213,9 @@ class EvidenceStore:
             size = f.source.stat().st_size
         else:
             digest, size = hashlib.sha256(f.data).hexdigest(), len(f.data)
+        kept = self._out_of_their_mail(f, digest)
+        if kept is not None:
+            return self._now_sent(f, key, kept)
         known = self._known(f, digest, settled)  # a read: the file of a new record is durable before its row
         if known is None:
             known = await self._same_picture(f, settled)
@@ -270,6 +273,128 @@ class EvidenceStore:
         row = self.by_ingest_key(key)
         assert row is not None
         return row
+
+    def _out_of_their_mail(self, f: IncomingFile, digest: str) -> sqlite3.Row | None:
+        """#986: the sender's own paper of a mail with these bytes, one that waits for whose it is before one of this
+        space. An album's item joins nothing, as in `_known`."""
+        if f.media_group_id is not None:
+            return None
+        waits = papers.waiting("e.id")
+        row: sqlite3.Row | None = self.conn.execute(
+            "SELECT * FROM evidence e WHERE channel = 'mail' AND authenticated_subject = ? AND sha256 = ? "
+            f"AND state IN ({_marks(merge.LIVE)}) AND ({waits} OR space_id = ?) ORDER BY {waits} DESC LIMIT 1",
+            (f.person_id, digest, *merge.LIVE, f.space_id),
+        ).fetchone()
+        return row
+
+    def _now_sent(self, f: IncomingFile, key: str, kept: sqlite3.Row) -> sqlite3.Row:
+        """They sent it in the chat too: it is that paper from now on, where that sending goes. One record, read once;
+        what was found in one that had its place already stays."""
+        tags = sorted(set(json.loads(kept["tags"] or "[]")) | set(f.tags))
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE evidence SET channel = 'telegram', space_id = ?, chat_id = ?, message_id = ?, update_id = ?, "
+                "message_date = ?, received_at = ?, file_id = ?, file_unique_id = ?, caption = ?, tags = ? "
+                "WHERE id = ?",
+                (
+                    f.space_id,
+                    f.chat_id,
+                    f.message_id,
+                    f.update_id,
+                    f.message_date,
+                    utc_now_iso(),
+                    f.file_id,
+                    f.file_unique_id,
+                    f.caption,
+                    json.dumps(tags),
+                    kept["id"],
+                ),
+            )
+            self.conn.execute("DELETE FROM mail_paper WHERE evidence_id = ?", (kept["id"],))
+            self._add_arrival(f, key, kept["id"])
+            merge.reindex(self.conn, str(kept["id"]))
+        self.events.log("evidence_arrived", {"evidence_id": kept["id"], "kind": f.kind})
+        row = self.by_ingest_key(key)
+        assert row is not None
+        return row
+
+    async def ingest_mail(
+        self,
+        key: str,
+        *,
+        person_id: str,
+        space_id: str,
+        name: str,
+        mime: str,
+        source: Path,
+        paper: papers.Paper,
+        waits: bool,
+    ) -> tuple[sqlite3.Row, bool]:
+        """#986: a file of a person's mail as a record, and whether it is new. `waits`: Core asks them whose it is, and
+        until then it is theirs. With these bytes there already, in this space, or the family's, or waiting, it is
+        that one, but for one they have for themselves and is to be the family's now."""
+        digest = await asyncio.to_thread(sha256_of, source)
+        existing = self.by_ingest_key(key) or self._has_it(person_id, digest, space_id)
+        if existing is not None:
+            return existing, False
+        evidence_id = self.evidence_id_for(key)
+        now = time.time()
+        disk, month = disk_name(evidence_id, name), self.month(int(now))
+        directory = make_dirs_durably(self.incoming_dir, month)
+        size = source.stat().st_size
+        await asyncio.to_thread(self._write_original, directory, disk, b"", digest, source)
+        with transaction(self.conn):
+            existing = self.by_ingest_key(key) or self._has_it(person_id, digest, space_id)  # while it was written
+            if existing is None:
+                self.conn.execute(
+                    """INSERT INTO evidence(id, space_id, kind, original_name, disk_name, incoming_path, mime, size,
+                           sha256, received_at, message_date, channel, chat_id, message_id, update_id,
+                           authenticated_subject, ingest_key, state, copy_state)
+                       VALUES (?,?, 'file', ?,?,?,?,?,?,?,?, 'mail', 0, 0, 0, ?,?, 'stored', 'pending')""",
+                    (
+                        evidence_id,
+                        space_id,
+                        name,
+                        disk,
+                        f"{month}/{disk}",
+                        mime,
+                        size,
+                        digest,
+                        utc_now_iso(),
+                        int(now),
+                        person_id,
+                        key,
+                    ),
+                )
+                self.conn.execute(
+                    "INSERT INTO mail_paper(evidence_id, person_id, sender, shown, subject, kind, created_at, "
+                    "settled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        evidence_id,
+                        person_id,
+                        paper.sender,
+                        paper.shown,
+                        paper.subject,
+                        paper.kind,
+                        now,
+                        None if waits else now,
+                    ),
+                )
+                index_names(self.conn, evidence_id, name, None)
+        if existing is not None:
+            if existing["id"] != evidence_id:
+                (directory / disk).unlink(missing_ok=True)
+            return existing, False
+        self.events.log("evidence_kept_from_mail", {"evidence_id": evidence_id, "waits": waits})
+        row = self.by_ingest_key(key)
+        assert row is not None
+        return row, True
+
+    def _has_it(self, person_id: str, digest: str, space_id: str) -> sqlite3.Row | None:
+        found = papers.already(self.conn, person_id, digest)
+        if found is None or found["space_id"] in ("shared", space_id) or papers.waits(self.conn, str(found["id"])):
+            return found
+        return None
 
     async def ingest_derived(
         self,
@@ -523,14 +648,14 @@ class EvidenceStore:
         sent while its twin's album was open. How many records went."""
         merged = 0
         groups = self.conn.execute(
-            "SELECT space_id, sha256 FROM evidence WHERE channel IN ('telegram', 'vault') "
+            f"SELECT space_id, sha256 FROM evidence WHERE channel IN {merge.IN_ORIGINALS} "
             f"AND state IN ({_marks(merge.LIVE)}) "
             "GROUP BY space_id, sha256 HAVING COUNT(*) > 1",
             merge.LIVE,
         ).fetchall()
         for group in groups:
             rows = self.conn.execute(
-                f"SELECT * FROM evidence e WHERE channel IN ('telegram', 'vault') AND state IN ({_marks(merge.LIVE)}) "
+                f"SELECT * FROM evidence e WHERE channel IN {merge.IN_ORIGINALS} AND state IN ({_marks(merge.LIVE)}) "
                 "AND space_id = ? AND sha256 = ? AND NOT EXISTS (SELECT 1 FROM job j WHERE j.evidence_id = e.id "
                 "AND j.state IN ('queued', 'running')) AND NOT EXISTS (SELECT 1 FROM reading r "
                 "WHERE r.evidence_id = e.id AND r.state IN ('queued', 'running')) "

@@ -18,9 +18,12 @@ from typing import Any
 
 from ..processing.sandbox import MODULE_ENV
 from .builtin import BUILTINS, MODULES_CARD
-from .schema import NAME, SchemaRefused, check_schema, plain
+from .schema import NAME, SchemaRefused, check_schema, one_line, plain
 
-MODULE_API = (1, 1)  # 1.1: [about], and server of [connect]
+MODULE_API = (1, 3)
+# 1.1: [about], and server of [connect]. 1.2: several of [connect], item and news of [[tool]].
+# 1.3: told_with of [[tool]]
+MAX_TOLD = 1200  # characters of all that is told with one answer, which OpenClaw writes to a file from 16,000 on
 MAX_FILES = 200
 MAX_ENTRIES = 1000  # files and folders
 MAX_BYTES = 5 * 1024 * 1024
@@ -79,6 +82,9 @@ class BundleRefused(SchemaRefused):
 class ToolRule:
     name: str
     cls: str  # "read": the person's own account; "query": what is asked goes to a third party
+    item: str = ""  # the argument that is the id of a thing it named before: that one's account is asked
+    news: bool = False  # with `new: true` it tells what came since the person last asked
+    told_with: str = ""  # the tool with whose answers the model is told of this one, instead of in every prompt
 
 
 @dataclass(frozen=True)
@@ -144,6 +150,7 @@ class Connect:
     plain: tuple[Field, ...]
     secret: Field
     server: str = ""  # imap: Core finds the mail server of the address, and the person confirms it (#880)
+    several: bool = False  # one person may link more than one account (#1173)
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -254,7 +261,26 @@ def pinned(bundle: Bundle, listed: Sequence[Mapping[str, Any]]) -> dict[str, Any
             check_schema(rule.name, schema)
         except SchemaRefused as refused:
             raise BundleRefused(f"tool {refused}") from refused
-        result[rule.name] = {"class": rule.cls, "description": description, "schema": schema}
+        assert isinstance(schema, dict)
+        fields = schema.get("properties", {})
+        if rule.item and fields.get(rule.item, {}).get("type") != "string":
+            raise BundleRefused(f"tool {rule.name}: item {rule.item} is no argument of kind string")
+        if rule.news and fields.get("new", {}).get("type") != "boolean":
+            raise BundleRefused(f"tool {rule.name}: with news it takes new, a boolean")
+        if bundle.connect is not None and bundle.connect.several and "account" in fields:
+            raise BundleRefused(f"tool {rule.name}: account is an argument of Klepa's own")
+        known: dict[str, Any] = {"class": rule.cls, "description": description, "schema": schema}
+        # only when they are there: what an owner approved before stays the same
+        known |= {"item": rule.item} if rule.item else {}
+        known |= {"told_with": rule.told_with} if rule.told_with else {}
+        result[rule.name] = known | ({"news": True} if rule.news else {})
+    late = [
+        one_line(f"{bundle.id}_{name}", tool["schema"], tool["description"])
+        for name, tool in result.items()
+        if "told_with" in tool
+    ]
+    if sum(map(len, late)) > MAX_TOLD:
+        raise BundleRefused(f"tool: the tools with told_with take more than {MAX_TOLD} characters")
     if bundle.connect is not None and bundle.connect.check not in found:
         raise BundleRefused(f"connect: check {bundle.connect.check}: the server does not list it")
     return result
@@ -454,10 +480,13 @@ def _connect(value: object, tools: Collection[str]) -> Connect | None:
     if isinstance(value, dict) and value.get("method", "none") == "none":
         _table(value, "connect", {"method"}, later={})
         return None
-    table = _table(value, "connect", {"method", "check", "fields", "server"}, later={"method": "secret"})
+    table = _table(value, "connect", {"method", "check", "fields", "server", "several"}, later={"method": "secret"})
     server = table.get("server", "")
     if "server" in table and server != "imap":
         raise BundleRefused(f"connect: server {server!r} needs a newer Klepa")
+    several = table.get("several", False)
+    if not isinstance(several, bool):
+        raise BundleRefused("connect: several must be true or false")
     check, fields = table.get("check"), table.get("fields")
     if not isinstance(check, str) or not NAME.fullmatch(check) or check in tools:
         raise BundleRefused("connect: check must name a tool of the server that is no [[tool]]")
@@ -474,7 +503,7 @@ def _connect(value: object, tools: Collection[str]) -> Connect | None:
         raise BundleRefused("connect: a field is named twice")
     if server and [one.name for one in others] != ["address"]:
         raise BundleRefused("connect: with a server the one field of kind text is address")
-    return Connect(check, others, secrets[0], server)
+    return Connect(check, others, secrets[0], server, several)
 
 
 def _connect_field(value: object, *, by_server: bool) -> Field:
@@ -588,8 +617,21 @@ def _tools(tools: object) -> tuple[ToolRule, ...]:
             raise BundleRefused(f"tool {name}: class {cls} needs a newer Klepa")
         if cls not in ("read", "query"):
             raise BundleRefused(f"tool {name}: class must be read or query")
-        _table(tool, f"tool {name}", {"name", "class"}, later={})
+        _table(tool, f"tool {name}", {"name", "class", "item", "news", "told_with"}, later={})
         if name in found:
             raise BundleRefused(f"tool {name} is named twice")
-        found[name] = ToolRule(name, cls)
+        item, news = tool.get("item", ""), tool.get("news", False)
+        if not isinstance(item, str) or ("item" in tool and not NAME.fullmatch(item)):
+            raise BundleRefused(f"tool {name}: item must name one of its arguments")
+        if not isinstance(news, bool):
+            raise BundleRefused(f"tool {name}: news must be true or false")
+        told_with = tool.get("told_with", "")
+        if not isinstance(told_with, str) or ("told_with" in tool and not NAME.fullmatch(told_with)):
+            raise BundleRefused(f"tool {name}: told_with must name another tool")
+        found[name] = ToolRule(name, cls, item, news, told_with)
+    for rule in found.values():
+        if rule.told_with and (rule.told_with not in found or found[rule.told_with].told_with):
+            raise BundleRefused(f"tool {rule.name}: told_with must name another tool, one that is in the prompt")
+    if sum(rule.news for rule in found.values()) > 1:
+        raise BundleRefused("tool: a module has no two tools with news")
     return tuple(found.values())

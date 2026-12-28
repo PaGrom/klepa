@@ -16,20 +16,23 @@ from collections.abc import Callable
 from datetime import datetime
 
 from ..db import transaction
+from ..merge import IN_ORIGINALS
+from ..papers import SENT, waiting
 
 READY_STATES = ("stored", "processing", "processed", "failed")
 STALE = "stale"
 
 _READY = (
-    "(e.channel IN ('telegram', 'vault') OR (e.channel = 'core' AND e.tags LIKE '%\"migrated\"%')) "
+    "(e.channel IN {originals} OR (e.channel = 'core' AND e.tags LIKE '%\"migrated\"%')) "
     "AND e.state IN ({states}) "
     "AND EXISTS (SELECT 1 FROM evidence_text t WHERE t.evidence_id = e.id) "
     "AND NOT EXISTS (SELECT 1 FROM job j WHERE j.evidence_id = e.id AND j.state IN ('queued', 'running')) "
     "AND NOT EXISTS (SELECT 1 FROM reading r WHERE r.evidence_id = e.id AND r.state IN ('queued', 'running')) "
     "AND NOT EXISTS (SELECT 1 FROM host_message_item i JOIN host_message m ON m.id = i.host_message_id "
     "WHERE i.evidence_id = e.id AND m.cancelled_at IS NOT NULL) "
-    "AND NOT EXISTS (SELECT 1 FROM no_extract n WHERE n.evidence_id = e.id)"
-).format(states=", ".join(repr(state) for state in READY_STATES))
+    "AND NOT EXISTS (SELECT 1 FROM no_extract n WHERE n.evidence_id = e.id) "
+    "AND NOT {waits}"  # #986: a paper of a mail whose person has not said yet whose it is
+).format(states=", ".join(repr(state) for state in READY_STATES), originals=IN_ORIGINALS, waits=waiting("e.id"))
 
 
 def text_hash(conn: sqlite3.Connection, evidence_id: str) -> str | None:
@@ -97,7 +100,7 @@ def next_ready(
     rows = conn.execute(
         "SELECT x.*, e.space_id AS now_space, e.chat_id, e.media_group_id FROM extraction x "
         f"JOIN evidence e ON e.id = x.evidence_id WHERE x.state = 'queued' AND x.not_before <= ? AND {_READY} "
-        + ("AND e.channel = 'telegram' " if people_only else "")  # not the old Klepa's files or notes
+        + (f"AND e.channel IN {SENT} " if people_only else "")  # not the old Klepa's files or notes
         + "ORDER BY e.received_at DESC, x.id",
         (now,),
     ).fetchall()

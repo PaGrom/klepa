@@ -9,7 +9,7 @@ import asyncio
 import contextlib
 import secrets
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -28,6 +28,8 @@ MOST_KEPT = 20
 LEFT = " It is still in the mail."
 PICTURE = "It is a picture, or a scan without text: Klepa cannot read these from a mail yet." + LEFT
 NO_READER = "Klepa cannot read this kind of file on this Mac." + LEFT
+TOO_LONG = "It took too long to read." + LEFT
+TOO_MANY = f"{FILES_A_TURN} files are the most for one answer. Say which are left."
 WHY = {
     "archive": "It is an archive: Klepa does not open these.",
     "program": "It is a program, or passes for a file it is not: Klepa does not open it. Say that it may be harmful.",
@@ -64,15 +66,13 @@ class Opener:
         key = (person_id, attempt, mail, number)
         text = self._texts.get(key)
         if text is None:
-            _, fetched = self._fetched.setdefault((person_id, attempt), (self.clock(), set()))
-            if (mail, number) not in fetched and len(fetched) >= FILES_A_TURN:
-                return _no(f"{FILES_A_TURN} files are the most for one answer. Say which are left.")
-            fetched.add((mail, number))
+            if not self.admits(person_id, attempt, mail, number):
+                return _no(TOO_MANY)
 
             async def counted(target: Path) -> Answer:
                 answer = await fetch(target)
                 if answer.error:
-                    fetched.discard((mail, number))  # none came
+                    self.gives_back(person_id, attempt, mail, number)
                 return answer
 
             got = await self._read(counted, deadline)
@@ -87,6 +87,29 @@ class Opener:
         where = f"\nThis is part {part} of {count}." if count > 1 else ""
         return Answer(f"{text.head}{where}\n\n{text.parts[part - 1]}", error=False)
 
+    def admits(self, person_id: str, attempt: str, mail: str, number: int) -> bool:
+        """Counts the file among those of this turn, once however often it is asked for."""
+        _, fetched = self._fetched.setdefault((person_id, attempt), (self.clock(), set()))
+        if (mail, number) not in fetched and len(fetched) >= FILES_A_TURN:
+            return False
+        fetched.add((mail, number))
+        return True
+
+    def gives_back(self, person_id: str, attempt: str, mail: str, number: int) -> None:
+        """None came."""
+        if (turn := self._fetched.get((person_id, attempt))) is not None:
+            turn[1].discard((mail, number))
+
+    @contextlib.asynccontextmanager
+    async def folder(self) -> AsyncIterator[Path]:
+        """For one file, and gone with it."""
+        job = self.jobs_dir / f"mail-{secrets.token_hex(8)}"
+        job.mkdir(mode=0o700)
+        try:
+            yield job
+        finally:
+            await asyncio.shield(asyncio.to_thread(_removed, job))
+
     def forget(self) -> None:
         """What is older than KEPT_SECONDS. The hub calls it with every look, so that it goes with no later call too."""
         now = self.clock()
@@ -96,9 +119,7 @@ class Opener:
             del self._fetched[turn]
 
     async def _read(self, fetch: Fetch, deadline: float) -> _Text | Answer:
-        job = self.jobs_dir / f"mail-{secrets.token_hex(8)}"
-        job.mkdir(mode=0o700)
-        try:
+        async with self.folder() as job:
             answer = await fetch(job / "taken")
             if answer.error or answer.file is None:
                 return answer if answer.error else _no("The file could not be fetched." + LEFT)
@@ -120,10 +141,8 @@ class Opener:
             except ReaderMissing:
                 return _no(NO_READER)
             except (TimeoutError, ProcessingStopped):
-                return _no("It took too long to read." + LEFT)
+                return _no(TOO_LONG)
             return self._text(name, pages)
-        finally:
-            await asyncio.shield(asyncio.to_thread(_removed, job))
 
     def _text(self, name: str, pages: Pages) -> _Text | Answer:
         text = "\n\n".join(page for page in (page.strip() for page in pages.texts) if page)

@@ -20,13 +20,11 @@ from typing import Any
 
 from ..db import transaction
 from ..host.messages import session_start
-from ..host.runtime import write_private
-from ..keys import ensure_private_dir
 from ..processing.removal import remove as remove_folder
 from ..signing import canonical_json
+from .accounts import Accounts
 from .builtin import BUILTINS
 from .bundle import Bundle, Connect, Field, copy_bundle
-from .mailserver import of_table
 
 CALL_LOG_SECONDS = 30 * 86_400.0
 SEARCH_BYTES = 4_500  # what one web search brings, at most: Core does not see it
@@ -64,7 +62,7 @@ def described(bundle: Bundle, tools: Mapping[str, Any]) -> Installed:
     )
 
 
-class ModuleStore:
+class ModuleStore(Accounts):
     def __init__(
         self, conn: sqlite3.Connection, root: Path, keys: Path, *, clock: Callable[[], float] = time.time
     ) -> None:
@@ -94,9 +92,6 @@ class ModuleStore:
             "SELECT person_id FROM module_person WHERE module_id = ? ORDER BY person_id", (module_id,)
         )
         return [str(row["person_id"]) for row in rows]
-
-    def data_dir(self, module_id: str, person_id: str) -> Path:
-        return self.root / module_id / "data" / person_id
 
     def stage(self, bundles: Sequence[Bundle]) -> None:
         """Copies each bundle beside its place, checked against its hash; `install` puts them in. Slow: in a thread.
@@ -150,43 +145,6 @@ class ModuleStore:
         """The owner installed by name what had come because another needs it."""
         self.conn.execute("UPDATE module SET by_itself = 1 WHERE id = ?", (module_id,))
 
-    def link(self, module_id: str, person_id: str, values: Mapping[str, str]) -> None:
-        """What a person gave for their account: a file of their own, whole or not at all, and nowhere else."""
-        for folder in (self.keys, self.keys / module_id):
-            ensure_private_dir(folder)
-        write_private(self._secret(module_id, person_id), canonical_json(dict(values)))
-
-    def linked(self, module_id: str, person_id: str) -> dict[str, str] | None:
-        """What they gave, if it is what the module asks for now; of a mailbox also its server and the name to sign in
-        by. A link made before Core asked about the server was of a service Core knows, whose server was on the card
-        the owner allowed. A module that does not say it goes to that server is not given it."""
-        module = self.get(module_id)
-        if module is None or module.connect is None:
-            return None
-        try:
-            values = json.loads(self._secret(module_id, person_id).read_bytes())
-        except (OSError, ValueError):
-            return None
-        if not isinstance(values, dict) or not all(isinstance(value, str) for value in values.values()):
-            return None
-        way = {name: values.pop(name) for name in ("server", "login") if name in values}
-        if set(values) != set(module.connect.names):
-            return None
-        if not module.connect.server:
-            return values
-        if len(way) != 2:
-            known = of_table(values["address"])
-            if known is None:
-                return None
-            way = dict(zip(("server", "login"), known, strict=True))
-        return values | way
-
-    def unlink(self, module_id: str, person_id: str) -> None:
-        self._secret(module_id, person_id).unlink(missing_ok=True)
-
-    def _secret(self, module_id: str, person_id: str) -> Path:
-        return self.keys / module_id / f"{person_id}.json"
-
     def turn_off(self, module_id: str, person_id: str) -> None:
         self.unlink(module_id, person_id)  # first: were Core stopped here, they are asked to link again
         with transaction(self.conn):
@@ -197,6 +155,7 @@ class ModuleStore:
         30 days."""
         remove_folder(self.keys / module_id)
         with transaction(self.conn):
+            self.conn.execute("DELETE FROM module_account WHERE module_id = ?", (module_id,))
             self.conn.execute("DELETE FROM module_person WHERE module_id = ?", (module_id,))
             self.conn.execute("DELETE FROM module WHERE id = ?", (module_id,))
         remove_folder(self.root / module_id)
@@ -334,7 +293,11 @@ def _connect(kept: str | None) -> Connect | None:
         return None
     what = json.loads(kept)
     return Connect(
-        what["check"], tuple(Field(**one) for one in what["plain"]), Field(**what["secret"]), what.get("server", "")
+        what["check"],
+        tuple(Field(**one) for one in what["plain"]),
+        Field(**what["secret"]),
+        what.get("server", ""),
+        what.get("several", False),
     )
 
 
