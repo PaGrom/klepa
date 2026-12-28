@@ -796,6 +796,7 @@ OWN_WORDS = (
     "links",
     "not",
     "ends",
+    "of_month",
     "asks",
     "secret",
     "knows",

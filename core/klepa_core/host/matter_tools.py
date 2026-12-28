@@ -2453,7 +2453,7 @@ def _kept_in_it(box: ToolBox, caller: Caller, before: sqlite3.Row) -> dict[str, 
                     "UPDATE reminder SET text = ?, text_at = coalesce(?, created_at) WHERE item_id = ? AND text = ?"
                 )
                 box.conn.execute(theirs, (text, before["text_at"], item, row["text"]))
-    lost = [one.fact for one in Unsaid(box.conn, caller.person_id, now).all]
+    lost = [one.said for one in Unsaid(box.conn, caller.person_id, now).all]
     found = comes_without(box.conn, lambda key, fact: fact not in lost, caller.person_id,
                           set(box.members.values()) - {caller.person_id}, now)  # fmt: skip
     less = [

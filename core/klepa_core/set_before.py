@@ -9,6 +9,7 @@ nothing ("I am afraid of the dentist" takes nothing from "dentist, 9 am"), unles
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import itertools
 import json
@@ -53,7 +54,8 @@ SURELY = 6  # a number of so many digits is no other one by chance, round or not
 
 
 class _Unsaid(NamedTuple):
-    fact: Said
+    fact: Said  # its days written in full, as a text's are to be compared with it (`_days_in_full`)
+    said: Said  # as it is
     kept: bool  # by another: it takes nothing from what the reader asked for in their own words
     thing: frozenset[str]  # the words of what it is about, but for a person of the family: they never go by themselves
     about: frozenset[str]  # the same without a person's name: "the passport of Felix" is about the passport
@@ -158,6 +160,9 @@ def of_said(
     key: str | None = None, papers: bool = True, persons: tuple[str, ...] = (),
 ) -> _Unsaid:  # fmt: skip
     """All that is asked of a fact again and again, worked out once."""
+    said = fact
+    full = {of: _days_in_full(getattr(fact, of))[0] for of in ("statement", "quote")}
+    fact = dataclasses.replace(fact, **full)
     words = tuple(_tellings(text, names) for text in (fact.statement, fact.quote))
     thing = frozenset().union(*(_tellings(name, names) for name in about))
     written = set(_WORD.findall(f"{fact.statement} {fact.quote}"))  # "dentist" may be of the type person
@@ -176,6 +181,7 @@ def of_said(
     only_of = frozenset(word for word in thing if not _in(word, people)) if any(says) else thing
     return _Unsaid(
         fact,
+        said,
         kept,
         thing,
         only_of,
@@ -211,6 +217,16 @@ def _in(word: str, others: Collection[str]) -> bool:
 def without(text: str, one: _Unsaid, names: tuple[str, ...], *, about_it: bool = False) -> str:
     """The text without what tells the fact; "" when nothing is left that says anything. `about_it`: surely about the
     thing of the fact, whatever its words."""
+    full, spelled = _days_in_full(text, one)
+    left = _without(full, one, names, about_it=about_it)
+    if left == full:
+        return text
+    for day, written in spelled:  # another day stays as it was written
+        left = re.sub(rf"(?<![\w-]){re.escape(day)}(?![\w-])", written, left, count=1)
+    return left
+
+
+def _without(text: str, one: _Unsaid, names: tuple[str, ...], *, about_it: bool) -> str:
     about_it = about_it or _is_about(text, one, names)
     parts, tells, named = _parts(text), _tells_words(text, one, names), bool(_thing_in(text, one))
     kept: list[tuple[str, str]] = []
@@ -290,13 +306,7 @@ def _less(
             if not any(_same_figure(word[0], its) for word in words[first : first + many]):
                 continue
             start, end = _with_its_names(words, first, first + many, one)
-            if start and normalize(words[start][0]) in month_words() and words[start - 1][0][0].isdigit():
-                if not _names_its_day(part, one.fact):  # its hour on another day, which is the plan's own
-                    start += 1
-                else:  # no half of a day stays: the "on 18" of "on 18 January at 9:30"
-                    start -= 1
-                    while start and normalize(words[start - 1][0]) in weekday_words() | _small():
-                        start -= 1
+            start, end = _with_the_whole_day(words, start, end, one)
             left = _tidy(part[: words[start].start()], part[words[end - 1].end() :])
             if left != part and not _says_value(left, one, names, about_it):
                 found = found or (start, end)
@@ -316,6 +326,11 @@ def _less(
         return left, denied is not None
     fact = one.fact
     a_day = (fact.kind or "").startswith("date") or _says_when(fact.quote if fact.value is None else fact.value)
+    own_day = _day_of(fact) or (0, 0)
+    another = {day for _, day in _days_named(left) - {own_day}}  # the plan's own, but in "from 18 to 20 January"
+    if not own_day[0] and any(not number.hour for number in _found(fact.quote)):
+        another = set()  # with no date beside the fact, "18 January" may be its own "the 18th"
+    a_day = a_day and (not another or (own_day[1] not in another and str(own_day[1]) in _WORD.findall(left)))
     if denied is not None or a_day or not _says_when(left) or _counts_more(left, one):
         return "", denied is not None
     if not start:
@@ -329,6 +344,41 @@ def _counts_more(left: str, one: _Unsaid) -> bool:
     return _is_quantity(one) and any(
         word[0][0].isdigit() and not (at and normalize(words[at - 1][0]) in day_glue()) for at, word in enumerate(words)
     )
+
+
+def _with_the_whole_day(words: Sequence[re.Match[str]], start: int, end: int, one: _Unsaid) -> tuple[int, int]:
+    """No half of the fact's day stays: the "on 18" of "on 18 January at 9:30", nor the "January" of it. Of its hour on
+    another day only the hour goes: that day is the plan's own."""
+    low = [normalize(word[0]) for word in words]
+    its = _day_of(one.fact) or (0, 0)
+    for month in (at for at, word in enumerate(low) if month_words().get(word) == its[0]):
+        beside = (at for at in (month - 1, month + 1) if 0 <= at < len(low))
+        day = next((at for at in beside if low[at].lstrip("0") == str(its[1])), -1)
+        first, last = min(day, month), max(day, month) + 1
+        if day >= 0 and start <= last and first <= end:
+            start, end = min(start, first), max(end, last)
+            while start and low[start - 1] in weekday_words() | _small():
+                start -= 1
+            return start, end
+    another = start and low[start] in month_words() and low[start - 1].isdigit()
+    return (start + 1 if another else start), end
+
+
+def _days_named(text: str) -> set[tuple[int, int]]:
+    """The days a text names by their month's word: each one's month and day."""
+    low = [normalize(word) for word in _WORD.findall(text)]
+    return {
+        (month_words()[month], int(day))
+        for pair in itertools.pairwise(low)
+        for month, day in (pair, pair[::-1])
+        if month in month_words() and day.isdigit() and 0 < int(day) < 32
+    }
+
+
+def _day_of(fact: Said) -> tuple[int, int] | None:
+    """The month and the day of a fact's date, of one year or of every year."""
+    its = re.fullmatch(r"(?:\d{4}|-)-(\d\d)-(\d\d)", (fact.value or "").strip())
+    return (int(its[1]), int(its[2])) if its is not None and (fact.kind or "").startswith("date") else None
 
 
 def _is_quantity(one: _Unsaid) -> bool:
@@ -386,6 +436,8 @@ def _belongs_to_it(words: Sequence[re.Match[str]], start: int, end: int, one: _U
 
 def _same_figure(word: str, its: Collection[str]) -> bool:
     low = normalize(word)
+    ended = re.fullmatch(r"(\d+)([^\W\d_]+)", low)  # "18th"
+    low = ended[1] if ended is not None and ended[2] in _endings() else low
     return low in its or (
         low.isdigit()
         and any(
@@ -488,15 +540,23 @@ def _is_of_it(part: str, one: _Unsaid, names: tuple[str, ...]) -> bool:
     """A day or an hour is the thing's where the part names it or nothing else: not in "pick up Felix at 15:30"."""
     its = one.thing.union(*one.words)
     said = _tellings(part, names)
-    return not said or any(_in(word, its) for word in said)
+    other = said - _endings() - own_words("of_month")  # an ending of a day is no other thing
+    return not other or any(_in(word, its) for word in said)
 
 
 def _is_a_limit(part: str, fact: Said) -> bool:
     """ "Pay for swimming by 18 January" says another day than "swimming is on 18 January"."""
-    by = own_words("by")
-    return bool(by & set(_WORD.findall(normalize(part)))) and not by & set(
-        _WORD.findall(normalize(f"{fact.statement} {fact.quote}"))
-    )
+    by, days = own_words("by"), weekday_words() | month_words().keys()
+    if by & set(_WORD.findall(normalize(f"{fact.statement} {fact.quote}"))):
+        return False
+    hours = {number.start for number in _found(part) if number.hour}
+    words = [(normalize(word[0]), word.start()) for word in _WORD.finditer(part)]
+    for at, (word, _) in enumerate(words):
+        if word in by:  # of a day only: "by the 18th" is one, "drop by the dentist on the 18th" is none
+            its, start = next((one for one in words[at + 1 :] if one[0] not in _small()), ("", -1))
+            if its in days or (its[:1].isdigit() and start not in hours):
+                return True
+    return False
 
 
 def _same_number(part: str, number: _Number, one: _Unsaid, about_it: bool, *, one_value: bool) -> bool:
@@ -584,6 +644,65 @@ def _with_its_names(words: Sequence[re.Match[str]], start: int, end: int, one: _
 
 
 # ---- the text itself ---------------------------------------------------------------------------------------------
+@functools.cache
+def _endings() -> frozenset[str]:
+    return frozenset(end.lstrip("-") for end in own_words("ends"))
+
+
+@functools.cache
+def _ended_days() -> tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str]]:
+    """A day with an ending: before its month ("the 18th of January"), after it, and by itself."""
+    months, ends, of_month = (
+        "|".join(sorted(map(re.escape, words), key=len, reverse=True))
+        for words in (month_words(), _endings(), own_words("of_month"))
+    )
+    day, dash = r"(?<![\w.,:/-])(0?[1-9]|[12]\d|3[01])", r"[-\u2010-\u2015]?"
+    return (
+        re.compile(rf"{day}{dash}[^\W\d_]{{1,3}}\s+(?:of\s+)?({months})\b", re.IGNORECASE),
+        re.compile(rf"\b({months})\s+(0?[1-9]|[12]\d|3[01]){dash}(?:{ends})\b", re.IGNORECASE),
+        re.compile(rf"{day}(?:{dash}(?:{ends})\b(?:\s+(?:{of_month})\b)?|\s+(?:{of_month})\b)", re.IGNORECASE),
+    )
+
+
+def _days_in_full(text: str, one: _Unsaid | None = None) -> tuple[str, list[tuple[str, str]]]:
+    """The text with "18 January" for "the 18th of January" (#1199), and for "the 18th" when that is the fact's day; and
+    each such day beside how it was written."""
+    if not any(ch.isdigit() for ch in text):
+        return text, []
+    spelled: list[tuple[str, str]] = []
+
+    def full(day: str, written: str) -> str:
+        spelled.append((day, written))
+        return day
+
+    before, after, alone = _ended_days()
+    text = before.sub(lambda found: full(f"{found[1]} {found[2]}", found[0]), text)
+    text = after.sub(lambda found: full(f"{found[1]} {found[2]}", found[0]), text)
+    its = None if one is None else _day_of(one.fact)
+    if one is None or its is None:
+        return text, spelled
+    month = next(word for word, number in month_words().items() if number == its[0])
+
+    def its_day(found: re.Match[str]) -> str:
+        its_own = int(found[1]) == its[1] and _is_a_day(text[: found.start()], text[found.end() :], one)
+        return full(f"{its[1]} {month}", found[0]) if its_own else found[0]
+
+    return alone.sub(its_day, text), spelled
+
+
+def _is_a_day(before: str, after: str, one: _Unsaid) -> bool:
+    """What stands beside "the 18th" makes it no floor and no end of a span: nothing follows, an hour, or the thing
+    itself."""
+    part = _BETWEEN.split(after, maxsplit=1)[0]
+    if kinds_of(word_before(before, len(before))):  # "room 18th"
+        return False
+    small = _small() | weekday_words()
+    follows = [normalize(word[0]) for word in _WORD.finditer(part) if normalize(word[0]) not in small]
+    if not follows or _in(follows[0], one.thing):
+        return True
+    return follows[0].isdigit() and not (follows[1:] and follows[1] in month_words().keys() | _endings())
+
+
 def _parts(text: str) -> list[tuple[str, str]]:
     """The parts of a text, each with what stands before it."""
     found, start, before = [], 0, ""
@@ -665,10 +784,10 @@ def said_anew(
     told any more is what the caller is not told either, and says again in their own message. Else an "and milk too"
     would tell the others what the plan has said without it."""
     mine = Unsaid(conn, caller, now)
-    lost = [one.fact for one in mine.all]
+    lost = [one.said for one in mine.all]
     hidden = [one for person in members for one in Unsaid(conn, person, now).of_item(item)]
     return bool(hidden) and all(
-        one.fact in lost and any(without(text, one, mine.names, about_it=True) != text for text in said)
+        one.said in lost and any(without(text, one, mine.names, about_it=True) != text for text in said)
         for one in hidden
     )
 
@@ -707,11 +826,11 @@ def comes_without(
     neither."""
     found: dict[str, tuple[str, str, list[str]]] = {}
     mine = Unsaid(conn, caller, now)
-    mine.all = [one for one in mine.all if not new(one.key, one.fact)]
+    mine.all = [one for one in mine.all if not new(one.key, one.said)]
     items = conn.execute("SELECT * FROM item WHERE state = 'open' ORDER BY id").fetchall()
     for person in members:
         theirs = Unsaid(conn, person, now)
-        theirs.all = [one for one in theirs.all if new(one.key, one.fact)]
+        theirs.all = [one for one in theirs.all if new(one.key, one.said)]
         if not theirs.all:
             continue
         for item in items:
