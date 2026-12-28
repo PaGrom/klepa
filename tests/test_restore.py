@@ -1618,3 +1618,15 @@ def test_kept_of_a_record_that_was_merged_since_it_is_of_the_one_that_stayed(sce
         keeping.journalled(scene.conn, PrivacyJournal(scene.conn, KEY))  # as the store does after a merge
     conn, _ = restore(scene, folder)
     assert not_told(conn, "ev-a") == [("owner", None, None, None)]
+
+
+def test_a_hidden_wish_newer_than_the_snapshot_hides_no_other(scene):
+    """#1209: a person has several wishes for the summary; one of them is no older version of another."""
+    old = habit(scene.conn, "summary", "no training")
+    folder = noted(scene, 1, 2)
+    new = habit(scene.conn, "summary", "we do not keep Halloween")
+    scene.knowledge.forget(["personal:owner"], "owner", f"habit:{new}")
+    conn, report = restore(scene, folder)
+    assert conn.execute("SELECT status FROM habit WHERE id = ?", (old,)).fetchone()[0] == "active"
+    assert report.hides_applied == 0
+    assert rows(conn, f"habit:{old}") == {}

@@ -548,6 +548,22 @@ async def test_a_turn_gets_its_persons_habits_and_no_one_elses(server):
     assert "formal" not in answer["instruction"]
 
 
+async def test_a_wish_for_the_summary_is_not_in_a_persons_turn(server):
+    """#1209: it is for the summary's own turn; a chat's turn has no use for it."""
+    from klepa_core.knowledge import Knowledge, MessageSource
+
+    adapter_server, adapter, conn, _ = server
+    knowledge = Knowledge(conn, EventLog(conn))
+    adapter_server.knowledge = knowledge
+    for kind, value in (("tone", "formal"), ("summary", "no training")):
+        knowledge.learn_habit(
+            person="member", kind=kind, value=value, quote=value, source=MessageSource(MEMBER, 1, value)
+        )
+    _, answer = await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    assert "- tone: formal" in answer["instruction"]
+    assert "no training" not in answer["instruction"]
+
+
 async def test_the_habit_block_stays_within_400_characters(server):
     from klepa_core.knowledge import Knowledge, MessageSource
 

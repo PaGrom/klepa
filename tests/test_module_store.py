@@ -271,13 +271,14 @@ def test_schema_51_to_52_keeps_everything(tmp_path, monkeypatch, make_config):
         older.setattr(db, "_v66", lambda conn: None)
         older.setattr(db, "_v67", lambda conn: None)
         older.setattr(db, "_v68", lambda conn: None)
+        older.setattr(db, "_v70", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, cfg)
     with pytest.raises(sqlite3.OperationalError):
         conn.execute("SELECT * FROM module")
     before = conn.execute("SELECT * FROM member").fetchall()
 
-    assert db.migrate(conn) == 68
+    assert db.migrate(conn) == 70
 
     assert conn.execute("SELECT * FROM member").fetchall() == before
     for table in ("module", "module_person", "module_call"):
@@ -301,11 +302,12 @@ def test_schema_56_keeps_the_modules(core_db, tmp_path, monkeypatch, make_config
         older.setattr(db, "_v66", lambda conn: None)
         older.setattr(db, "_v67", lambda conn: None)
         older.setattr(db, "_v68", lambda conn: None)
+        older.setattr(db, "_v70", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, cfg)
     conn.execute("INSERT INTO module VALUES ('demo', '0.1.0', 'Demo', 'h', 'x', '{}', '{}', 1, 5)")
 
-    assert db.migrate(conn) == 68
+    assert db.migrate(conn) == 70
 
     [module] = ModuleStore(conn, tmp_path / "modules", tmp_path / "keys").all()
     assert (module.id, module.connect) == ("demo", None)

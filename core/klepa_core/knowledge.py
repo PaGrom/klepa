@@ -36,7 +36,9 @@ if TYPE_CHECKING:
 QUOTE_MAX = 300
 ASKED_REMINDER_KINDS = "date:reminder%"  # a date someone asked to be reminded of: no deadline
 HABIT_MAX = 120
-HABIT_KINDS = ("language", "length", "format", "naming", "tone", "reminding")
+HABIT_KINDS = ("language", "length", "format", "naming", "tone", "reminding", "summary")
+MANY_HABITS = ("summary",)  # each a wish of its own (#1209): a newer one replaces none, and none has older versions
+WISHES = 20  # for the summary, given to its turn
 ENTITY_TYPES = ("person", "pet", "vehicle", "place", "document", "organization", "other")
 _DIGITS = re.compile(r"\d+")
 _ISO_DATE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
@@ -1389,7 +1391,7 @@ class Knowledge:
         self, *, person: str, kind: str, value: str, quote: str, source: MessageSource | MigratedSource
     ) -> int:
         if kind not in HABIT_KINDS:
-            raise Refused("a habit is about language, length, format, naming or tone")
+            raise Refused("a habit is about language, length, format, naming, tone, reminding or the summary")
         if len(value) > HABIT_MAX:
             raise Refused(f"a habit is at most {HABIT_MAX} characters")
         if not _plain(value):  # the final review's C1: a habit lands in the system prompt
@@ -1397,6 +1399,13 @@ class Knowledge:
         self._check_quote(quote, source)
         if not _backs(quote, None, value):
             raise Refused("the value is not in the quote")
+        if kind in MANY_HABITS:
+            same = self.conn.execute(
+                "SELECT id FROM habit WHERE person_id = ? AND kind = ? AND value = ? AND status = 'active'",
+                (person, kind, value.strip()),
+            ).fetchone()
+            if same is not None:
+                return int(same["id"])
         with transaction(self.conn):
             cursor = self.conn.execute(
                 "INSERT INTO habit(person_id, kind, value, quote, source_chat_id, source_message_id, created_at, "
@@ -1414,11 +1423,12 @@ class Knowledge:
                 ),
             )
             habit = int(cursor.lastrowid or 0)
-            self.conn.execute(
-                "UPDATE habit SET superseded_by = ? WHERE person_id = ? AND kind = ? AND id != ? "
-                "AND superseded_by IS NULL",
-                (habit, person, kind, habit),
-            )
+            if kind not in MANY_HABITS:
+                self.conn.execute(
+                    "UPDATE habit SET superseded_by = ? WHERE person_id = ? AND kind = ? AND id != ? "
+                    "AND superseded_by IS NULL",
+                    (habit, person, kind, habit),
+                )
             self.events.log("memory_habit", {"habit": habit, "kind": kind})
         return habit
 
@@ -1428,6 +1438,10 @@ class Knowledge:
             "ORDER BY created_at DESC, id DESC",
             (person,),
         ).fetchall()
+
+    def wishes(self, person: str) -> list[str]:
+        """What they wish for the week's and month's summary (#1209), the newest first."""
+        return [str(row["value"]) for row in self.habits(person) if row["kind"] == "summary"][:WISHES]
 
     # ---- disclosure -------------------------------------------------------------------------------------------------
     def disclose(self, *, person: str, run_id: str | None, tool: str, kind: str, item: str, space: str) -> None:

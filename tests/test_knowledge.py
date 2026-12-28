@@ -987,3 +987,49 @@ def test_the_last_day_of_a_short_month_keeps_no_day(one, other, kept):
     from klepa_core.knowledge import _day_kept
 
     assert _day_kept(one, other, "monthly") is kept
+
+
+def wish(knowledge, words, *, person="owner", message=1):
+    return knowledge.learn_habit(
+        person=person, kind="summary", value=words, quote=words, source=MessageSource(42, message, f"please, {words}")
+    )
+
+
+def test_a_person_has_several_wishes_for_the_summary(memory):
+    """#1209: "no training in the summary" is still wanted after "we do not keep that holiday"."""
+    knowledge, _, clock = memory
+    wish(knowledge, "no training in the summary")
+    clock.now += 1
+    wish(knowledge, "we do not keep Halloween")
+    wish(knowledge, "tell me about the car", person="member")
+    assert knowledge.wishes("owner") == ["we do not keep Halloween", "no training in the summary"]
+
+
+def test_the_same_wish_said_twice_is_one(memory):
+    knowledge, _, _ = memory
+    assert wish(knowledge, "no training") == wish(knowledge, "no training", message=2)
+    assert knowledge.wishes("owner") == ["no training"]
+
+
+def test_of_many_wishes_the_newest_twenty_are_given(memory):
+    knowledge, _, clock = memory
+    for number in range(22):
+        clock.now += 1
+        wish(knowledge, f"no thing {number}")
+    assert (len(knowledge.wishes("owner")), knowledge.wishes("owner")[-1]) == (20, "no thing 2")
+
+
+def test_a_forgotten_wish_leaves_the_others_and_comes_back_by_undo(memory):
+    knowledge, _, _ = memory
+    gone, _ = wish(knowledge, "no training"), wish(knowledge, "tell me about the car")
+    knowledge.forget(["personal:owner"], "owner", f"habit:{gone}")
+    assert knowledge.wishes("owner") == ["tell me about the car"]
+    knowledge.restore(["personal:owner"], "owner", f"habit:{gone}")
+    assert sorted(knowledge.wishes("owner")) == ["no training", "tell me about the car"]
+
+
+def test_a_wish_forgotten_and_said_again_holds(memory):
+    knowledge, _, _ = memory
+    knowledge.forget(["personal:owner"], "owner", f"habit:{wish(knowledge, 'no training')}")
+    wish(knowledge, "no training", message=2)
+    assert knowledge.wishes("owner") == ["no training"]

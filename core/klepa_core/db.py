@@ -1696,6 +1696,35 @@ def _v68(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (68)")
 
 
+# #1209: a wish for the week's or month's summary ("no training in it") is a habit of a kind of its own
+SCHEMA_V70: tuple[str, ...] = (
+    """CREATE TABLE habit_v70 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        person_id TEXT NOT NULL,
+        kind TEXT NOT NULL
+            CHECK (kind IN ('language', 'length', 'format', 'naming', 'tone', 'reminding', 'summary')),
+        value TEXT NOT NULL,
+        quote TEXT NOT NULL,
+        source_chat_id INTEGER NOT NULL,
+        source_message_id INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'hidden')),
+        superseded_by INTEGER,
+        created_at REAL NOT NULL,
+        migrated_from TEXT)""",
+    "INSERT INTO habit_v70 SELECT * FROM habit",
+    "DROP TABLE habit",
+    "ALTER TABLE habit_v70 RENAME TO habit",
+    "CREATE INDEX habit_person ON habit(person_id, status)",
+)
+
+
+def _v70(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V70:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (70)")
+
+
 def _v62(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V62:
@@ -2279,6 +2308,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 68:
         _v68(conn)
         current = 68
+    if current < 70:
+        _v70(conn)
+        current = 70
     return current
 
 
