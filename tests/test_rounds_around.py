@@ -9,6 +9,7 @@ from klepa_core import matters
 from klepa_core.privacy import PrivacyJournal
 from klepa_core.recurrence import Rule
 from klepa_core.rounds.around import Arounds
+from klepa_core.week import WeekItem
 from rounds_home import ZONE, Home, at
 
 MONDAY, SUNDAY = date(2026, 12, 28), date(2027, 1, 3)
@@ -171,6 +172,31 @@ def test_a_day_that_a_listed_thing_tells_is_not_given_twice(home):
     assert ("2026-12-27" in line, "2026-12-30" in line, "2027-01-05" in line) == (True, False, True)
 
 
+def test_a_bill_in_the_list_is_not_taken_for_the_plan_of_its_number(home):
+    """A bill's line has the number of its period, not of its plan."""
+    thing = home.stay(days=("2026-12-27", "2026-12-30", "2027-01-05"))
+    made = home.plan("a flight", "2026-12-30", source="document", said=False, matter=thing,
+                     fact=(home.key("field_value", "2026-12-30"), 1))  # fmt: skip
+    home.conn.execute("UPDATE item SET state = 'cancelled' WHERE id = ?", (made,))
+    bills = [WeekItem(f"{mark}{made}", "due", MONDAY, None, "pay the rent") for mark in ("p", "lp")]
+    text = Arounds(home.own, home.days, home.knowledge, ZONE).make("owner", MONDAY, SUNDAY, bills)
+    assert "a flight on 2026-12-30" in text
+
+
+def test_a_paper_in_two_things_is_told_once(home):
+    home.stay()
+    home.matter("Berlin", "ticket")
+    assert len(home.papers()) == 1
+
+
+def test_of_the_days_around_the_nearest_ones_count(home):
+    home.stay(days=("2026-12-10", "2026-12-27", "2027-01-05", "2027-01-20"))
+    [line] = home.papers()
+    assert [day in line for day in ("2026-12-10", "2026-12-27", "2027-01-05", "2027-01-20")] == [
+        False, True, True, False,
+    ]  # fmt: skip
+
+
 def test_five_things_at_most_the_nearest_first(home):
     for gap in (40, 20, 30, 50, 10):
         home.stay(f"gap{gap}", ("2026-12-27", (date(2026, 12, 27) + timedelta(days=gap)).isoformat()), f"Thing {gap}")
@@ -234,6 +260,16 @@ def test_a_birthday_only_the_memory_has(home):
         "- Sunday 2027-01-03: Otto's birthday is --01-03",
     ]
     assert kept
+
+
+def test_a_birthday_on_the_first_day(home):
+    birthday(home, "Olga", "1987-12-28")
+    assert len(home.part("Birthdays")) == 1
+
+
+def test_another_yearly_date_is_no_birthday(home):
+    home.fact("The chimney is swept on 2025-12-30", kind="date:visit", value="2025-12-30", repeat="yearly")
+    assert home.part("Birthdays") == []
 
 
 def test_a_forgotten_birthday_is_gone(home):
@@ -304,6 +340,21 @@ def test_the_turn_has_it_as_it_is_now(home):
     listed, around = text.split("Around it", 1)
     assert ("dentist" in listed, "guests" in listed) == (True, False)
     assert "- guests: already on" in around
+
+
+def test_only_what_the_turn_lists_takes_its_day_out_of_the_papers(home):
+    thing = home.stay(days=("2026-12-29", "2026-12-30"))
+
+    def flight(day):
+        fact = home.key("field_value", day)
+        home.plan("a flight", day, source="document", said=False, fact=(fact, 1), matter=thing)
+
+    flight("2026-12-29")
+    make = Arounds(home.own, home.days, home.knowledge, ZONE).make
+    turn(home, make)
+    flight("2026-12-30")  # since it was queued
+    around = turn(home, make).split("Around it", 1)[1]
+    assert ("a flight on 2026-12-29" in around, "a flight on 2026-12-30" in around) == (False, True)
 
 
 def test_a_failing_part_never_loses_the_summary(home):

@@ -65,7 +65,9 @@ class Arounds:
 
     def _told_facts(self, items: Sequence[WeekItem]) -> set[str]:
         """The facts that what is listed was made from: their days are told already."""
-        numbers = {int(found[1]) for item in items if item.id[0] != "p" and (found := _ITEM.match(item.id))}
+        numbers = {  # a bill's is its period's
+            int(found[1]) for item in items if not item.id.startswith(("p", "lp")) and (found := _ITEM.match(item.id))
+        }
         return {
             str(row[0])
             for number in numbers

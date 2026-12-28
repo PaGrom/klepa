@@ -451,6 +451,18 @@ def test_week_tool_names_the_days_of_a_repeat_from_today(tbox):
     assert (gym["kind"], gym["day"]) == ("event", "2027-01-16")
 
 
+def test_week_tool_tells_a_thing_kept_out_of_the_summaries(tbox):
+    """#1209: the person asks what is on; the summary's rule is for the message nobody asked for."""
+    from helpers import OWNER
+    from test_tools import issue, signed
+
+    made = reminder(tbox.conn, "dentist", start="2027-01-16")
+    tbox.conn.execute("UPDATE item SET in_summary = 0")
+    issue(tbox.conn, OWNER, "talk-1")
+    answer = tbox.call("week", signed("week", {}, "talk-1", "c1"))
+    assert [item["id"] for item in answer["items"]] == [f"e{made}@2027-01-16"]
+
+
 def test_week_summary_sets_only_the_callers_mode(tbox):
     from helpers import MEMBER
     from test_tools import issue, signed

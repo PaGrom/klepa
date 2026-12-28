@@ -122,7 +122,9 @@ day unless four or more important things lie on different days.
 
 Each listed thing has a weight. must: always tell it, with its day; an appointment that has a time also with its \
 time. free: tell it only when it ends, begins or changes, has waited long, was missed several times, or makes a day \
-really full; a habit that a reminder tells anyway belongs in left_out. Never tell the times of a course, nor a \
+really full; a habit that a reminder tells anyway belongs in left_out. An errand of one time on its day: tell it, \
+with its day, when it must be planned for or somebody needs it (a purchase, a medicine, something to hand in or \
+fetch); a trifle done in a minute at home belongs in left_out. Never tell the times of a course, nor a \
 reminder or when one comes. What is "usually due about" a day is said as a guess.
 
 "Around it" is what you know of this time. It is context, not a list to tell: at most two sentences of it. Name a \

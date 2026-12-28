@@ -124,6 +124,70 @@ def test_an_item_kept_out_of_summaries_never_shows(wk):
     assert week_of(wk) == []
 
 
+def test_asked_what_is_on_a_thing_kept_out_of_the_summaries_is_told_but_no_message_of_core_s(wk):
+    """#1209: "not in my summary" is no "do not tell me when I ask"; what Core sent about a thing there is no thing."""
+    made = item(wk.conn, "gym")
+    item(wk.conn, "the trip, once more", kind="task")
+    wk.conn.execute("UPDATE item SET in_summary = 0")
+    assert [each.id for each in wk.items("owner", MONDAY, SUNDAY, left=False, asked=True)] == [f"e{made}@2027-01-13"]
+
+
+# ---- a one-time errand with a day (#1209, from real use: "remind me on the 28th to buy X") --------------------------
+
+
+ONCE = {"kind": "once"}
+
+
+@pytest.mark.parametrize("rule", [None, ONCE])
+def test_a_one_time_task_stands_on_its_day_and_is_free(wk, rule):
+    made = item(wk.conn, "buy the cough syrup", kind="task", at="10:00", rule=rule, todo=True)
+    [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
+    assert (only.id, only.kind, only.day, only.time) == (f"d{made}@2027-01-13", "due", date(2027, 1, 13), None)
+    assert (only.weight, only.say_day, only.note) == ("free", None, "one time, on its day")
+
+
+def test_a_one_time_task_of_another_week_is_not_in_this_one(wk):
+    item(wk.conn, "buy the cough syrup", kind="task", day="2027-01-20", rule=ONCE, todo=True)
+    assert week_of(wk) == []
+
+
+def test_a_one_time_task_not_done_is_left_over_and_free(wk):
+    made = item(wk.conn, "buy the cough syrup", kind="task", day="2027-01-08", rule=ONCE, todo=True)
+    [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
+    assert (only.id, only.weight, only.note) == (f"l{made}@2027-01-08", "free", "one time, not done on its day")
+
+
+def test_one_only_told_once_is_not_left_over(wk):
+    item(wk.conn, "the bins go out", kind="task", day="2027-01-08", rule=ONCE)
+    assert week_of(wk) == []
+
+
+def test_when_no_text_comes_a_one_time_errand_is_in_core_s_template(wk):
+    """Which of them matter only the writer can tell; without one it is better told than lost."""
+    item(wk.conn, "buy the cough syrup", kind="task", rule=ONCE, todo=True)
+    wk.queue_day(MONDAY.isoformat())
+    row = wk.conn.execute("SELECT * FROM week_summary WHERE person_id = 'owner'").fetchone()
+    assert "buy the cough syrup" in row["template"]
+    assert "buy the cough syrup" in wk._plain(row, "skip_empty")
+
+
+def test_a_weekly_thing_that_ends_later_says_no_end(wk):
+    item(wk.conn, "gym", day="2027-01-06", rule={"kind": "weekly", "weekdays": [2]}, end="2027-04-28")
+    [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
+    assert (only.weight, only.until) == ("free", None)
+
+
+@pytest.mark.parametrize(("period", "key"), [("week", "week_empty"), ("month", "month_empty")])
+def test_an_empty_period_is_said_in_its_own_words(wk, period, key):
+    wk.conn.execute(
+        "INSERT INTO week_summary(person_id, period, week_start, items, template, state, queued_at) "
+        "VALUES ('owner', ?, '2027-02-01', '[]', '', 'failed', 1)",
+        (period,),
+    )
+    row = wk.conn.execute("SELECT * FROM week_summary").fetchone()
+    assert wk._plain(row, "on") == wk.locale.text(key)
+
+
 def test_an_item_of_a_closed_matter_never_shows(wk):
     matter = matters.new_matter(wk.conn, space_id="shared", title="trip", notes="", created_by="owner", now=AT_NINE)
     item(wk.conn, "flight", matter=matter)

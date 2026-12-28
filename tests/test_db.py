@@ -961,3 +961,31 @@ def test_v70_keeps_every_habit_and_takes_a_wish_for_the_summary(tmp_path, monkey
     assert made == 8
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute(wish + "('owner', 'mood', 'x', 'x', 1, 1, 1)")
+
+
+def test_v70_puts_the_one_time_errands_back_that_nobody_kept_out(tmp_path, monkeypatch):
+    """#1209: the tool did not say when `in_summary` is for, and lone reminders were made with it off, unasked."""
+    conn = db.connect(tmp_path / "core.db")
+    v70 = db._v70
+    monkeypatch.setattr(db, "_v70", lambda conn: None)
+    db.migrate(conn)
+    conn.execute("INSERT INTO member(person_id, telegram_id, name, role) VALUES ('owner', 1, 'O', 'owner')")
+    conn.execute("INSERT INTO space(space_id, kind, folder) VALUES ('shared', 'shared', 'shared')")
+
+    once = Rule("once")
+
+    def made(text, *, kind="task", rule=once, todo=True, day=date(2027, 1, 13), source="person"):
+        return matters.new_item(conn, space_id="shared", created_by="owner", text=text, on_date=day, rule=rule,
+                                todo=todo, kind=kind, source=source, now=1)  # fmt: skip
+
+    back = [made("syrup"), made("stamps", rule=None)]
+    made("the trip, once more", todo=False)  # a message of Core's about a thing
+    made("gym", kind="event")
+    made("stretch", rule=Rule("daily"))
+    made("some day", day=None)
+    made("from a paper", source="document")
+    over = made("over")
+    conn.execute("UPDATE item SET in_summary = 0")
+    conn.execute("UPDATE item SET state = 'done' WHERE id = ?", (over,))
+    v70(conn)
+    assert [row[0] for row in conn.execute("SELECT id FROM item WHERE in_summary = 1 ORDER BY id")] == back

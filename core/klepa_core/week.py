@@ -46,6 +46,7 @@ LINES = 40  # a summary's template, cut by whole lines (R2.7)
 LINE_CHARS = 600  # one thing's own line: a longer one would leave no room for the others
 FEW_DAYS = 3  # asked what is on this week, a repeat on no more days of it stands on each of them (the owner, #1209)
 LEFT_DAYS = 14  # a to-do not done is left over this long (§5.3; a bill's unpaid periods have no cut, R2.6)
+ONE_TIME = "one time, on its day"  # the note of an errand with a day: a trifle or not, the writer weighs it (#1209)
 _NOON = time_of_day(12)
 
 
@@ -210,16 +211,27 @@ class Week:
         return day - timedelta(days=day.weekday())
 
     def items(
-        self, person: str, start: date, end: date, *, left: bool, month: bool = False, by_day: bool = False
+        self,
+        person: str,
+        start: date,
+        end: date,
+        *,
+        left: bool,
+        month: bool = False,
+        by_day: bool = False,
+        asked: bool = False,
     ) -> list[WeekItem]:
         """What awaits the person from `start` to `end`, both whole days, from the items they see (bills PR 3): never a
         reminder, never a fact. A frequent item first, then by day and time, then what is left over, then the open
         to-dos. In a month a weekly item is frequent too (#608). `by_day`: in a week, one of
-        `FEW_DAYS` at most stands on each of them instead (#1209)."""
+        `FEW_DAYS` at most stands on each of them instead (#1209). `asked`: the person asks, so a thing kept out of the
+        summaries is told too, but not what Core once sent about a thing there is (`matters.AT_ONCE`)."""
         found: list[WeekItem] = []
+        told = f"NOT {matters.AT_ONCE}" if asked else "i.in_summary = 1"
         unsaid = Unsaid(self.conn, person, self.clock())  # #1153
         for row in self.conn.execute(
-            "SELECT i.* FROM item i WHERE i.state = 'open' AND i.in_summary = 1 AND (i.matter_id IS NULL OR EXISTS "
+            f"SELECT i.* FROM item i WHERE i.state = 'open' AND {told} "
+            "AND (i.matter_id IS NULL OR EXISTS "
             "(SELECT 1 FROM matter m WHERE m.id = i.matter_id AND m.state = 'open')) ORDER BY i.id"
         ).fetchall():
             if not matters.item_visible(self.conn, person, row):
@@ -246,7 +258,8 @@ class Week:
         rule = None if row["rule"] is None else Rule.from_json(str(row["rule"]))
         if taken_off(self.conn, row):
             return []
-        if kind == "task" or (row["todo"] and first is None):
+        once = kind == "task" and first is not None and (rule is None or rule.kind == "once")
+        if (kind == "task" and not once) or (row["todo"] and first is None):
             return [] if last is not None and last < start else [
                 WeekItem(f"o{ident}", "open", start, None, text, weight="free",
                          note=f"open since {_named(self._day_of(row['created_at']))}")
@@ -294,6 +307,9 @@ class Week:
                              at if day == first else None, text, last, weight=weight,
                              say_day=self._ahead(tells))]  # fmt: skip
         habit = _habit(rule)
+        note = ONE_TIME if once else ""
+        if rule is not None and habit:
+            note = self._note(row, rule, first, last, start, month=month)
         found = [
             WeekItem(
                 f"{'e' if event else 'd'}{ident}@{day.isoformat()}",
@@ -303,9 +319,9 @@ class Week:
                 text,
                 until=last if habit and last is not None and last <= end else None,  # it ends now
                 expected=(guess := guessed(self.conn, row, day)),
-                weight="free" if habit else "must",
-                say_day=None if habit or guess else self._ahead(day),
-                note="" if rule is None or not habit else self._note(row, rule, first, last, start, month=month),
+                weight="free" if habit or once else "must",
+                say_day=None if habit or once or guess else self._ahead(day),
+                note=note,
             )
             for day in self._days(rule, first, start, end, last)
             if not self._done(ident, day)
@@ -322,8 +338,10 @@ class Week:
         if before and not self._done(ident, before[-1]):  # the latest time only: a newer one lapses an older
             item = self.conn.execute("SELECT * FROM item WHERE id = ?", (ident,)).fetchone()
             late = guessed(self.conn, item, before[-1])
+            once = item["kind"] == "task"
             return [WeekItem(f"l{ident}@{before[-1].isoformat()}", "left", before[-1], None, text, expected=late,
-                             weight="free" if _habit(rule) else "must")]  # fmt: skip
+                             weight="free" if once or _habit(rule) else "must",
+                             note="one time, not done on its day" if once else "")]  # fmt: skip
         return []
 
     def _note(self, row: sqlite3.Row, rule: Rule, first: date, last: date | None, start: date, *, month: bool) -> str:
@@ -535,11 +553,12 @@ class Week:
                     json.dumps(
                         [item.as_data(stored=True) for item in items if item.weight != "around"], ensure_ascii=False
                     ),
-                    self.template(  # what must be told, and what ends
+                    self.template(  # what must be told, what ends, and an errand, which only the writer can weigh
                         [
                             item
                             for item in items
                             if item.weight == "must"
+                            or item.note == ONE_TIME
                             or (item.weight == "free" and item.until is not None and item.until <= end)
                         ],
                         start,
@@ -757,7 +776,9 @@ class Week:
         """What goes when no text came: Core's template; when nothing must be told, only for who wants to hear it all
         the same, and then at least that nothing is planned (#1209)."""
         summary, template = int(row["id"]), _cut(str(row["template"]))
-        if self.old(summary) or any(item.weight == "must" for item in self.summary_items(summary)):
+        if self.old(summary) or any(
+            item.weight == "must" or item.note == ONE_TIME for item in self.summary_items(summary)
+        ):
             return template
         if mode != "on":
             return ""

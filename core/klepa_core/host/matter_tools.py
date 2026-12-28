@@ -3289,7 +3289,10 @@ PLAN_TOOL = Tool(
         "night": {"type": "boolean"},
         "remind": {"type": "array", "items": REMIND_ENTRY},
         "nudge": {"type": "boolean", "description": "A bill: reminded two days before and each morning till paid"},
-        "in_summary": {"type": "boolean"},
+        "in_summary": {
+            "type": "boolean",
+            "description": "false only when they ask to keep it out of their summaries; a lone reminder stays in",
+        },
         "period": {
             "type": "object",
             "description": "A bill's period from its document; new: true for another one beside a paid one",

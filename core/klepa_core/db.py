@@ -1715,6 +1715,12 @@ SCHEMA_V70: tuple[str, ...] = (
     "DROP TABLE habit",
     "ALTER TABLE habit_v70 RENAME TO habit",
     "CREATE INDEX habit_person ON habit(person_id, status)",
+    # until now the tool did not say what `in_summary` is for, and the model made lone reminders ("on the 28th buy X")
+    # with it off, unasked; nothing tells such a 0 from a person's word, so these come back, and who meant it says it
+    # again. `json_valid`: a broken rule leaves its item as it is
+    "UPDATE item SET in_summary = 1 WHERE in_summary = 0 AND state = 'open' AND kind = 'task' AND todo = 1 "
+    "AND source = 'person' AND on_date IS NOT NULL "
+    "AND (rule IS NULL OR (json_valid(rule) AND json_extract(rule, '$.kind') = 'once'))",
 )
 
 

@@ -1951,7 +1951,9 @@ def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         raise ToolRefused("no week here")
     today = datetime.fromtimestamp(box.clock(), box.week.zone).date()
     sunday = today + timedelta(days=6 - today.weekday())
-    items = [item.as_data() for item in box.week.items(caller.person_id, today, sunday, left=False, by_day=True)]
+    items = [
+        item.as_data() for item in box.week.items(caller.person_id, today, sunday, left=False, by_day=True, asked=True)
+    ]
     monday = today - timedelta(days=today.weekday())
     settled = settled_between(box.conn, caller.person_id, monday, sunday, box.week.zone)
     other = sum(  # #484: the model answered "what reminders are set" from this week alone; none is in it (PR 3)
