@@ -4610,7 +4610,7 @@ sequenceDiagram
         R->>O: Core's template + ✅ / ⏰, once (from the voice or the reminders loop)
     end
 ```
-- **What was forgotten or kept since it was set** (#1153, schema 65; `set_before.py`). "Dentist, room 7" is set for Monday, and today the room is forgotten, or kept from one of the two it reminds. The reminder stays due and comes as "dentist". Its stored words stay as they are, and what a reader is told of them is made anew each time (`Unsaid`): so "put it back" brings the words back by itself, two people of one reminder may read two texts, and a wrong cut loses nothing.
+- **What was forgotten or kept since it was set** (#1153, schema 68; `set_before.py`). "Dentist, room 7" is set for Monday, and today the room is forgotten, or kept from one of the two it reminds. The reminder stays due and comes as "dentist". Its stored words stay as they are, and what a reader is told of them is made anew each time (`Unsaid`): so "put it back" brings the words back by itself, two people of one reminder may read two texts, and a wrong cut loses nothing.
 
 ```mermaid
 flowchart TD
