@@ -145,6 +145,7 @@ class Picture:
     meta: dict[str, Any]
     data: bytes
     mime: str = "image/jpeg"
+    stub: str | None = None  # of a paper that came by mail: what the session keeps of it (`Outside`)
 
 
 @dataclass(frozen=True)
@@ -861,13 +862,15 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             result |= {"page": pages[record_id].page, "snippet": _clean(pages[record_id].snippet)}
             if not _snippet_told(box, told, record_id, pages[record_id]):
                 result |= {"snippet": NOT_TOLD, "not_told": HELD}
+            elif _mail_stub(box, caller, "search", record_id) is not None:
+                result["snippet"] = MAIL_SNIPPET
         _settle_record(box, caller, result)
         found.append(result)
         _disclose(box, caller, "search", "record", record_id, str(row["space_id"]))
     facts: list[dict[str, Any]] = []
     if box.knowledge is not None and stems and caller.reading is None:  # what Klepa remembers comes first (3a)
         facts = [
-            _cleaned(fact)
+            _unsaid(box, caller, _cleaned(fact))
             for fact in box.knowledge.facts_matching(
                 caller.spaces, stems, SEARCH_FACTS, viewer=_in_own_chat(box, caller)
             )
@@ -876,6 +879,27 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             _disclose(box, caller, "search", "fact", fact["id"], _fact_space(box, fact["id"]))
             _settle_fact(box, caller, fact)
     return {"facts": facts, "results": found} | _say_settled([*facts, *found])
+
+
+MAIL_SNIPPET = "its text matches; it came by mail: read it with get"
+MAIL_FACT = "Record {record}, which came by mail from nobody they confirmed, says something of this: read it with get"
+NOT_CONFIRMED = "a mail, not confirmed"
+
+
+def _mail_stub(box: ToolBox, caller: Caller, tool: str, record: str) -> str | None:
+    """#986: what a person's session keeps in place of a paper of a mail, whose words are a stranger's: a later turn,
+    which nothing guards, must not find them there. The background work quotes it over many calls and its sessions are
+    begun anew."""
+    return f"[klepa module] mail_{tool}" if not caller.background and papers.of_a_mail(box.conn, record) else None
+
+
+def _unsaid(box: ToolBox, caller: Caller, fact: dict[str, Any]) -> dict[str, Any]:
+    """A fact out of a mail of a sender nobody confirmed is named, and its words stay in the record (`_mail_stub`)."""
+    record = fact.get("source", {}).get("record")
+    if caller.background or fact["kind"] != "fact" or not papers.unconfirmed(box.conn, record):
+        return fact
+    left = {key: value for key, value in fact.items() if key not in ("quote", "about")}
+    return left | {"statement": MAIL_FACT.format(record=record), "from": NOT_CONFIRMED}
 
 
 def _letter_for(box: ToolBox, caller: Caller, record: str) -> Letter:
@@ -1073,7 +1097,8 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         record["not_told"] = HELD
     if len(text) > GET_CHARS:
         record["cut"] = True
-    return record
+    stub = _mail_stub(box, caller, "get", str(row["id"]))
+    return record if stub is None else Outside(stub, json.dumps(record, ensure_ascii=False))
 
 
 def _send_original(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1704,7 +1729,9 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     ):  # the person hears it was kept for them alone (I7)
         answer["say"] = "kept for this person alone: say so in the line"
         if had is not None:  # no secret, wherever else the family reads it
-            answer["say"] += FAMILY_KNOWS.format(key=had["key"], said=had["statement"])
+            record = had["source_evidence_id"]
+            words = MAIL_FACT.format(record=record) if papers.unconfirmed(box.conn, record) else had["statement"]
+            answer["say"] += FAMILY_KNOWS.format(key=had["key"], said=words)
         elif isinstance(source, MessageSource):
             settled = one_space.settle(box, caller, done.key, [now, *knowledge.said(done.key)])
             say = (
@@ -2197,7 +2224,7 @@ def _recall(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     person = caller.person_id if params.get("mine", False) else None
     items = [
-        _cleaned(item)
+        _unsaid(box, caller, _cleaned(item))
         for item in knowledge.recall(
             caller.spaces, about=params.get("about"), person=person, viewer=_in_own_chat(box, caller)
         )
@@ -2446,7 +2473,7 @@ async def _view_page(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Pi
         pictures.record(caller.run_id, caller.chat_id, caller.person_id, size, data, [(row["id"], page)])
     except PictureRefused as exc:
         raise ToolRefused(_with_draft_hint(box, caller, str(exc))) from None
-    return Picture(meta | _say_settled([meta]), data)
+    return Picture(meta | _say_settled([meta]), data, stub=_mail_stub(box, caller, "page", str(row["id"])))
 
 
 def _with_draft_hint(box: ToolBox, caller: Caller, reason: str) -> str:

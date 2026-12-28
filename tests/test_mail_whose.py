@@ -8,7 +8,7 @@ import pytest
 from helpers import MEMBER, OWNER
 from klepa_core import papers
 from klepa_core.gatekeeper.outbox import Outbox
-from klepa_core.modules.whose import WAIT_SECONDS, Whose, named, unfollowed
+from klepa_core.modules.whose import WAIT_SECONDS, Whose, named, says, unfollowed
 from test_mail_papers import KEY, NOW, TICKET, keep, ready, sending, store  # noqa: F401  (store is a fixture)
 
 SENDER = TICKET.sender
@@ -108,9 +108,10 @@ def test_an_answer_is_for_that_person_sender_and_kind(stand):
         assert stand.decide("household", **other) is None
 
 
-def test_a_bill_is_theirs_unasked(stand):
-    assert stand.decide("household", kind="bill") is False
-    assert stand.decide("unsure", kind="bill") is False
+async def test_a_bill_has_a_question_of_its_own(stand, tmp_path):
+    await asked(stand, tmp_path, paper=papers.Paper(SENDER, "Rail", "s", "bill"))
+    stand.whose.step()
+    assert stand.outbound() == []
 
 
 # ---- the question ----------------------------------------------------------------------------------------------------
@@ -338,6 +339,13 @@ def test_a_strangers_file_name_brings_no_link(name, shown):
 
 def test_and_a_strangers_name_neither():
     assert unfollowed("Bank bank.example +491511234567 (a@b.example)") == "Bank bank example"
+
+
+async def test_what_a_filing_says_of_a_mail_is_not_cut_within_its_words(stand, tmp_path):
+    row, _ = await keep(stand.store, tmp_path)
+    line = " ".join(["December"] * 33)  # 296 characters: a filing's line may have 300
+    assert says(stand.whose.locale, stand.conn, row["id"], line).endswith(line)
+    assert says(stand.whose.locale, stand.conn, row["id"], f"{line} {line}").endswith(f" {line}\u2026")
 
 
 async def test_a_name_that_is_nothing_but_a_link_leaves_the_kind(stand, tmp_path):

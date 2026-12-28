@@ -60,8 +60,8 @@ MAIL_KEEP = Builtin(
     {
         "keep": {
             "class": "builtin",
-            "description": "Keeps an attachment: any they ask for; unasked, a paper of the mail you talk about. "
-            "mine, everyone: they say so now. household: about the home. Else unsure.",
+            "description": "Keeps a file they ask for, or unasked a paper of the mail you talk about. "
+            "mine, everyone: they say so now. household: the home's. Bill: sum, due 2027-01-20.",
             "logged": ("whose",),
             "schema": {
                 "type": "object",
@@ -70,6 +70,8 @@ MAIL_KEEP = Builtin(
                     "number": {"type": "integer"},
                     "kind": {"type": "string", "enum": list(KINDS)},
                     "whose": {"type": "string", "enum": list(SAYS)},
+                    "sum": {"type": "string"},
+                    "due": {"type": "string"},
                 },
                 "required": ["id", "number", "kind", "whose"],
             },

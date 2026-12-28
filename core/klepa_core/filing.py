@@ -11,7 +11,7 @@ import sqlite3
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
-from . import held, payments
+from . import held, papers, payments
 from .db import transaction
 from .knowledge import of_its_record
 from .recurrence import next_date
@@ -25,6 +25,11 @@ DOCUMENTS = frozenset({"pdf", "image", "document", "sheet", "text"})  # readers 
 _NAME_CHARS = 200
 _WORDS_CHARS, _WORDS_SHOWN = 500, 5  # of what was written with a record: of each sending, and of how many
 _KEPT = ("stored", "processing", "processed", "failed")  # a record in another state is never filed (as reader.READABLE)
+_AGAIN = (
+    "UPDATE filing SET state = 'queued', fresh = ?, attempts = 0, uncounted = 0, not_before = 0, "
+    "host_message_id = NULL, error = NULL, said = NULL, queued_at = ?, started_at = NULL, ended_at = NULL "
+    "WHERE extraction_id = ?"
+)
 _DATES = (
     "SELECT field_value, repeat FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL "
     f"AND status != 'hidden' AND field_kind LIKE 'date%' AND {of_its_record()}"
@@ -57,7 +62,10 @@ def queue_for(conn: sqlite3.Connection, extraction_id: int, now: float) -> bool:
         return False
     if conn.execute("SELECT 1 FROM filing WHERE extraction_id = ?", (extraction_id,)).fetchone() is not None:
         return False
-    if not _dates(conn, str(row["evidence_id"])):
+    if (
+        not _dates(conn, str(row["evidence_id"]))
+        or conn.execute(f"SELECT {papers.held('?')}", (row["evidence_id"],)).fetchone()[0]
+    ):
         return False
     age = _age(row["received_at"], now)
     fresh = row["channel"] in ("telegram", "mail") and age is not None and age < FRESH_SECONDS
@@ -77,6 +85,17 @@ def _days(value: str, repeat: str | None, first: date, today: date) -> set[date]
     return {day for after in (first, today) if (day := next_date(value, repeat, after - timedelta(days=1)))}
 
 
+def again(conn: sqlite3.Connection, evidence_id: str, now: float) -> None:
+    """They said yes to what is to be paid in a paper of their mail (#986): it is filed as if it came now. In the
+    caller's transaction."""
+    row = conn.execute(
+        "SELECT MAX(id) FROM extraction WHERE evidence_id = ? AND state = 'done'", (evidence_id,)
+    ).fetchone()
+    if row[0] is not None and not conn.execute(_AGAIN, (1, now, row[0])).rowcount:
+        queue_for(conn, int(row[0]), now)
+        conn.execute("UPDATE filing SET fresh = 1 WHERE extraction_id = ?", (row[0],))
+
+
 def catch_up(conn: sqlite3.Connection, today: date, now: float) -> int:
     """Silent filings for the records Klepa holds: a current date in [the month's first day - 62 days, today + a
     year], in no thing, and its latest done extraction not filed (or its filing failed). In R2.2's order, kept by
@@ -89,7 +108,8 @@ def catch_up(conn: sqlite3.Connection, today: date, now: float) -> int:
         f"WHERE e.state IN ({', '.join('?' * len(_KEPT))}) "
         "AND NOT EXISTS (SELECT 1 FROM matter_record m WHERE m.evidence_id = e.id) "
         "AND EXISTS (SELECT 1 FROM fact f WHERE f.source_evidence_id = e.id AND f.superseded_by IS NULL "
-        f"AND f.status != 'hidden' AND f.field_kind LIKE 'date%' AND {of_its_record('f')})",
+        f"AND f.status != 'hidden' AND f.field_kind LIKE 'date%' AND {of_its_record('f')}) "
+        f"AND NOT {papers.held('e.id')}",
         _KEPT,
     ).fetchall()
     ahead: list[tuple[str, str, int, bool]] = []
@@ -117,12 +137,7 @@ def catch_up(conn: sqlite3.Connection, today: date, now: float) -> int:
         for position, (_, evidence_id, extraction_id, again) in enumerate(order):
             at = now + position / 1000  # the order kept: filings are issued by queued_at
             if again:
-                conn.execute(
-                    "UPDATE filing SET state = 'queued', fresh = 0, attempts = 0, uncounted = 0, not_before = 0, "
-                    "host_message_id = NULL, error = NULL, queued_at = ?, started_at = NULL, ended_at = NULL "
-                    "WHERE extraction_id = ?",
-                    (at, extraction_id),
-                )
+                conn.execute(_AGAIN, (0, at, extraction_id))
             else:
                 conn.execute(
                     "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at) "
@@ -279,6 +294,7 @@ def filing_text(
     row = conn.execute(
         "SELECT f.fresh, e.id, e.space_id, e.authenticated_subject, e.received_at, e.channel, "
         "(SELECT sender FROM mail_paper WHERE evidence_id = e.id) AS mailed_by, "
+        "(SELECT accepted_at FROM mail_paper WHERE evidence_id = e.id) AS accepted, "
         "COALESCE(e.label, e.original_name, e.kind) AS name, e.kind FROM filing f "
         "JOIN evidence e ON e.id = f.evidence_id WHERE f.extraction_id = ?",
         (extraction_id,),
@@ -296,6 +312,7 @@ def filing_text(
     came = f"sent by {who}"
     if row["channel"] == "mail":  # #986: a stranger's paper; only a sender the mail service vouches for is named
         came = f"came by mail from {row['mailed_by'] or 'a sender nobody vouches for'}, kept by {who}"
+        came += ", who said that what is to be paid in it is theirs" if row["accepted"] is not None else ""
     lines = [
         f"Filing record {row['id']} ({name}), {came}, in the "
         f"{'family' if space == 'shared' else 'personal'} space; {'fresh' if row['fresh'] else 'silent'} filing. "

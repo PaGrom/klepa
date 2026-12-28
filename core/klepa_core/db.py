@@ -1674,6 +1674,46 @@ def _v66(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (66)")
 
 
+# #986: a bill out of a mail. `sum` and `due_on`: as the model named them; `payees`: the accounts read when the question
+# was built, NULL when there was no text yet; `accepted_at`: they said that it is theirs, or its series is; `held_at`:
+# its filing found something to pay in it; `again_at`: asked once more; `refused_at`: "not mine", gone for good a day
+# later, with the record's state before for the way back. `mail_payee`: accounts of bills they pressed "yes" for.
+SCHEMA_V69: tuple[str, ...] = (
+    *(
+        f"ALTER TABLE mail_paper ADD COLUMN {column}"
+        for column in (
+            "sum TEXT",
+            "due_on TEXT",
+            "payees TEXT",
+            "accepted_at REAL",
+            "held_at REAL",
+            "again_at REAL",
+            "refused_at REAL",
+            "state_before TEXT",
+        )
+    ),
+    """CREATE TABLE mail_payee (
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        sender TEXT NOT NULL,
+        account TEXT NOT NULL,
+        shared INTEGER NOT NULL CHECK (shared IN (0, 1)),
+        at REAL NOT NULL,
+        PRIMARY KEY (person_id, sender, account))""",
+    """CREATE TABLE mail_muted (
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        sender TEXT NOT NULL,
+        at REAL NOT NULL,
+        PRIMARY KEY (person_id, sender))""",
+)
+
+
+def _v69(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V69:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (69)")
+
+
 def _v64(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V64:
@@ -2279,6 +2319,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 68:
         _v68(conn)
         current = 68
+    if current < 69:
+        _v69(conn)
+        current = 69
     return current
 
 

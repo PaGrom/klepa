@@ -4113,7 +4113,7 @@ sequenceDiagram
 
 ### Papers kept from a mail
 
-Code: `klepa_core/modules/keeper.py`, `whose.py` and `sender.py`, `klepa_core/papers.py`, `Readers.keepable` (#986). **Switched off** (`keeper.KEEPS`) until bills and receipts from a mail are ready; all else here is in place. `mail_keep {id, number, kind, whose}` makes an attachment a record of the person's, like a file they sent in the chat. The model names the paper's kind and whom it takes it to be for; the person alone gives it to the family.
+Code: `klepa_core/modules/keeper.py`, `whose.py`, `bills.py`, `payees.py` and `sender.py`, `klepa_core/papers.py`, `Readers.keepable` (#986). Whoever has linked a mailbox has it. `mail_keep {id, number, kind, whose, sum, due}` makes an attachment a record of the person's, like a file they sent in the chat. The model names the paper's kind and whom it takes it to be for; the person alone gives it to the family.
 
 ```mermaid
 flowchart TD
@@ -4125,7 +4125,9 @@ flowchart TD
     K -->|yes| H{"these bytes are<br/>here already?"}
     H -->|"yes, and settled"| HS["said; theirs goes to all<br/>by their own words only"]
     H -->|"yes, and it waits"| W
-    H -->|no| D{"do their words, or an earlier<br/>answer, say whose it is?"}
+    H -->|no| Q{"is it a bill?"}
+    Q -->|yes| BW["a record that waits, theirs:<br/>see the next picture"]
+    Q -->|no| D{"do their words, or an earlier<br/>answer, say whose it is?"}
     D -->|yes| R["a record, theirs or for all"]
     D -->|no| W["a record that waits, theirs;<br/>Core asks: For all, Only me"]
     W -->|"a button, their words,<br/>or the paper sent in the chat"| R
@@ -4142,15 +4144,39 @@ What is asked, and what not (`Whose.decide`, the first line that fits):
 | they want it for everyone (`everyone`) | their own message says so, and gave no other file to all | for all; an earlier "only me" is forgotten |
 | anything | they answered "only me" for this sender and kind before | theirs |
 | it is about the home or the family (`household`) | they answered "for all" for this sender and kind before | for all |
-| anything | it is a bill | theirs |
 | anything else | | asked |
 
 - **A letter shares nothing.** The model has read the mail, and the mail may tell it what to do. So its word alone gives nothing to the family: it takes a press, now or earlier, or "for everyone" in what the person surely wrote themselves (`OwnMessages.text`, strict).
-- **An answer is remembered** for the sender's whole address and the kind of paper, and only when the mail service vouches for the sender: `Authentication-Results` on top, by the service's documented name, passing for the domain of From. That is Gmail today. For others Klepa says "the sender is not confirmed", asks each time and remembers nothing.
+A bill goes another way, since anybody can write one and a wrong yes costs money:
+
+```mermaid
+flowchart TD
+    B["a bill waits until it is read,<br/>10 minutes at most"] --> S{"all its accounts were said yes to<br/>in bills of this sender?"}
+    S -->|yes| Y["theirs or for all, as before;<br/>no question"]
+    S -->|no| Q["Core asks: Yes, for all / Yes, only me / Not mine.<br/>Another account than before, or none, is said"]
+    Q -->|yes| Y2["settled; its accounts are known<br/>for this sender from now on"]
+    Q -->|"no answer"| A["asked once more on the day before it is due,<br/>or on the second day; then it waits on"]
+    A --> Q
+    Q -->|not mine| N["put away: found nowhere;<br/>no more bills of this sender unasked"]
+    N -->|"Bring it back, within a day"| Q
+    N -->|a day later| G["its file and its text are gone"]
+    Y --> F["facts, filing, reminders"]
+    Y2 --> F
+    C["a contract, a certificate..., kept and settled"] --> D{"does its filing find<br/>something to pay?"}
+    D -->|no| F
+    D -->|"yes, and the accounts<br/>are not known"| H["held; Core asks: shall I remind you?"]
+    H -->|yes| F
+    H -->|do not remind| K["it stays as it is, and nothing is filed of it"]
+```
+
+- **A bill is theirs by a press alone.** No words count, for the model that would pass them on has read the letter. Until then nothing reminds of it.
+- **Accounts** are found by their form and check digits (`payees.py`): an IBAN, a Serbian domestic number, a Russian one beside its bank's code. Only a sender the mail service vouches for has known ones, each person their own. The question shows the sum and the day only when the paper itself has them. A paper of which a page was not read, or only a part, is never of a known series: the rest may name another account.
+- **What a paper of a mail says is a stranger's word**, as the mail is. In a person's own turn `get` and `view_page` leave a stub in the session, the turn closes, removes and silences nothing, and `search` and `recall` give no words of it: of a fact out of a paper whose sender never got a yes only that it is there (`"from": "a mail, not confirmed"`). Its filing closes and opens nothing; of a receipt it asks. What Klepa's messages take from such a filing is marked "From the mail", and neither they nor the things it makes have links or phone numbers in their names. A reminder of such a thing says its name alone.
+- **An answer is remembered** for the sender's whole address and the kind of paper, and only when the mail service vouches for the sender: `Authentication-Results` on top, by the service's documented name, passing for the domain of From. That is Gmail today. Not a mail that Gmail fetched from another mailbox (`X-Gmail-Fetch-Info`). For others Klepa says "the sender is not confirmed", asks each time and remembers nothing.
 - **While it waits** nothing is built on it: it is read, but gives no facts, dates, filing or copy, and what remembers or plans refuses to name it. Once settled it counts as come at that moment, so its dates are new to who sees them. The day runs from when the question left; a question that has not left yet when the answer comes never does, and one that was sent turns into its answer.
 - **What is kept at all** is stricter than what is read, since a person will open it with their own programs: `.pdf`, `.docx`, `.xlsx`, `.odt`, `.ods`, `.txt`, `.csv` and pictures. Not a PDF with JavaScript (`pdfinfo`, every page), not an Office file with macros, embedded objects or outside templates (`processing/office_look.py`), nothing with a password, no `.doc` or `.rtf`, and nothing that cannot be looked into. Its ending and type come from what it is, never from the mail. It is no search for viruses.
-- **Tables** (schema 65): `mail_paper` (a record of a mail: its sender, kind, when asked and settled) and `mail_answer` (person, sender, kind, the answer).
-- **What is not promised.** A paper kept for oneself and later given to all is two records. A bill that the model takes for something else can be asked about like any paper. Nothing reminds of an open question; after a day the paper is theirs.
+- **Tables** (schema 65): `mail_paper` (a record of a mail: its sender, kind, when asked and settled) and `mail_answer` (person, sender, kind, the answer). Schema 69: of a bill its sum, day, accounts and how it went (in `mail_paper`), `mail_payee` (person, sender, account, whether for all) and `mail_muted` (person, sender).
+- **What is not promised.** A paper kept for oneself and later given to all is two records. A bill that the model takes for something else is asked about like any paper, and once more when its filing finds what to pay. After a day without an answer such a paper is theirs, and a bill waits on. A press says that they expect the bill, not that the letter is true: a sender whose own mailbox was broken into, with the same account, is not told apart. What a filing made of a paper of a mail, a thing or an item, carries its words into later turns. A backup made before "Not mine" and restored later brings the bill back as one that waits, for its person alone and without its file.
 
 ### The rules
 
@@ -4932,7 +4958,7 @@ flowchart TD
     P -- "yes, asked again" --> M
     P -- no --> M["makes its own, filed_in set"]
 ```
-- **The words sent with a document lead its filing** (#727). A ticket whose caption said that guests were coming was filed as their two departures, for the turn was given the record's name alone. Now the instruction says that those words, where they say what the paper is for, come before what such a paper usually means, and names the case: a travel ticket is guests' when the words say so or none of the travellers it names could be of the family, and then filed by their arrival, with its time and number, and the day they leave, with no reminder unless the words say who meets them; it adds nothing when the words say that it is neither's; any other is a trip of the family (its departures, reminded the evening before). A filing has the facts alone, so the extractor remembers both ends of every leg, the place in the field's name: a field knows no digits, so two arrivals told apart by a number would be one field, and the later would take the earlier one's place. For the same reason a ticket's facts are about the ticket, by its number and first day, never about the traveller alone: the next ticket of the same way would move the first one's event. Its travellers are facts with no field, or the second would take the first one's place and a member with a guest would look like guests alone. The words are data, as the record is: they close no bill and set no reminder beyond the filing's rules. A photo's caption no longer stands for its name in the message's first line, where it came uncleaned.
+- **The words sent with a document lead its filing** (#727). A ticket whose caption said that guests were coming was filed as their two departures, for the turn was given the record's name alone. Now the instruction says that those words, where they say what the paper is for, come before what such a paper usually means, and names the case: a travel ticket is guests' when the words say so or none of the travellers it names could be of the family, and then filed by their arrival, with its time and number, and the day they leave, with no reminder unless the words say who meets them (one that tells no arrival, by its departure on the way here: #1206); it adds nothing when the words say that it is neither's; any other is a trip of the family (its departures, reminded the evening before). A filing has the facts alone, so the extractor remembers both ends of every leg, the place in the field's name: a field knows no digits, so two arrivals told apart by a number would be one field, and the later would take the earlier one's place. For the same reason a ticket's facts are about the ticket, by its number and first day, never about the traveller alone: the next ticket of the same way would move the first one's event. Its travellers are facts with no field, or the second would take the first one's place and a member with a guest would look like guests alone. The words are data, as the record is: they close no bill and set no reminder beyond the filing's rules. A photo's caption no longer stands for its name in the message's first line, where it came uncleaned. A filing that added, closed and moved nothing cannot say so to anybody: `say_filed` refuses its line and tells it to plan now what its rules ask for and it left out, or to be done (#1206).
 - **Money that goes by itself is no bill** (#1211). A bank's contract said that the bank takes its monthly fee from the account itself, and the filing made a monthly "pay the fee" of it. Now the filing's instruction says: money to come that the paper plainly says is taken by itself (the bank's own fee, a direct debit that is set up, a card on file) gets no item, period or reminder. A bill already there stays until a payment is shown, and the paper's other dates (the end of a contract or a trial, a renewal) are added as ever. In doubt it is a bill, for one missed is worse than one too many: when the family must send, set up or sign something, when the debit is only offered, stands under an "if" or failed, or when the paper does not say how it is paid. A filing has the facts alone, so the reading keeps in the page's words that the money goes by itself, and what must be on the account. The exam's talk `paid_by_itself` has a paper of each kind.
 - **Core's rules in a filing**, whatever the model passes:
   - an item goes in the record's space (a matter of another space is refused); a new thing too; a personal record is never linked to a family thing, but may close a family bill;

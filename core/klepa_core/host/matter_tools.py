@@ -17,13 +17,14 @@ from datetime import date, datetime, time, timedelta
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
-from .. import first_time, matters, payments, periods
+from .. import first_time, matters, papers, payments, periods
 from ..called import asks, asks_for, called, is_name_of, is_of_noting, only_says, wished
 from ..db import transaction
 from ..filing import still_closed
 from ..kept import timeless
 from ..links.sent import ENTRY
 from ..locale import common_words
+from ..modules import bills, whose
 from ..not_told import NOT_TOLD
 from ..notices import IN_CHAT_KINDS, MOVED, TOLD, added_by, dealt_with, moved, moving, not_as_told, stands
 from ..nudges import LEAD_DAYS
@@ -678,6 +679,8 @@ def _keeps_words(caller: Caller) -> None:
 
 
 def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    _asks_first(box, caller)
+    params = _unfollowed(box, caller, params, "title")
     recordings: list[tools.Recording | None] = []  # #1032: said once the matter is written
     answer = _matter_written(box, caller, params, recordings)
     for one in recordings:
@@ -1532,7 +1535,7 @@ def _made_before(
     """#1013: a silent filing makes a thing anew that the same paper gave once, for this very day and hour, and that is
     done or dropped, or that somebody changed since. For another hour of that day it may be one the paper was not read
     to give: the answer names what it gave, and `again` adds it."""
-    if caller.filing is None or caller.filing[3]:
+    if caller.filing is None or (caller.filing[3] and not papers.filed_again(box.conn, caller.filing[1])):
         return None
     on, at = "" if day is None else day.isoformat(), f"{clock.at:%H:%M}" if clock is not None and clock.exact else ""
     here = [one for one in matters.given_by(box.conn, caller.filing[1], text) if one.on(on, rule)]
@@ -1755,7 +1758,60 @@ def _no_day_in_text(caller: Caller, text: str, days: Collection[date | None], cl
         raise ToolRefused(TEXT_HOLDS_ITS_DAY.format(text=left))
 
 
+HELD = "It came by mail and asks to be paid: Klepa asks them first. Do nothing more with this record."
+
+
+def _asks_first(box: ToolBox, caller: Caller, params: dict[str, Any] | None = None) -> None:
+    """#986: a paper of a mail that was kept as another kind turns out to be a bill. Its filing adds or moves nothing
+    that is to be paid before its person pressed that it is theirs (bills.py); a flight or an appointment it does.
+    `params`: of a `plan`; without them only what follows on one that is held already is refused."""
+    if not _files_a_mail(box, caller):
+        return
+    assert caller.filing is not None
+    record = caller.filing[1]
+    row = box.conn.execute("SELECT * FROM mail_paper WHERE evidence_id = ?", (record,)).fetchone()
+    if row is not None and row["accepted_at"] is not None:
+        return
+    if row is None or row["held_at"] is None:
+        if params is None or not _to_be_paid(box, params):
+            return
+        if row is not None and bills.is_of_a_series(box.conn, row):
+            box.conn.execute("UPDATE mail_paper SET accepted_at = ? WHERE evidence_id = ?", (box.clock(), record))
+            return
+        period = params.get("period")
+        due = (period.get("due_on") if isinstance(period, dict) else None) or params.get("date")
+        box.conn.execute(
+            "UPDATE mail_paper SET held_at = ?, due_on = ? WHERE evidence_id = ?",
+            (box.clock(), None if due is None else str(due), record),
+        )
+    raise ToolRefused(HELD)
+
+
+def _to_be_paid(box: ToolBox, params: dict[str, Any]) -> bool:
+    if params.get("kind") == "due" or params.get("nudge") or params.get("period") is not None:
+        return True
+    if "id" not in params:
+        return "kind" not in params and matters.default_kind(bool(params.get("todo", True)), "document") == "due"
+    item = _ident(params["id"], "i")
+    bill = box.conn.execute(
+        "SELECT 1 FROM item i WHERE i.id = ? AND (i.kind = 'due' OR i.nudge = 1 "
+        "OR EXISTS (SELECT 1 FROM due_period d WHERE d.item_id = i.id))",
+        (item,),
+    ).fetchone()
+    return bill is not None
+
+
+def _unfollowed(box: ToolBox, caller: Caller, params: dict[str, Any], name: str) -> dict[str, Any]:
+    """What a filing calls a thing goes into Klepa's messages and reminders: after a paper of a mail with no link and
+    no number to call."""
+    if name not in params or not _files_a_mail(box, caller):
+        return params
+    return params | {name: whose.unfollowed(str(params[name]))}
+
+
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    _asks_first(box, caller, params)
+    params = _unfollowed(box, caller, params, "text")
     before = one_space.item_there(box, caller, params.get("id"))
     for_all = bool(params.get(family_list.FLAG)) and caller.filing is None
     params = {name: value for name, value in params.items() if name != family_list.FLAG}
@@ -3388,10 +3444,16 @@ def _only_one_meant(
 
 
 def _read_mail(box: ToolBox, caller: Caller) -> bool:
-    """The turn was given what a module brought from the person's own account, or what a page says (#737): a stranger's
-    words, which may ask for anything. The weather's and a search's are not counted."""
+    """The turn was given what a module brought from the person's own account, what a page says (#737), or a paper of a
+    mail (#986): a stranger's words, which may ask for anything. The weather's and a search's are not counted."""
+    if papers.told_of_a_mail(box.conn, caller.run_id) or _files_a_mail(box, caller):
+        return True
     read = "SELECT 1 FROM module_call WHERE run_id = ? AND bytes > 0 AND (args IS NULL OR module_id = ?) LIMIT 1"
     return box.conn.execute(read, (caller.run_id, ENTRY)).fetchone() is not None
+
+
+def _files_a_mail(box: ToolBox, caller: Caller) -> bool:
+    return caller.filing is not None and papers.of_a_mail(box.conn, caller.filing[1])
 
 
 def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
@@ -3563,6 +3625,8 @@ def _may_open(box: ToolBox, caller: Caller, item: int, day: date | None) -> bool
 def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _item_row(box, caller, params["id"])
     undo = bool(params.get("undo", False))
+    if _files_a_mail(box, caller):  # #986: anybody can write "paid", or "your payment failed"
+        raise ToolRefused("the record came by mail, so it closes and opens nothing: ask_payment asks them instead")
     if not undo:
         _not_by_a_mail(box, caller)
     if caller.filing is not None:  # bills PR 2a (R2.2): a period named, the record its evidence
@@ -3949,7 +4013,9 @@ def _ask_payment(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if box.conn.execute("SELECT 1 FROM payment_question WHERE filing_id = ?", (caller.filing[0],)).fetchone():
         raise ToolRefused("one question per record")
     space = str(item["space_id"])
-    if item["nudge"]:  # the person the bill reminds (re-review N2 of #600)
+    if _files_a_mail(box, caller):  # whose mail it was, whoever is reminded of the bill
+        person, question = caller.person_id, whose.says(_reminders(box).locale, box.conn, caller.filing[1], question)
+    elif item["nudge"]:  # the person the bill reminds (re-review N2 of #600)
         person = matters.bill_person(item, _owner(box))
     else:
         person = str(item["created_by"]) if space == "shared" else space.removeprefix("personal:")
@@ -3964,6 +4030,12 @@ def _ask_payment(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return {"status": "will ask" if fresh else "kept: asked with the bill's first reminder while it is open"}
 
 
+NOTHING_FILED = (
+    "you added, closed and moved nothing, so nobody is told this line. If your rules ask for an item you left out, "
+    "plan it now and say so then; where they say to add nothing, answer done"
+)
+
+
 def _say_filed(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     """The filing's own line of what it did, for the person's notice; the last one counts."""
     if caller.filing is None:
@@ -3971,6 +4043,11 @@ def _say_filed(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     line = " ".join(str(params["line"]).split())
     if not line or len(line) > LINE_CHARS:
         raise ToolRefused(f"line: one or two sentences, at most {LINE_CHARS} characters")
+    if box.conn.execute("SELECT 1 FROM filing_effect WHERE filing_id = ?", (caller.filing[0],)).fetchone() is None:
+        _asks_first(box, caller)  # one that is held must do nothing more
+        raise ToolRefused(NOTHING_FILED)  # #1206: it would say to nobody what it left out
+    if _files_a_mail(box, caller):
+        line = whose.says(_reminders(box).locale, box.conn, caller.filing[1], line)
     box.conn.execute("UPDATE filing SET said = ? WHERE extraction_id = ?", (line, caller.filing[0]))
     return {"status": "kept"}
 

@@ -32,6 +32,7 @@ from .gatekeeper.outbox import Outbox
 from .host.turns import JOB_PREFIX
 from .kept import brief, day_word, days, names_day, nested, span, timeless, times
 from .locale import Locale, birth_words, month_words
+from .modules.whose import sent_by
 from .papers import SENT
 from .periods import end_day, expected
 from .recurrence import in_quiet_hours
@@ -1164,10 +1165,11 @@ class Notices:
                 item = items[int(row["item_id"])]
                 if not own:
                     line = self._plain(row, item, paid=int(row["id"]) in paid, name=self._called(person, item))
-                    lines.append(line + self._as_it_is(item, person) if int(row["id"]) in changed else line)
+                    line += self._as_it_is(item, person) if int(row["id"]) in changed else ""
+                    lines.append(self._as_of_a_mail(filing, line))
                 if row["kind"] == "added":
                     added.append((item, None if own else len(lines) - 1))
-            lines += [] if own else [self._move_line(person, move) for move in its_moves]
+            lines += [] if own else [self._as_of_a_mail(filing, self._move_line(person, move)) for move in its_moves]
         return lines, added
 
     def _came_done(self, person: str, effects: list[sqlite3.Row]) -> bool:
@@ -1278,6 +1280,17 @@ class Notices:
                 ).fetchone()
             )
         ]
+
+    def _as_of_a_mail(self, filing: int, line: str) -> str:
+        """#986: marked so when its paper came by mail and nobody said yes to what is to be paid in it."""
+        paper = self.conn.execute(
+            "SELECT p.sender, p.shown FROM filing f JOIN mail_paper p ON p.evidence_id = f.evidence_id "
+            "WHERE f.extraction_id = ? AND p.accepted_at IS NULL",
+            (filing,),
+        ).fetchone()
+        if paper is None:
+            return line
+        return self.locale.text("mail_says").format(sender=sent_by(self.locale, paper), line=line)
 
     def _came(self, effect: sqlite3.Row) -> float:
         """When the paper of this filing came: what it says is as old. One with no time, when it was filed (#1153)."""

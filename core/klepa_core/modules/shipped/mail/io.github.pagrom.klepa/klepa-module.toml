@@ -1,5 +1,5 @@
 id = "mail"
-version = "0.4.1"
+version = "0.4.2"
 klepa = ">=1.3,<2"
 kind = "ability"
 scope = "personal"
