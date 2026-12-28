@@ -2388,8 +2388,8 @@ def test_the_week_lists_a_course_only_on_its_days(box):
     week = Week(tools.conn, tools.outbox, reminders.locale, reminders.members, ZONE, (time(23), time(8)), True,
                 EventLog(tools.conn), clock=lambda: NOW)  # fmt: skip
     items = week.items("owner", date(2027, 1, 18), date(2027, 1, 31), left=False)
-    # bills PR 3 (#585): a daily course is one line, from its first day in the period to its end
-    assert [(item.kind, item.day, item.until) for item in items] == [("often", date(2027, 1, 20), date(2027, 1, 22))]
+    # #1209: a course of three days stands on each of them, from its first day in the period to its end
+    assert [(item.kind, item.day) for item in items] == [("event", date(2027, 1, day)) for day in (20, 21, 22)]
     assert week.items("owner", date(2027, 1, 25), date(2027, 1, 31), left=False) == []
 
 

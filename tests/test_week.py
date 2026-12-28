@@ -448,7 +448,8 @@ def test_the_week_instruction():
     assert "Russian" in text
     assert "klepa__write_week" in text
     assert "how often it comes, the days named for it" in text  # #1209
-    assert "only when they cannot both be done" in text
+    assert "what is listed on several days stands on each of them" in text
+    assert "only when they cannot both be done, and then name both" in text
     assert text.isascii()
     assert len(text) <= MAX_CHARS
 
