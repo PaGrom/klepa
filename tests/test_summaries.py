@@ -518,6 +518,8 @@ def test_a_month_gives_the_rhythm_and_the_next_day_alone(core_db):
     assert told(week, "2027-04-01") == [
         f"- f{made} | often | every 3 days | next on Saturday 2027-04-03 | at 10:30 | water the ferns"
     ]
+    [only] = week.items("owner", date(2027, 4, 1), date(2027, 4, 30), left=True, month=True)
+    assert only.days == (date(2027, 4, 3),)
 
 
 def test_a_month_sent_late_names_no_day_that_is_past(core_db):
@@ -591,8 +593,8 @@ def test_asked_for_the_week_a_repeat_on_three_days_stands_on_each_of_them(wk):
         (f"e{ferns}@2027-01-14", "10:30"),
         (f"e{ferns}@2027-01-17", "10:30"),
     ]
-    first, second, *_ = wk.items("owner", MONDAY, SUNDAY, left=False, by_day=True)
-    assert (first.kind, first.times, second.times) == ("event", ("09:00", "20:00"), ())
+    first = wk.items("owner", MONDAY, SUNDAY, left=False, by_day=True)[0]
+    assert (first.kind, first.times) == ("event", ("09:00", "20:00"))
 
 
 def test_asked_for_the_week_what_comes_on_four_days_stands_once_and_names_them(wk):

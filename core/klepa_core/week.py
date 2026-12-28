@@ -60,7 +60,7 @@ class WeekItem:
     time: str | None  # HH:MM: an event's own time
     text: str
     until: date | None = None  # an often item's end
-    times: tuple[str, ...] = ()  # a repeat's times of day, on its day only when there are several (a course's, R3.2)
+    times: tuple[str, ...] = ()  # a repeat's times of day (a course's, R3.2)
     daily: bool = False  # an often item that comes every day
     weekdays: tuple[int, ...] = ()  # a weekly item listed once: its days, 0 (Monday) to 6 (#608)
     expected: bool = False  # a bill's day that only the repeat gives (#1046)
@@ -238,11 +238,8 @@ class Week:
             monday = self.monday_start(start)  # by the whole week, so that a thing keeps its place to its end
             of_week = len(self._days(rule, first, monday, end, last))
             if by_day and of_week <= FEW_DAYS:
-                return [
-                    WeekItem(f"e{ident}@{day.isoformat()}", "event", day, times[0] if times else None, text,
-                             times=times if len(times) > 1 else ())
-                    for day in days
-                ]  # fmt: skip
+                at = times[0] if times else None
+                return [WeekItem(f"e{ident}@{day.isoformat()}", "event", day, at, text, times=times) for day in days]
             weekdays = _weekdays(rule, first) if (_weekly(rule) or rule.kind == "weekly") and not _daily(rule) else ()
             every = 0 if weekdays or _daily(rule) else rule.every
             # what the rhythm alone leaves open, or would say of days before the first (#1209)
