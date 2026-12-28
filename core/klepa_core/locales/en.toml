@@ -142,6 +142,9 @@ summary_every_day = "Every day: {text}"
 summary_every_day_until = "Every day until {end}: {text}"
 summary_often = "Regularly: {text}"
 summary_often_until = "Regularly until {end}: {text}"
+summary_every = "{every}: {text}"
+summary_every_until = "{every} until {end}: {text}"
+summary_next = "next: {day}"
 summary_open = "Still open: {items}"
 summary_more = "…and {n} more"
 month_head = "🗓 Here's your month:"
@@ -287,6 +290,7 @@ dates = { one = "{n} date", other = "{n} dates" }
 birthdays = { one = "{n} birthday", other = "{n} birthdays" }
 accounts = { one = "{n} account", other = "{n} accounts" }
 mailboxes = { one = "{n} mailbox", other = "{n} mailboxes" }
+every_days = { one = "Every {n} day", other = "Every {n} days" }
 
 # #680: how the words that call a day a birthday begin; lower case
 [birthday]

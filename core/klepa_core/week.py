@@ -63,6 +63,8 @@ class WeekItem:
     daily: bool = False  # an often item that comes every day
     weekdays: tuple[int, ...] = ()  # a weekly item listed once: its days, 0 (Monday) to 6 (#608)
     expected: bool = False  # a bill's day that only the repeat gives (#1046)
+    every: int = 0  # an often item that comes every so many days (#1209)
+    days: tuple[date, ...] = ()  # the days an often item comes on: all of a week's, a month's next one (#1209)
 
     def as_data(self) -> dict[str, object]:
         return {
@@ -76,6 +78,8 @@ class WeekItem:
             "daily": self.daily,
             "weekdays": [_WEEKDAYS[day] for day in self.weekdays],  # by name: the week tool shows them as they are
             **({"expected": True} if self.expected else {}),
+            **({"every_days": self.every} if self.every else {}),
+            **({"days": [day.isoformat() for day in self.days]} if self.days else {}),
         }
 
     @staticmethod
@@ -92,6 +96,8 @@ class WeekItem:
             bool(data.get("daily", False)),
             tuple(_WEEKDAYS.index(str(each)) for each in _listed(data.get("weekdays")) if str(each) in _WEEKDAYS),
             bool(data.get("expected", False)),
+            int(str(data.get("every_days", 0))),
+            tuple(date.fromisoformat(str(each)) for each in _listed(data.get("days"))),
         )
 
 
@@ -216,8 +222,12 @@ class Week:
         if rule is not None and rule.kind != "once" and (often(rule) or (month and _weekly(rule))):
             days = self._days(rule, first, start, end, last)
             weekdays = _weekdays(rule, first) if (_weekly(rule) or rule.kind == "weekly") and not _daily(rule) else ()
-            found = [WeekItem(f"f{ident}", "often", days[0], None, text, last, self._times(row), _daily(rule),
-                              weekdays)] if days else []  # fmt: skip
+            every = 0 if weekdays or _daily(rule) else rule.every
+            said: list[date] = []  # what the rhythm alone leaves open, or would say of days before the first (#1209)
+            if every or first > start or (weekdays and not month):
+                said = [day for day in days if day >= self._today() and not self._done(ident, day)]
+            found = [WeekItem(f"f{ident}", "often", days[0], None, text, last, self._times(row), _daily(rule), weekdays,
+                              every=every, days=tuple(said[:1] if month else said))] if days else []  # fmt: skip
             return found + self._left(ident, text, rule, first, start, last, todo=bool(row["todo"]) or kind == "due",
                                       left=left and not event and month and not often(rule))  # fmt: skip
         at = str(row["at_time"]) if event and row["at_time"] else None
@@ -324,7 +334,7 @@ class Week:
         lines: list[tuple[str, int]] = [(self.locale.text(head), 0)]  # each with how many things it names
         often = [item for item in items if item.kind == "often"]
         if often:
-            lines += [("", 0), *((self._line(item), 1) for item in often)]
+            lines += [("", 0), *((self._often_line(item, month=period == "month"), 1) for item in often)]
         dated = [item for item in items if item.kind in ("event", "due")]
         weekdays = [name.strip() for name in self.locale.text("week_weekdays").split(",")]
         by_day = start + timedelta(days=6) if period == "week" or start.weekday() == 0 else start - timedelta(days=1)
@@ -368,17 +378,27 @@ class Week:
             kept -= 1
         return _cut(text(kept))
 
+    def _often_line(self, item: WeekItem, *, month: bool) -> str:
+        """What repeats: its rhythm, its times, and the days it comes on, for whoever looks for one day (#1209)."""
+        key = "summary_every_day" if item.daily else "summary_every" if item.every else "summary_often"
+        fields = {"text": item.text}
+        if item.every:
+            fields["every"] = self.locale.count("every_days", item.every)
+        if item.until is not None:
+            key, fields["end"] = f"{key}_until", item.until.strftime("%d.%m")
+        names = [name.strip().lower() for name in self.locale.text("week_weekdays").split(",")]
+        on, times = [names[day] for day in item.weekdays], ", ".join(item.times)
+        if item.days and item.weekdays and not month:
+            on = [names[day.weekday()] for day in item.days]
+        elif item.days:
+            dated = ", ".join(f"{names[day.weekday()]} {day.strftime('%d.%m')}" for day in item.days)
+            on.append(self.locale.text("summary_next").format(day=dated) if month else dated)
+            times = times and f"({times})"
+        when = " ".join(part for part in (", ".join(on), times) if part)
+        line = self.locale.text(key).format(**fields)
+        return f"{line} — {when}" if when else line
+
     def _line(self, item: WeekItem) -> str:
-        if item.kind == "often":
-            if item.until is not None:
-                key = "summary_every_day_until" if item.daily else "summary_often_until"
-                line = self.locale.text(key).format(end=item.until.strftime("%d.%m"), text=item.text)
-            else:
-                line = self.locale.text("summary_every_day" if item.daily else "summary_often").format(text=item.text)
-            weekdays = [name.strip().lower() for name in self.locale.text("week_weekdays").split(",")]
-            when = " ".join(part for part in (", ".join(weekdays[day] for day in item.weekdays),
-                                              ", ".join(item.times)) if part)  # fmt: skip
-            return f"{line} — {when}" if when else line
         text = f"{item.text} — {item.until.strftime('%d.%m')}" if item.until is not None else item.text  # a span
         if item.kind == "due":
             guess = (
@@ -487,8 +507,13 @@ class Week:
             if item.kind == "often":
                 if item.weekdays:
                     parts.append("every week on " + ", ".join(_WEEKDAYS[day] for day in item.weekdays))
-                else:
-                    parts.append("every day" if item.daily else "several times a week")
+                elif item.daily or item.every:
+                    parts.append("every day" if item.daily else f"every {item.every} days")
+                else:  # queued by a version that kept no more (#1209)
+                    parts.append(f"repeats, next on {_named(item.day)}")
+                if item.days:
+                    parts.append(f"next on {_named(item.days[0])}" if month else
+                                 "this week: " + ", ".join(map(_named, item.days)))  # fmt: skip
                 if item.until is not None:
                     parts.append(f"until {item.until.isoformat()}")
                 if item.times:
@@ -507,9 +532,10 @@ class Week:
             f"The {'month' if month else 'week'} of {name}, {start.isoformat()} to {last.isoformat()}."
             + self._month_note(row, start)
             + " Kinds: event happens (at its time when one is given); due must be done or paid by its day; left is "
-            "still not done from before; often repeats: say it once, at the top, with its times and its end; open is "
-            "a to-do with no day: all of them in one closing line. Say each thing once; keep who and what each line "
-            "is about. Write the summary and call klepa__write_week with it and every id, then answer with the one "
+            "still not done from before; often repeats: say it once, at the top, with how often it comes, every day "
+            "named for it, its times and its end; open is a to-do with no day: all of them in one closing line. Say "
+            "each thing once; keep who and what each line is about. Write the summary and call klepa__write_week with "
+            "it and every id, then answer with the one "
             "word: done."
         )
         return head + "\n\n" + ("\n".join(lines) if lines else "(nothing)")
@@ -591,6 +617,10 @@ class Week:
         while not stop.is_set():
             self.send_pending()
             await sleep_or_stop(stop, TICK_SECONDS)
+
+
+def _named(day: date) -> str:
+    return f"{day.strftime('%A')} {day.isoformat()}"
 
 
 def _month_end(day: date) -> date:

@@ -416,6 +416,19 @@ def test_week_tool_lists_today_to_sunday(tbox):
     assert f"do not answer from this, call {MATTERS} and list every one" in answer["say"]
 
 
+def test_week_tool_names_the_days_of_a_repeat_from_today(tbox):
+    from helpers import OWNER
+    from klepa_core import matters
+    from klepa_core.recurrence import Rule
+    from test_tools import issue, signed
+
+    matters.new_item(tbox.conn, space_id="shared", created_by="owner", text="water the ferns",
+                     on_date=date(2027, 1, 11), rule=Rule("days", 2), todo=False, kind="event", now=1)  # fmt: skip
+    issue(tbox.conn, OWNER, "talk-1")
+    [ferns] = tbox.call("week", signed("week", {}, "talk-1", "c1"))["items"]  # it is Friday the 15th
+    assert (ferns["every_days"], ferns["days"]) == (2, ["2027-01-15", "2027-01-17"])
+
+
 def test_week_summary_sets_only_the_callers_mode(tbox):
     from helpers import MEMBER
     from test_tools import issue, signed
@@ -434,6 +447,8 @@ def test_the_week_instruction():
     text = week_instruction("ru")
     assert "Russian" in text
     assert "klepa__write_week" in text
+    assert "how often it comes, the days named for it" in text  # #1209
+    assert "only when they cannot both be done" in text
     assert text.isascii()
     assert len(text) <= MAX_CHARS
 

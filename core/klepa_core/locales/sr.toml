@@ -142,6 +142,9 @@ summary_every_day = "Svaki dan: {text}"
 summary_every_day_until = "Svaki dan do {end}: {text}"
 summary_often = "Redovno: {text}"
 summary_often_until = "Redovno do {end}: {text}"
+summary_every = "{every}: {text}"
+summary_every_until = "{every} do {end}: {text}"
+summary_next = "sledeći put: {day}"
 summary_open = "Još otvoreno: {items}"
 summary_more = "…i još {n}"
 month_head = "🗓 Evo šta je ovog meseca:"
@@ -287,6 +290,7 @@ dates = { one = "{n} datum", few = "{n} datuma", other = "{n} datuma" }
 birthdays = { one = "{n} rođendan", few = "{n} rođendana", other = "{n} rođendana" }
 accounts = { one = "{n} nalog", few = "{n} naloga", other = "{n} naloga" }
 mailboxes = { one = "{n} sanduče", few = "{n} sandučeta", other = "{n} sandučića" }
+every_days = { one = "Svaki {n} dan", few = "Svaka {n} dana", other = "Svakih {n} dana" }
 
 # #680: how the words that call a day a birthday begin; lower case
 [birthday]
