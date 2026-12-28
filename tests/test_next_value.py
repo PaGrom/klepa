@@ -199,6 +199,17 @@ def test_a_newer_papers_value_stays(home):
     unchanged(home)
 
 
+def test_a_newer_paper_that_says_the_same_leaves_one_value(home):
+    """An invoice of August has the new rent already."""
+    read(home, "lease", RENT)
+    read(home, "annex", NEXT, DAY)
+    paper(home, "invoice", "The monthly rent is 600 euro.", "2027-08-28")
+    read(home, "invoice", RENT | {"statement": "The rent is 600", "quote": "The monthly rent is 600 euro",
+                                  "value": "600"})  # fmt: skip
+    begin(home)
+    assert now(home) == NEW
+
+
 def test_a_value_with_an_open_question_beside_it_changes_nothing(home):
     turn(home, OWNER, "run-0", "the monthly rent is 540 euro", 9)
     call(home, "remember", RENT | {"quote": "monthly rent is 540 euro", "statement": "It is 540", "value": "540"},

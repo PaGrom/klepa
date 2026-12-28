@@ -10,7 +10,7 @@ from datetime import date, time
 
 from . import held
 from .db import transaction
-from .knowledge import Knowledge, RecordSource, Refused
+from .knowledge import Knowledge, RecordSource, Refused, _value_key
 
 BEGIN_AT = time(0, 0)  # local
 NEXT = "next "
@@ -103,7 +103,8 @@ def _takes_its_place(knowledge: Knowledge, coming: sqlite3.Row, current: sqlite3
     if text is None or thing is None:
         return False
     source = RecordSource(str(coming["source_evidence_id"]), int(coming["source_page"]), str(text[0]))
-    if knowledge._older(source, current):  # it waits for good: nothing is written of it each night
+    equal = _value_key(current["field_value"], None) == _value_key(coming["field_value"], None)
+    if not equal and knowledge._older(source, current):  # it waits for good: nothing is written of it each night
         return False
     try:
         done = knowledge.remember(
