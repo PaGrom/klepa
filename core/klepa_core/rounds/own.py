@@ -208,8 +208,9 @@ class Own:
         kept = row["space_id"] != "shared" or (record is not None and self.paper_kept(str(record)))
         return None if kept else field(row["entity_name"])
 
-    def paper_kept(self, record: str) -> bool:
-        return bool(keeping.by_others(self.conn, None, record)) or keeping.wordless(self.conn, [record])
+    def paper_kept(self, record: str, but: str | None = None) -> bool:
+        """`but`: what this person keeps themselves does not count."""
+        return bool(keeping.by_others(self.conn, but, record)) or keeping.wordless(self.conn, [record], but=but)
 
     # ---- what is kept ------------------------------------------------------------------------------------------------
     def kept(self, person: str, text: str) -> bool:

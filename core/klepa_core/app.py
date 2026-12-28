@@ -99,6 +99,8 @@ from .processing.sandbox import sandbox_available, sandbox_for
 from .recurrence import in_quiet_hours
 from .reminders import Reminders
 from .rounds import store as rounds_store
+from .rounds.around import Arounds
+from .rounds.own import Own
 from .schedule import DailyJob, Scheduler
 from .selfcheck import FullPath
 from .servicebot import ServiceBot, tell_dead, tell_unbound
@@ -107,7 +109,7 @@ from .slowsends import SlowSends
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
 from .topics import CHAT, SERVICE, Topics, tab_of, threads_of
-from .week import WEEK_AT, Week
+from .week import WEEK_AT, Around, Week
 from .workflow_buttons import WorkflowButtons
 from .workflows import SUMMARY_AT, Runner, Workflows
 
@@ -1121,6 +1123,15 @@ def _replay(
     )  # fmt: skip
 
 
+def _around(cfg: Config, conn: sqlite3.Connection, tools: ToolBox) -> Around | None:
+    """What the time of a summary is like, for the turn that writes it (#1209)."""
+    if tools.knowledge is None or tools.messages is None or tools.days is None:
+        return None
+    chats = {member.person_id: member.telegram_id for member in cfg.members}
+    own = Own(conn, tools.messages, chats, {member.person_id: member.name for member in cfg.members})
+    return Arounds(own, tools.days, tools.knowledge, ZoneInfo(cfg.timezone)).make
+
+
 def _filing_wiring(cfg: Config, conn: sqlite3.Connection, scheduler: Scheduler, reader: Reader) -> None:
     """Bills PR 2a: silent filings wait out quiet hours; the documents Klepa holds are caught up at start and daily at
     10:00, from the current month on."""
@@ -1885,6 +1896,8 @@ async def run_service(
                     events,
                 )
                 scheduler.jobs.append(DailyJob("week_summary", WEEK_AT, week.on_day))
+                if host is not None:
+                    week.around = _around(cfg, conn, host.tools)
                 keeper = periods.Keeper(conn, ZoneInfo(cfg.timezone))  # schema 46: each bill's periods, 35 days ahead
                 keeper.run_now()
                 scheduler.jobs.append(DailyJob("periods", periods.ENSURE_AT, keeper.daily))

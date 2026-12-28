@@ -1,6 +1,6 @@
 """Bills PR 3: the month and week summaries list what awaits the person, built from items: events at their times,
-what is due by its day, bills by their open periods, what is left over, a frequent item once at the top, and the
-open to-dos in one closing line. Never a reminder, never a reminder's time (design §5.3, R2.7, R3.2, R4.6; #585,
+what is due by its day, bills by their open periods, what is left over, a frequent item once, and the open to-dos,
+each with its weight (#1209). Never a reminder, never a reminder's time (design §5.3, R2.7, R3.2, R4.6; #585,
 #598)."""
 
 import json
@@ -351,7 +351,7 @@ def test_a_weekly_item_is_once_at_the_top_of_a_month(core_db):
     [summary] = week.conn.execute("SELECT id FROM week_summary WHERE person_id = 'owner'").fetchone()
     [only] = week.summary_items(summary)
     assert (only.id, only.kind, only.weekdays, only.times, only.daily) == (f"f{made}", "often", (0,), ("16:30",), False)
-    assert f"- f{made} | often | every week on Monday | at 16:30 | protein shake" in week.turn_text(summary)
+    assert f"- f{made} | free | often | every week on Monday | at 16:30 | protein shake" in week.turn_text(summary)
 
 
 def test_a_one_day_weekly_item_stays_by_its_day_in_a_week(wk):
@@ -481,8 +481,8 @@ def asked(week, start=MONDAY):
 def test_every_few_days_gives_the_writer_its_rhythm_and_this_weeks_days(wk):
     made = item(wk.conn, "water the ferns", day="2026-12-30", rule=EVERY_THREE, at="10:30")
     assert told(wk, "2027-01-11") == [
-        f"- f{made} | often | every 3 days | this week: Monday 2027-01-11, Thursday 2027-01-14, Sunday 2027-01-17 | "
-        "at 10:30 | water the ferns"
+        f"- f{made} | free | often | every 3 days | this week: Monday 2027-01-11, Thursday 2027-01-14, "
+        "Sunday 2027-01-17 | at 10:30 | water the ferns"
     ]
 
 
@@ -490,7 +490,7 @@ def test_a_month_gives_the_rhythm_and_the_next_day_alone(core_db):
     week = make_week(core_db, clock=nine("2027-04-01"))
     made = item(week.conn, "water the ferns", day="2027-03-01", rule=EVERY_THREE, at="10:30")
     assert told(week, "2027-04-01") == [
-        f"- f{made} | often | every 3 days | next on Saturday 2027-04-03 | at 10:30 | water the ferns"
+        f"- f{made} | free | often | every 3 days | next on Saturday 2027-04-03 | at 10:30 | water the ferns"
     ]
     [only] = week.items("owner", date(2027, 4, 1), date(2027, 4, 30), left=True, month=True)
     assert only.days == (date(2027, 4, 3),)
@@ -512,7 +512,10 @@ def test_a_repeat_that_begins_or_ends_within_the_week_names_the_days_that_come(w
         "| every week on Monday, Wednesday, Friday | this week: Wednesday 2027-01-13, Friday 2027-01-15 |"
         in (by_text["gym"])
     )
-    assert "| every week on Monday, Friday | this week: Monday 2027-01-11 | until 2027-01-13 |" in by_text["choir"]
+    assert (
+        "| every week on Monday, Friday | this week: Monday 2027-01-11 | until Wednesday 2027-01-13 |"
+        in by_text["choir"]
+    )
     assert (
         "| every day | this week: Monday 2027-01-11, Tuesday 2027-01-12, Wednesday 2027-01-13 | until"
         in (by_text["syrup"])
@@ -529,7 +532,7 @@ def test_what_has_not_begun_says_in_a_month_when_it_begins(core_db):
 def test_a_month_sent_late_does_not_say_that_what_has_begun_begins(core_db):
     week = make_week(core_db, clock=nine("2027-04-03"))
     made = item(week.conn, "pills", day="2027-04-02", rule={"kind": "daily"})
-    assert told(week, "2027-04-03") == [f"- f{made} | often | every day | pills"]
+    assert told(week, "2027-04-03") == [f"- f{made} | free | often | every day | pills"]
 
 
 @pytest.mark.parametrize("by_day", [False, True])
@@ -617,7 +620,7 @@ def test_a_summary_queued_before_the_days_were_kept_says_no_vague_rhythm(wk):
     [data] = json.loads(items)
     del data["every_days"], data["days"]
     wk.conn.execute("UPDATE week_summary SET items = ? WHERE id = ?", (json.dumps([data]), summary))
-    assert f"- f{made} | often | repeats | water the ferns" in wk.turn_text(summary)
+    assert f"- f{made} | free | often | repeats | water the ferns" in wk.turn_text(summary)
 
 
 # ---- the weights (#1209, the design's rules 1 to 10) -----------------------------------------------------------------
@@ -934,3 +937,64 @@ def test_a_row_of_the_version_before_goes_as_it_was_made(core_db):
     assert week.old(1)
     assert week.send_pending() == 1
     assert sent_text(week) == "as it was"
+
+
+# ---- what the writer is given (#1209) --------------------------------------------------------------------------------
+def lines_of(week, day="2027-01-11"):
+    """By each thing's words, what stands before them."""
+    return {line.rsplit(" | ", 1)[1]: line.rsplit(" | ", 1)[0].split(" | ", 1)[1] for line in told(week, day)}
+
+
+def test_each_thing_has_its_weight_and_what_helps_to_weigh_it(wk):
+    item(wk.conn, "dentist", at="14:30")
+    item(wk.conn, "choir", day="2027-01-06", rule=WEEKLY, at="18:00")
+    item(wk.conn, "swimming", day="2027-01-13", rule=WEEKLY, at="17:00")
+    item(wk.conn, "last lesson", day="2027-01-06", rule=WEEKLY, end="2027-01-14")
+    item(wk.conn, "find a vet", kind="due", day=None, todo=True)
+    item(wk.conn, "hand in the forms", kind="due", day="2027-01-08", end="2027-01-30", todo=True)
+    assert lines_of(wk) == {
+        "dentist": "must | event | Wednesday 2027-01-13 | 14:30",
+        "choir": "free | event | Wednesday 2027-01-13 | 18:00 | every week",
+        "swimming": "free | event | Wednesday 2027-01-13 | 17:00 | every week, begins now",
+        "last lesson": "free | event | Wednesday 2027-01-13 | until Thursday 2027-01-14 | every week",
+        "find a vet": "free | open | open since Monday 2027-01-11",
+        "hand in the forms": "free | due | Monday 2027-01-11 | until Saturday 2027-01-30",
+    }
+
+
+def test_a_habit_missed_several_times_says_how_many(wk):
+    fish = item(wk.conn, "feed the fish", kind="due", day="2026-12-20", rule=EVERY_THREE, todo=True)
+    item(wk.conn, "syrup", kind="due", day="2027-01-01", rule={"kind": "daily"}, todo=True)
+    once = item(wk.conn, "stretch", kind="due", day="2027-01-01", rule={"kind": "daily"}, todo=True)
+    item(wk.conn, "walk the dog", day="2027-01-01", rule={"kind": "daily"})  # an event: nobody marks it
+    matters.close(wk.conn, fish, "2027-01-01", "owner", AT_NINE)  # of 29.12, 1, 4, 7 and 10 January
+    matters.close(wk.conn, once, "2027-01-09", "owner", AT_NINE)
+    found = lines_of(wk)
+    assert "not done the last 3 times" in found["feed the fish"]
+    assert "not done the last 10 times" in found["syrup"]
+    assert "not done" not in found["stretch"]
+    assert "not done" not in found["walk the dog"]
+
+
+def test_the_head_says_how_long_and_whether_it_may_be_empty(core_db):
+    def head(week, start):
+        return week.turn_text(turn(week, start)).splitlines()[0]
+
+    light = make_week(core_db, when_empty=False)
+    assert "At most 700 characters" in head(light, "2027-01-11")
+    assert "the text may be empty" in head(light, "2027-01-18")
+    light.set_mode("owner", "on")
+    said = head(light, "2027-01-25")
+    assert "the text may be empty" not in said
+    assert "Write also when nothing is planned" in said
+    for number in range(6):
+        item(light.conn, f"visit {number}", day="2027-03-10")
+    said = head(light, "2027-03-08")
+    assert "At most 780 characters" in said
+    assert "empty" not in said
+    assert "Write also when" not in said
+
+
+def test_the_head_of_a_month_names_its_length(core_db):
+    week = make_week(core_db, clock=nine("2027-04-01"))
+    assert "At most 1200 characters" in week.turn_text(turn(week, "2027-04-01")).splitlines()[0]

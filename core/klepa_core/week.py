@@ -11,6 +11,7 @@ could run, the template goes. Each person turns their summaries on, off, or off 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import re
 import sqlite3
@@ -70,6 +71,7 @@ class WeekItem:
     # says what the time is like); "" in a row of a version before
     weight: str = ""
     say_day: date | None = None  # the day its text must have
+    note: str = ""  # for the writer, what helps to weigh what is free: begun now, missed, open for long
 
     def as_data(self, *, stored: bool = False) -> dict[str, object]:
         """`stored`: in a summary's row, with what only its writing needs."""
@@ -88,6 +90,7 @@ class WeekItem:
             **({"days": [day.isoformat() for day in self.days]} if self.days else {}),
             **({"weight": self.weight} if stored and self.weight else {}),
             **({"say_day": self.say_day.isoformat()} if stored and self.say_day is not None else {}),
+            **({"note": self.note} if stored and self.note else {}),
         }
 
     @staticmethod
@@ -108,6 +111,7 @@ class WeekItem:
             tuple(date.fromisoformat(str(each)) for each in _listed(data.get("days"))),
             str(data.get("weight") or ""),
             _iso(data.get("say_day")),
+            str(data.get("note") or ""),
         )
 
 
@@ -169,6 +173,9 @@ _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 _ORDER = {"often": 0, "event": 1, "due": 1, "left": 2, "open": 3}
 
 
+Around = Callable[[str, date, date, Sequence[WeekItem]], str]  # of a person, a period, and the things of it
+
+
 class Week:
     def __init__(
         self,
@@ -192,6 +199,8 @@ class Week:
         self.when_empty = when_empty
         self.events = events
         self.clock = clock
+        # set by the app: what the time is like, for the turn that writes it (rounds/around.py)
+        self.around: Around | None = None
         self.turns = False  # a reader runs background turns: else the template goes at once
         self._asked: dict[int, set[str]] = {}  # by summary: the things its text was once refused for (#1209)
 
@@ -239,7 +248,8 @@ class Week:
             return []
         if kind == "task" or (row["todo"] and first is None):
             return [] if last is not None and last < start else [
-                WeekItem(f"o{ident}", "open", start, None, text, weight="free")
+                WeekItem(f"o{ident}", "open", start, None, text, weight="free",
+                         note=f"open since {_named(self._day_of(row['created_at']))}")
             ]  # fmt: skip
         if first is None:
             return []
@@ -264,7 +274,8 @@ class Week:
             said = days if (every or first > max(start, today) if month else of_week < 7) else []
             found = [WeekItem(f"f{ident}", "often", days[0], None, text, last, times, _daily(rule), weekdays,
                               every=every, days=tuple(said[:1] if month else said),
-                              weight="free")] if days else []  # fmt: skip
+                              weight="free",
+                              note=self._note(row, rule, first, last, start, month=month))] if days else []  # fmt: skip
             return found + self._left(ident, text, rule, first, start, last, todo=bool(row["todo"]) or kind == "due",
                                       left=left and not event and month and not often(rule))  # fmt: skip
         at = str(row["at_time"]) if event and row["at_time"] else None
@@ -294,6 +305,7 @@ class Week:
                 expected=(guess := guessed(self.conn, row, day)),
                 weight="free" if habit else "must",
                 say_day=None if habit or guess else self._ahead(day),
+                note="" if rule is None or not habit else self._note(row, rule, first, last, start, month=month),
             )
             for day in self._days(rule, first, start, end, last)
             if not self._done(ident, day)
@@ -313,6 +325,18 @@ class Week:
             return [WeekItem(f"l{ident}@{before[-1].isoformat()}", "left", before[-1], None, text, expected=late,
                              weight="free" if _habit(rule) else "must")]  # fmt: skip
         return []
+
+    def _note(self, row: sqlite3.Row, rule: Rule, first: date, last: date | None, start: date, *, month: bool) -> str:
+        """Of a habit, what may make it worth a word after all, from fields."""
+        notes = ["every week"] if not often(rule) and not month else []
+        if first >= start and not month:  # a month's line has the day it begins
+            notes.append("begins now")
+        if row["todo"] or row["kind"] == "due":  # nobody marks an event done
+            before = self._days(rule, first, start - timedelta(days=LEFT_DAYS), start - timedelta(days=1), last)
+            missed = list(itertools.takewhile(lambda day: not self._done(int(row["id"]), day), reversed(before)))
+            if len(missed) > 1:
+                notes.append(f"not done the last {len(missed)} times")
+        return ", ".join(notes)
 
     def _ahead(self, day: date | None) -> date | None:
         """A day already past helps nobody: what was to be done on it is told without it."""
@@ -372,7 +396,10 @@ class Week:
 
     # ---- the template ------------------------------------------------------------------------------------------------
     def _today(self) -> date:
-        return datetime.fromtimestamp(self.clock(), self.zone).date()
+        return self._day_of(self.clock())
+
+    def _day_of(self, at: float) -> date:
+        return datetime.fromtimestamp(at, self.zone).date()
 
     def template(self, items: Sequence[WeekItem], start: date, *, period: str = "week", late: bool = False) -> str:
         """Core's own text of these things, "" for none: what goes when no turn could write it. At most 40 lines and
@@ -549,8 +576,9 @@ class Week:
         member = self.members.get(str(row["person_id"]))
         name = clean(member.name) if member is not None else "the person"
         lines = []
-        for item in self.summary_items(summary):
-            parts = [item.id, item.kind]
+        items = self.summary_items(summary)
+        for item in items:
+            parts = [item.id, item.weight, item.kind]
             if item.kind == "often":
                 if item.weekdays:
                     parts.append("every week on " + ", ".join(_WEEKDAYS[day] for day in item.weekdays))
@@ -563,40 +591,55 @@ class Week:
                 elif item.days:
                     parts.append("this week: " + ", ".join(map(_named, item.days)))
                 if item.until is not None:
-                    parts.append(f"until {item.until.isoformat()}")
+                    parts.append(f"until {_named(item.until)}")
                 if item.times:
                     parts.append("at " + ", ".join(item.times))
             elif item.kind != "open":
-                parts.append(f"{item.day.isoformat()} {item.day.strftime('%A')}")
+                parts.append(_named(item.day))
                 if item.time:
                     parts.append(item.time)
                 if item.until is not None:
-                    parts.append(f"until {item.until.isoformat()}")
+                    parts.append(f"until {_named(item.until)}")
                 if item.expected:
                     parts.append("usually due about that day, which no paper names: say it so")
+            parts += [item.note] if item.note else []
             parts.append(item.text)
             lines.append("- " + " | ".join(" ".join(clean(part).split()) for part in parts))
+        musts, empty = sum(item.weight == "must" for item in items), ""
+        if not musts and self.mode(str(row["person_id"])) == "on":
+            empty = " Write also when nothing is planned: they want to hear it."
+        elif not musts:
+            empty = " Nothing here must be told: when nothing is worth a message, the text may be empty."
         head = (
             f"The {'month' if month else 'week'} of {name}, {start.isoformat()} to {last.isoformat()}."
             + self._month_note(row, start)
-            + " Kinds: event happens (at its time when one is given); due must be done or paid by its day; left is "
-            "still not done from before; often repeats: say it once, at the top, with how often it comes, every day "
-            "named for it, its times and its end; open is a to-do with no day: all of them in one closing line. Say "
-            "each thing once; keep who and what each line is about. Write the summary and call klepa__write_week with "
-            "it and every id, then answer with the one word: done."
+            + " Of each thing: its id, its weight, its kind, its day, more, and what it is. Kinds: event happens (at "
+            "its time when one is given); due must be done or paid by its day; left is still not done from before; "
+            "often repeats; open is a to-do with no day. "
+            f"At most {most_chars(month, musts)} characters.{empty} Write the summary and call klepa__write_week with "
+            "it and every id, in told or in left_out; then answer with the one word: done."
         )
-        return head + "\n\n" + ("\n".join(lines) if lines else "(nothing)")
+        around = self._around(str(row["person_id"]), start, last, items, month=month)
+        return head + "\n\n" + ("\n".join(lines) if lines else "(nothing)") + around
+
+    def _around(self, person: str, start: date, end: date, listed: Sequence[WeekItem], *, month: bool) -> str:
+        """The turn's second part, as things are now; its failure never loses the summary."""
+        if self.around is None:
+            return ""
+        try:
+            going_on = [
+                one for one in self.items(person, start, end, left=False, month=month) if one.weight == "around"
+            ]
+            return "\n\nAround it:\n\n" + self.around(person, start, end, [*listed, *going_on])
+        except Exception as exc:
+            self.events.log("week_around_failed", {"error": type(exc).__name__})
+            return ""
 
     def _month_note(self, row: sqlite3.Row, start: date) -> str:
         if row["period"] != "month":
             return ""
-        note = ""
-        if start.weekday() == 0:
-            note += " The 1st is a Monday: the first week by day, then the rest of the month."
-        queued = datetime.fromtimestamp(float(row["queued_at"]), self.zone).date()
-        if queued > start:
-            note += f" Sent late, on {queued.isoformat()}."
-        return note
+        queued = self._day_of(float(row["queued_at"]))
+        return f" Sent late, on {queued.isoformat()}." if queued > start else ""
 
     def old(self, summary: int) -> bool:
         """Queued by a version that gave its things no weight: no text can be judged, and its own template goes."""

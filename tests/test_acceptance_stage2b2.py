@@ -254,6 +254,7 @@ async def test_a_background_job_goes_to_the_agent_rpc_on_a_session_of_its_own(cf
         assert re.fullmatch(r"agent:main:klepa-job:\d+", job["sessionKey"])
         assert job["deliver"] is False
         assert "water the plants" in job["message"]
+        assert "The family's time zone: Europe/Berlin." in job["message"]  # #1209: what the week is like
 
 
 async def test_a_press_is_answered_while_a_file_is_still_being_kept(cfg, fake_tg, monkeypatch):

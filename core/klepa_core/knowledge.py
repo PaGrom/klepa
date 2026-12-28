@@ -506,6 +506,13 @@ def newer_value(conn: sqlite3.Connection, fact: sqlite3.Row) -> sqlite3.Row | No
     return None
 
 
+def is_birthday(row: sqlite3.Row) -> bool:
+    """A date of every year that is somebody's birthday, by its field and its words."""
+    births = tuple(birth_words())
+    words = re.findall(r"\w+", f"{row['field_kind']} {row['statement']}")
+    return any(normalize(word).startswith(births) for word in words)
+
+
 class Knowledge:
     def __init__(
         self,
@@ -840,12 +847,7 @@ class Knowledge:
             "LEFT JOIN entity e ON e.id = f.entity_id WHERE f.space_id = 'shared' AND f.superseded_by IS NULL "
             "AND f.status != 'hidden' AND f.repeat = 'yearly' AND f.field_kind LIKE 'date%'"
         ).fetchall()
-        births = tuple(birth_words())
-        return [
-            row for row in rows
-            if any(normalize(word).startswith(births)
-                   for word in re.findall(r"\w+", f"{row['field_kind']} {row['statement']}"))
-        ]  # fmt: skip
+        return [row for row in rows if is_birthday(row)]
 
     def _put_out(self, record: str, space: str) -> list[sqlite3.Row]:
         """What a person forgot of this record, or keeps from the others."""
