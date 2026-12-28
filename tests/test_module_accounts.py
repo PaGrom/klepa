@@ -291,8 +291,9 @@ def test_schema_66_adds_the_accounts(tmp_path, make_config):
     with pytest.MonkeyPatch.context() as older:
         older.setattr(db, "_v66", lambda conn: None)
         older.setattr(db, "_v67", lambda conn: None)
+        older.setattr(db, "_v68", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
     assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] < 66
-    assert db.migrate(conn) == 67
+    assert db.migrate(conn) == 68
     conn.execute("INSERT INTO module_account(module_id, person_id, number, since) VALUES ('mail', 'owner', 1, 1)")

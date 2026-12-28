@@ -57,6 +57,7 @@ from ..recurrence import WEEKDAY_NAMES, next_date
 from ..reminders import Reminders
 from ..rounds import TOOLS as ROUND_NAMES
 from ..search import Hit, find, reindex_page
+from ..set_before import comes_without
 from ..signing import canonical_json
 from ..still_says import (
     gives_away,
@@ -1756,6 +1757,10 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         answer["say"] += out_of_sight.WITHOUT_ITS_SENTENCE if found.aside else ""
         still = _still_said(box, caller, str(row["id"]), said)  # after it: what it put right does not stand
         answer["say"] += one_space.beside(settled, still, box) + still
+    if space != "shared" and asked_for and not caller.background:
+        told = knowledge.said(done.key)
+        answer["say"] = answer.get("say", "")
+        answer["say"] += _comes_without(box, caller, [*hid, *found.held], told, _others(box, caller), answer["say"])
     if not caller.background:
         answer[one_space.WAS] = {"statement": params["statement"], "quote": params["quote"]}
         answer[one_space.WAS] |= {out_of_sight.TYPED: True} if isinstance(source, MessageSource) else {}
@@ -2320,6 +2325,39 @@ def _open_lost(box: ToolBox, caller: Caller, record: str, *, undo: bool) -> dict
     return {"status": "restored", "item": f"keep:{record}", "say": "the others may hear all of that record again"}
 
 
+COMES_WITHOUT = (  # #1153
+    "; what was set with it is due as before and comes without it now: {things}. Say so in a few words; where no words "
+    "are left, ask what it should say, or whether to drop it"
+)
+
+
+def _comes_without(
+    box: ToolBox, caller: Caller, keys: Collection[str], facts: Collection[Said], people: Collection[str], said: str
+) -> str:
+    """Which plans say less from now on, and to whom where the caller still hears it all; not what the answer has named
+    already."""
+    found = comes_without(
+        box.conn, lambda key, fact: key in keys or fact in facts, caller.person_id, people, box.clock()
+    )
+
+    def to_whom(ident: str, whom: Collection[str]) -> str:
+        """Everybody else who sees it: that one of them is told it all the same, for they keep it, is not to be heard
+        here."""
+        if caller.person_id in whom:
+            return ""
+        item = box.conn.execute("SELECT * FROM item WHERE id = ?", (ident.removeprefix("i"),)).fetchone()
+        others = [one for one in dict.fromkeys(box.members.values()) if one != caller.person_id]
+        seen = [box.names.get(one, one) for one in others if item_visible(box.conn, one, item)]
+        return f" for {', '.join(seen)}"
+
+    things = [
+        f"{ident} (“{text}”" + (f", from now on “{left}”)" if left else ") has no words left") + to_whom(ident, whom)
+        for ident, text, left, whom in found
+        if f"{ident} (" not in said
+    ]
+    return COMES_WITHOUT.format(things=", ".join(things)) if things else ""
+
+
 def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     undo = params.get("undo", False)
@@ -2380,6 +2418,9 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         still = _still_said(box, caller, str(fact["source_evidence_id"]), said)
         done |= {"say": still.removeprefix("; ")} if still else {}
         done["rest"] = THE_REST.format(said=said.statement)
+    if kind == "fact":
+        less = _comes_without(box, caller, [key], (), set(box.members.values()), done.get("say", ""))
+        done |= {"say": (done.get("say", "") + less).removeprefix("; ")} if less else {}
     return done
 
 

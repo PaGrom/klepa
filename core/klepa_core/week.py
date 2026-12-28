@@ -32,6 +32,7 @@ from .locale import Locale
 from .nudges import KEPT
 from .periods import expected, guessed
 from .recurrence import OFTEN_DAYS, Rule, in_quiet_hours, occurrences, often, place
+from .set_before import Unsaid
 
 MODES = ("on", "off", "skip_empty")
 WEEK_AT = time_of_day(9)  # the owner, 2026-12-06: "on Monday morning"
@@ -182,6 +183,7 @@ class Week:
         reminder, never a fact. A frequent item first, then by day and time, then what is left over, then the open
         to-dos. In a month a weekly item is frequent too (#608)."""
         found: list[WeekItem] = []
+        unsaid = Unsaid(self.conn, person, self.clock())  # #1153
         for row in self.conn.execute(
             "SELECT i.* FROM item i WHERE i.state = 'open' AND i.in_summary = 1 AND (i.matter_id IS NULL OR EXISTS "
             "(SELECT 1 FROM matter m WHERE m.id = i.matter_id AND m.state = 'open')) ORDER BY i.id"
@@ -189,13 +191,17 @@ class Week:
             if not matters.item_visible(self.conn, person, row):
                 continue
             try:  # one broken item leaves the rest of the summary (the final review's M2)
-                found += self._of_item(row, start, end, left=left, month=month)
+                found += self._of_item(
+                    row, unsaid.item(row) or self.locale.text("plan_no_words"), start, end, left=left, month=month
+                )
             except (ValueError, KeyError, TypeError) as exc:
                 self.events.log("week_item_failed", {"item": int(row["id"]), "error": type(exc).__name__})
         return sorted(found, key=lambda each: (_ORDER[each.kind], each.day, each.time or "99:99", _made(each.id)))
 
-    def _of_item(self, row: sqlite3.Row, start: date, end: date, *, left: bool, month: bool) -> list[WeekItem]:
-        ident, text, kind = int(row["id"]), clean(str(row["text"])), str(row["kind"])
+    def _of_item(
+        self, row: sqlite3.Row, words: str, start: date, end: date, *, left: bool, month: bool
+    ) -> list[WeekItem]:
+        ident, text, kind = int(row["id"]), clean(words), str(row["kind"])
         first, last = _iso(row["on_date"]), _iso(row["end_date"])
         rule = None if row["rule"] is None else Rule.from_json(str(row["rule"]))
         if taken_off(self.conn, row):
