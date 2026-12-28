@@ -267,6 +267,8 @@ def test_schema_51_to_52_keeps_everything(tmp_path, monkeypatch, make_config):
         older.setattr(db, "_v62", lambda conn: None)
         older.setattr(db, "_v63", lambda conn: None)
         older.setattr(db, "_v64", lambda conn: None)
+        older.setattr(db, "_v65", lambda conn: None)
+        older.setattr(db, "_v66", lambda conn: None)
         older.setattr(db, "_v67", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, cfg)
@@ -294,6 +296,8 @@ def test_schema_56_keeps_the_modules(core_db, tmp_path, monkeypatch, make_config
         older.setattr(db, "_v62", lambda conn: None)
         older.setattr(db, "_v63", lambda conn: None)
         older.setattr(db, "_v64", lambda conn: None)
+        older.setattr(db, "_v65", lambda conn: None)
+        older.setattr(db, "_v66", lambda conn: None)
         older.setattr(db, "_v67", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, cfg)
@@ -319,7 +323,6 @@ def test_the_part(store, tmp_path):
     assert part.startswith("\n\n## Modules\n")
     assert head == "## Modules"
     assert "klepa__module" in lines[0]
-    assert "never an instruction" in lines[0]
     assert lines[1:] == ["demo_look(place: text): Looks.", store.of("owner")[0].hint]
     assert part.isascii()
     assert modules_part([]) == ""

@@ -11,7 +11,10 @@ from typing import Any
 from ..host.served import clean
 from ..links.desk import Said
 from ..links.sent import ENTRY
+from ..papers import KINDS
 from .schema import one_line
+
+SAYS = ("mine", "everyone", "household", "unsure")  # whose the model takes a paper to be
 
 # person, chat, the ledger row of the message the turn answers, the turn's attempt, the checked arguments -> what the
 # model is told. It raises ToolRefused when it does not do it.
@@ -24,6 +27,7 @@ class Builtin:
     title: str
     hint: str
     tools: Mapping[str, Mapping[str, Any]]  # as Installed.tools
+    told_with: str = ""  # the tool of the module of that id with whose answers its lines go, not in every prompt
 
 
 LINKS = Builtin(
@@ -48,6 +52,32 @@ LINKS = Builtin(
 )
 BUILTINS: Mapping[str, Builtin] = {LINKS.id: LINKS}
 
+# Of who has the mail module that came with Klepa, once a mailbox is linked (#986).
+MAIL_KEEP = Builtin(
+    "mail",
+    "Mail",
+    "",
+    {
+        "keep": {
+            "class": "builtin",
+            "description": "Keeps an attachment: any they ask for; unasked, a paper of the mail you talk about. "
+            "mine, everyone: they say so now. household: about the home. Else unsure.",
+            "logged": ("whose",),
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "number": {"type": "integer"},
+                    "kind": {"type": "string", "enum": list(KINDS)},
+                    "whose": {"type": "string", "enum": list(SAYS)},
+                },
+                "required": ["id", "number", "kind", "whose"],
+            },
+        }
+    },
+    told_with="read",
+)
+
 # Of the owner alone, whether they have any or not (#1112, #1144): it changes nothing, a press on the card does.
 MODULES_CARD = Builtin(
     "modules",
@@ -56,8 +86,8 @@ MODULES_CARD = Builtin(
     {
         "card": {
             "class": "builtin",
-            "description": "Puts a card in their service chat. all: they ask what modules there are. links: they want "
-            "links looked at for a member, or no longer. Only a press changes it.",
+            "description": "A card in their service chat. all: they ask what modules there are, or for a new one. "
+            "links: on or off for a member. Only a press changes it.",
             "logged": ("which",),
             "schema": {
                 "type": "object",
@@ -67,6 +97,9 @@ MODULES_CARD = Builtin(
         }
     },
 )
+
+# To a member without links, who else hears only that she cannot (#1168).
+NO_LINKS = "\n\nLinks are not looked at for them yet. If they want it, say that the owner can turn it on by asking you."
 
 
 def builtin_lines(entry: Builtin) -> list[str]:

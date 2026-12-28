@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .. import blocked
+from .. import blocked, papers
 from ..aio import sleep_or_stop, until_stopped
 from ..alerts import Alerts
 from ..botapi import CLOUD_MAX_BYTES, LOCAL_MAX_BYTES
@@ -100,6 +100,7 @@ class Gatekeeper:
         self._retry_chat: dict[int, int] = {}  # update id -> its chat, while its file waits to be fetched again
         self._behind: dict[int, int | None] = {}  # updates that wait behind a retry of their chat: update id -> chat
         self._attempts: dict[int, int] = {}
+        self.on_kept: Callable[[str], None] | None = None  # #986: a record took a sending: a question of it may be over
         self.topics: Topics | None = None  # the family bot's tabs, when Telegram has them on
         self.channel_files: Path | None = None  # the files Core took from OpenClaw, until it keeps them
         # one-bot mode (2026-12-13): the service part takes the owner's System tab, replies to its messages and
@@ -435,6 +436,8 @@ class Gatekeeper:
             return bool(self.store.derived_ready(row, self.cfg.album_quiet_seconds))
         if row["channel"] == "vault":  # the old Klepa's original (stage 3c): no batch, no album, no update
             return True
+        if row["channel"] == "mail":  # #986: theirs from their mail; until they said whose it is it goes nowhere
+            return not papers.waits(self.store.conn, str(row["id"]))
         if row["documents_path"] is not None:  # it was let through once and goes to another folder now (#1032)
             return True
         if self.journal.state(row["update_id"]) != "done":
@@ -555,6 +558,8 @@ class Gatekeeper:
             return
         if row["space_id"] == "shared":  # a private word that came while it was written (#657)
             self._space_for(c)
+        if self.on_kept is not None:
+            self.on_kept(str(row["id"]))
         if source is not None:
             with contextlib.suppress(OSError):  # the server's copy, or the one taken from OpenClaw: Core keeps its own
                 source.unlink()

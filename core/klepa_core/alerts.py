@@ -54,6 +54,8 @@ DEFAULT_LIMITS: dict[str, float] = {
     "tabs_unbound": 30 * 86400,  # #718: said once; nothing is lost by it
     "host_model_auth": 3600,
     "host_model_unavailable": 3600,
+    "host_model_limited": 3600,  # #1164: the account's usage limit is used up; it comes back by itself
+    "host_model_limited_open": 6 * 3600,  # and the provider did not say when
     "egress_failed": 3600,
     "processing_unavailable": 6 * 3600,
     "memory_search_degraded": 7 * 24 * 3600,  # #494 part C: said at a start; restarts do not repeat it

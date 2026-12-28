@@ -34,6 +34,7 @@ import {
   canonical,
   coreTool,
   failureKind,
+  limitSeconds,
   pressHandler,
   toolSignature,
   toolAllowed,
@@ -2938,11 +2939,11 @@ test("klepa__module: only the first block is stored (#635)", () => {
   const twenty = Array.from({ length: 20 }, (_, nth) => `4294967295.${nth}`).join(" ");
   const cases: [Record<string, unknown>, unknown][] = [
     [moduleResult([MODULE_STUB, FOUND]), { ...kept, content: stub }],
-    // the numbers of what it found, as Core writes them (hub.ITEM, MAX_ITEMS), and nothing else after the tool
-    ...["77.9 77.8", "77.9", twenty].map((items): [Record<string, unknown>, unknown] => [
+    // the numbers of what it found, as Core writes them (several.ITEM, MAX_ITEMS), and nothing else after the tool
+    ...["77.9 77.8", "77.9", "2-77.9 77.9 12-77.8", twenty].map((items): [Record<string, unknown>, unknown] => [
       moduleResult([`${MODULE_STUB}: ${items}`, FOUND]), { ...kept, content: [{ type: "text", text: `${MODULE_STUB}: ${items}` }] },
     ]),
-    ...["", "77", "77.9 Quaxley", "77.9  77.8", `${twenty} 1.1`, "77.9\n77.8"].map((items): [Record<string, unknown>, unknown] => [
+    ...["", "77", "2-", "-77.9", "2-77", "1234-77.9", "2--77.9", "77.9 Quaxley", "77.9  77.8", `${twenty} 1.1`, "77.9\n77.8"].map((items): [Record<string, unknown>, unknown] => [
       moduleResult([`${MODULE_STUB}: ${items}`, FOUND]), { ...kept, content: NOT_KEPT },
     ]),
     [moduleResult([MODULE_STUB, FOUND], { isError: true, errorMessage: FOUND }), { ...kept, isError: true, content: stub }],
@@ -3725,6 +3726,69 @@ test("a refused request: Core decides whether the words of failure leave (#815)"
       } else {
         assert.equal(result?.payload?.text, "Sorry.");
         assert.deepEqual(of("turn_reply").map((m) => [m.error, m.error_kind, m.error_code]), [[true, "request", "string_above_max_length"]]);
+      }
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+// the words, code and type of a live gateway's log (2026-12-27), there of the start gate's probes
+const USED_UP = "You have hit your ChatGPT usage limit (plus plan). Try again in ~74 min.";
+
+test("a used-up usage limit is known by its words, with its end when they say it (#1164)", () => {
+  assert.equal(limitSeconds(USED_UP), 74 * 60);
+  assert.equal(limitSeconds("You have hit your ChatGPT usage limit.", "usage_limit_reached"), 0);
+  // the same words stand for any 429 of ChatGPT's, and "usage limits" for what is to be paid
+  assert.equal(limitSeconds("You have hit your ChatGPT usage limit.", "rate_limit_exceeded"), undefined);
+  assert.equal(limitSeconds("You have hit your ChatGPT usage limit.", "usage_not_included"), undefined);
+  assert.equal(limitSeconds("check your account for subscription or usage limits, then try again.", "402"), undefined);
+  assert.equal(limitSeconds("\u26a0\ufe0f The AI service needs a short break. Please try again in ~74 min."), 74 * 60);
+  for (const busy of ["The AI service needs a short break. Please try again in ~30s.", "HTTP 429: rate limit reached", "", undefined]) {
+    assert.equal(limitSeconds(busy), undefined);
+  }
+  assert.equal(failureKind(USED_UP), "rate_limit");
+});
+
+test("a run that ends before any answer is not taken for the limit an earlier turn met (#1164)", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    await admit("limit-later", "333062");
+    core.seen.length = 0;
+    const earlier = { role: "assistant", stopReason: "error", errorMessage: USED_UP, errorCode: "usage_limit_reached" };
+    const messages = [{ role: "user", content: "hello" }, earlier, { role: "user", content: "and now?" }];
+    await hooks.agent_end({ success: false, error: "it was stopped", messages }, { runId: "limit-later", conversationId: "telegram:333062" });
+    await settle();
+    const ends = core.seen.filter((message) => message.type === "turn_end");
+    assert.deepEqual(ends.map((m) => [m.success, m.limit_seconds]), [[false, undefined]]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a turn that meets the used-up limit: Core decides whether the words of failure leave (#1164)", async () => {
+  const { clock, core, hooks, admit, cleanup } = sending();
+  try {
+    for (const [run, again] of [["limit-kept", true], ["limit-words", false]] as const) {
+      clock.again = again;
+      await admit(run, "333062");
+      core.seen.length = 0;
+      const ctx = { runId: run, conversationId: "telegram:333062" };
+      const error = { role: "assistant", stopReason: "error", errorMessage: USED_UP, errorCode: "usage_limit_reached", errorType: "usage_limit_reached" };
+      await hooks.agent_end({ success: true, messages: [{ role: "user", content: "hello" }, error] }, ctx);
+      // OpenClaw's own words for the person name no time
+      const payload = { text: "\u26a0\ufe0f The AI service needs a short break. Please try again shortly.", isError: true };
+      const result = (await hooks.reply_payload_sending({ payload, runId: run }, ctx)) as { cancel?: boolean; payload?: { text: string } } | undefined;
+      await settle();
+      const of = (type: string) => core.seen.filter((message) => message.type === type);
+      assert.deepEqual(of("turn_end").map((m) => [m.success, m.error_kind, m.limit_seconds]), [[false, "rate_limit", 74 * 60]]);
+      assert.deepEqual(of("turn_refused").map((m) => [m.run_id, m.error_code, m.limit_seconds]), [[run, undefined, 74 * 60]]);
+      if (again) {
+        assert.equal(result?.cancel, true);
+        assert.deepEqual(of("turn_reply"), []);
+      } else {
+        assert.equal(result?.payload?.text, "Sorry.");
+        assert.deepEqual(of("turn_reply").map((m) => [m.error_kind, m.limit_seconds]), [["rate_limit", 74 * 60]]);
       }
     }
   } finally {
