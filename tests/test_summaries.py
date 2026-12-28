@@ -570,6 +570,13 @@ def test_a_repeat_on_weekdays_that_begins_within_the_week_names_only_the_days_th
     assert template.splitlines()[2].endswith(f" — {names[2]}, {names[4]} 18:00")
 
 
+def test_a_repeat_on_weekdays_that_ends_within_the_week_names_no_day_after_its_end(wk):
+    item(wk.conn, "gym", day="2027-01-04", rule={"kind": "weekly", "weekdays": [0, 4]}, at="18:00", end="2027-01-13")
+    summary, template = queued(wk, "2027-01-11")
+    assert "| this week: Monday 2027-01-11 | until 2027-01-13 | at 18:00 |" in told(wk, summary)[0]
+    assert template.splitlines()[2].endswith(f" — {names_of(wk)[0]} 18:00")
+
+
 def test_a_repeat_of_every_day_names_days_only_when_it_begins_within_the_week(wk):
     item(wk.conn, "pills", day="2027-01-15", rule={"kind": "daily"}, at="09:00")
     item(wk.conn, "walk the dog", day="2027-01-01", rule={"kind": "daily"})
