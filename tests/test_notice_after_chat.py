@@ -8,6 +8,7 @@ import pytest
 
 from helpers import MEMBER, OWNER, reader_of
 from klepa_core.events import EventLog
+from klepa_core.host.tools import ToolRefused
 from klepa_core.notices import EFFECT_SECONDS, NO_ACTION, Notices
 from test_filing_turn import filing_run
 from test_memory_tools import call, turn
@@ -375,7 +376,11 @@ def test_a_later_filing_that_changes_nothing_brings_no_notice(chat):
     says(chat, "make it at 20", ("plan", {"id": concert, "time": "20:00"}))
     chat.clock.now += 5
     extraction, run, _ = running(chat, {"id": concert, "time": "20:00"}, {"id": concert, "text": "Concert, a seat"})
-    ends(chat, extraction, run)
+    with pytest.raises(ToolRefused, match="nobody is told"):
+        ends(chat, extraction, run)
+    chat.conn.execute(
+        "UPDATE filing SET state = 'done', ended_at = ? WHERE extraction_id = ?", (chat.clock.now, extraction)
+    )
     assert told(chat) == []
 
 

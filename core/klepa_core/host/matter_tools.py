@@ -4030,6 +4030,12 @@ def _ask_payment(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return {"status": "will ask" if fresh else "kept: asked with the bill's first reminder while it is open"}
 
 
+NOTHING_FILED = (
+    "you added, closed and moved nothing, so nobody is told this line. If your rules ask for an item you left out, "
+    "plan it now and say so then; where they say to add nothing, answer done"
+)
+
+
 def _say_filed(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     """The filing's own line of what it did, for the person's notice; the last one counts."""
     if caller.filing is None:
@@ -4037,6 +4043,9 @@ def _say_filed(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     line = " ".join(str(params["line"]).split())
     if not line or len(line) > LINE_CHARS:
         raise ToolRefused(f"line: one or two sentences, at most {LINE_CHARS} characters")
+    if box.conn.execute("SELECT 1 FROM filing_effect WHERE filing_id = ?", (caller.filing[0],)).fetchone() is None:
+        _asks_first(box, caller)  # one that is held must do nothing more
+        raise ToolRefused(NOTHING_FILED)  # #1206: it would say to nobody what it left out
     if _files_a_mail(box, caller):
         line = whose.says(_reminders(box).locale, box.conn, caller.filing[1], line)
     box.conn.execute("UPDATE filing SET said = ? WHERE extraction_id = ?", (line, caller.filing[0]))
