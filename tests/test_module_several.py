@@ -106,8 +106,8 @@ async def test_what_the_model_is_told_of_them(stand):
     await stand.link_box("ann")
     part = stand.hub.part("member")
     assert "demo_look(place?: text, new?: true|false)" in part
-    assert "demo_link(address: text, server?: text): Links a further account" in part
-    assert "Klepa then asks for the password and hides it." in part  # #1205: else she warns of sending it
+    assert "demo_link(address: text, server?: text): Links one more" in part
+    assert "Klepa's own message then asks for the password and hides it." in part  # #1205: else she warns of sending it
     assert "demo_unlink():" in part
     assert "takes this one's place" not in part
     assert "ann@example.org" not in part
