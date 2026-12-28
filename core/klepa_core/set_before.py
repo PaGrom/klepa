@@ -290,6 +290,13 @@ def _less(
             if not any(_same_figure(word[0], its) for word in words[first : first + many]):
                 continue
             start, end = _with_its_names(words, first, first + many, one)
+            if start and normalize(words[start][0]) in month_words() and words[start - 1][0][0].isdigit():
+                if not _names_its_day(part, one.fact):  # its hour on another day, which is the plan's own
+                    start += 1
+                else:  # no half of a day stays: the "on 18" of "on 18 January at 9:30"
+                    start -= 1
+                    while start and normalize(words[start - 1][0]) in weekday_words() | _small():
+                        start -= 1
             left = _tidy(part[: words[start].start()], part[words[end - 1].end() :])
             if left != part and not _says_value(left, one, names, about_it):
                 found = found or (start, end)
@@ -305,8 +312,23 @@ def _less(
     else:
         start, end = start if denied is None else denied, end if more is None else more
     left = _tidy(part[: words[start].start()], part[words[end - 1].end() :])
-    stays = _says_something(left) or (denied is None and _says_when(left))
-    return left if stays else "", denied is not None
+    if _says_something(left):
+        return left, denied is not None
+    fact = one.fact
+    a_day = (fact.kind or "").startswith("date") or _says_when(fact.quote if fact.value is None else fact.value)
+    if denied is not None or a_day or not _says_when(left) or _counts_more(left, one):
+        return "", denied is not None
+    if not start:
+        left = part[words[end - 1].end() :].strip(" ,;:-/.")  # "until Monday" is another day than "Monday"
+    return left, False
+
+
+def _counts_more(left: str, one: _Unsaid) -> bool:
+    """A number that is no hour and no day is still there: the "1" of "2 pills at 9 and 1 at 20"."""
+    words = list(_WORD.finditer(_A_DATE.sub(" ", left)))
+    return _is_quantity(one) and any(
+        word[0][0].isdigit() and not (at and normalize(words[at - 1][0]) in day_glue()) for at, word in enumerate(words)
+    )
 
 
 def _is_quantity(one: _Unsaid) -> bool:
