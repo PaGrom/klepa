@@ -258,7 +258,7 @@ def test_the_first_link_of_an_older_core_has_a_mark_too(store):
     assert store.mark("demo", "member", 1).upto == "11.40"
 
 
-def test_schema_67_adds_the_accounts(tmp_path, make_config):
+def test_schema_66_adds_the_accounts(tmp_path, make_config):
     conn = db.connect(tmp_path / "older.db")
     with pytest.MonkeyPatch.context() as older:
         older.setattr(db, "_v66", lambda conn: None)

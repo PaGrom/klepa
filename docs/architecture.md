@@ -3899,7 +3899,7 @@ flowchart LR
     PR --> M["one answer: a part for each account,<br>ids with their account's number"]
 ```
 
-- **Numbers.** What was linked first is number 1, in `keys/modules/<id>/<person>.json` as ever; further ones are `<person>.<n>.json`, with a data folder of their own. A number that worked once is not given again, so an id from an old talk never leads into another mailbox. `module_account` (schema 67) has a row for each; no address and no secret stands there.
+- **Numbers.** What was linked first is number 1, in `keys/modules/<id>/<person>.json` as ever; further ones are `<person>.<n>.json`, with a data folder of their own. A number that worked once is not given again, so an id from an old talk never leads into another mailbox. `module_account` (schema 66) has a row for each; no address and no secret stands there.
 - **Linking.** `<id>_link` stays on offer while there is room. The wait keeps the number its password was stored under, so a password sent twice, or one that is refused, concerns that account alone. An account that is linked already is not linked again.
 - **Calling.** Core puts the number before each id of an answer (not for number 1) and takes it away before the module sees it. Each account is asked with a call's 20 seconds. One that fails or is refused says so in its part, and the others answer. They share the length of one answer and one row of the log.
 - **What the module knows:** its own account, and nothing of the others. The model is told the addresses in the person's own turn; the owner's list of modules says only how many ("Anna (2 accounts)").
