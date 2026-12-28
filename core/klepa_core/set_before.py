@@ -162,7 +162,7 @@ def of_said(
     """All that is asked of a fact again and again, worked out once."""
     said = fact
     full = {of: _days_in_full(getattr(fact, of))[0] for of in ("statement", "quote")}
-    fact = _with_its_date(dataclasses.replace(fact, **full))
+    fact = dataclasses.replace(fact, **full)
     words = tuple(_tellings(text, names) for text in (fact.statement, fact.quote))
     thing = frozenset().union(*(_tellings(name, names) for name in about))
     written = set(_WORD.findall(f"{fact.statement} {fact.quote}"))  # "dentist" may be of the type person
@@ -326,7 +326,9 @@ def _less(
         return left, denied is not None
     fact = one.fact
     a_day = (fact.kind or "").startswith("date") or _says_when(fact.quote if fact.value is None else fact.value)
-    a_day = a_day and not _days_named(left) - {_day_of(fact) or (0, 0)}  # another day is the plan's own
+    own_day = _day_of(fact) or (0, 0)
+    another = {day for _, day in _days_named(left) - {own_day}}  # the plan's own, but in "from 18 to 20 January"
+    a_day = a_day and (not another or (own_day[1] not in another and str(own_day[1]) in _WORD.findall(left)))
     if denied is not None or a_day or not _says_when(left) or _counts_more(left, one):
         return "", denied is not None
     if not start:
@@ -358,19 +360,6 @@ def _with_the_whole_day(words: Sequence[re.Match[str]], start: int, end: int, on
             return start, end
     another = start and low[start] in month_words() and low[start - 1].isdigit()
     return (start + 1 if another else start), end
-
-
-def _with_its_date(fact: Said) -> Said:
-    """A day said without a year is kept with no date beside it ("the dentist is on 18 January"): it is one all the
-    same, when the fact has no number but that day and an hour."""
-    text = f"{fact.statement}\n{fact.quote}"
-    days = _days_named(text)
-    if fact.kind is not None or fact.value is not None or len(days) != 1:
-        return fact
-    [(month, day)] = days
-    if any(not number.hour and number.whole.lstrip("0") != str(day) for number in _found(text)):
-        return fact
-    return dataclasses.replace(fact, kind="date", value=f"--{month:02}-{day:02}")
 
 
 def _days_named(text: str) -> set[tuple[int, int]]:
@@ -554,10 +543,17 @@ def _is_of_it(part: str, one: _Unsaid, names: tuple[str, ...]) -> bool:
 
 def _is_a_limit(part: str, fact: Said) -> bool:
     """ "Pay for swimming by 18 January" says another day than "swimming is on 18 January"."""
-    by = own_words("by")
-    return bool(by & set(_WORD.findall(normalize(part)))) and not by & set(
-        _WORD.findall(normalize(f"{fact.statement} {fact.quote}"))
-    )
+    by, days = own_words("by"), weekday_words() | month_words().keys()
+    if by & set(_WORD.findall(normalize(f"{fact.statement} {fact.quote}"))):
+        return False
+    hours = {number.start for number in _found(part) if number.hour}
+    words = [(normalize(word[0]), word.start()) for word in _WORD.finditer(part)]
+    for at, (word, _) in enumerate(words):
+        if word in by:  # of a day only: "by the 18th" is one, "drop by the dentist on the 18th" is none
+            its, start = next((one for one in words[at + 1 :] if one[0] not in _small()), ("", -1))
+            if its in days or (its[:1].isdigit() and start not in hours):
+                return True
+    return False
 
 
 def _same_number(part: str, number: _Number, one: _Unsaid, about_it: bool, *, one_value: bool) -> bool:
