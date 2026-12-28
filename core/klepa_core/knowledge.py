@@ -17,12 +17,13 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, tzinfo
+from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from . import held, keeping
-from .called import Surnames, member_of, same_across, written_as
+from .called import Surnames, member_of, same_across, sounds, written_as
 from .db import transaction
 from .events import EventLog
 from .locale import birth_words, month_words
@@ -172,6 +173,9 @@ def _places(words: str, text: str) -> list[int]:
     return [found.start() for found in re.finditer(re.escape(words), text)]
 
 
+SHOWN_AT_MOST = 500  # facts whose other wording a run was shown: those of turns long over go first
+
+
 class KeptOf(NamedTuple):
     """What a person keeps to themselves of their own message (`Knowledge.kept_of`)."""
 
@@ -215,6 +219,7 @@ class Remembered:
     status: Status
     key: str
     version: int
+    beside: str | None = None  # what the answer, or the reading, has of the same value and place (#1123)
 
 
 def _iso_date(value: str | None) -> bool:
@@ -544,6 +549,8 @@ class Knowledge:
         self.journal: PrivacyJournal | None = None  # set by the app: a person's hides go into the privacy journal
         self.forgetting: Forgetting | None = None  # #627: what the members' notes say of a forgotten thing
         self.events = events
+        # #1123: by the run and its own fact, the other's that it was shown, and in which words of its own
+        self._shown: dict[tuple[str, str], tuple[str, str, str]] = {}
         self.members: Sequence[str] = ()  # the names the family's members have in Klepa (#1058)
         # by that name, the surnames Telegram gave for them: a paper calls them by their full name
         self.surnames: Callable[[], Mapping[str, Collection[str]]] = dict
@@ -626,14 +633,9 @@ class Knowledge:
                     "ORDER BY id DESC LIMIT 1",
                     (json.dumps(things.meant), field_kind, space),
                 ).fetchone()
-            twins = []
+            twin = None
             if entity_id is not None and isinstance(source, RecordSource) and as_said.value is not None:
-                twins = self._same_of_the_page(source, space, as_said, str(entity or ""), current, reading)
-            if twins and not reading:  # #1123: the paper was read before the answer: nothing new
-                self.conn.execute(  # and theirs too: no new text of the paper takes it away (`retire_extracted`)
-                    "UPDATE extraction_fact SET created = 0 WHERE fact_key = ?", (twins[0]["key"],)
-                )
-                return told("same", str(twins[0]["key"]), int(twins[0]["version"]))
+                twin = self._same_of_the_page(source, space, as_said, str(entity or ""), current, reading)
             equal = current is not None and (
                 _value_key(current["field_value"], field_kind) == _value_key(field_value, field_kind)
                 or _same_day(str(current["field_value"] or ""), str(field_value or ""), repeat or current["repeat"])
@@ -660,8 +662,9 @@ class Knowledge:
                     version = self._kept_again(
                         str(current["key"]), space, source, quote, person, run_id, call_id, asked
                     )
-                    self._join(twins, int(current["id"]), str(current["key"]), version)
-                    return told("same", str(current["key"]), version)
+                    if twin is not None and self._said_once_more(run_id, str(current["key"]), twin, as_said):
+                        return told("same", *self._join(str(current["key"]), str(twin["key"]), reading))
+                    return self._show(told("same", str(current["key"]), version), twin, run_id, as_said)
             if current is not None and status == "extracted" and current["status"] == "confirmed":
                 known = self.conn.execute(  # the final review's I6: the same conflict once
                     "SELECT key, version, field_value FROM fact WHERE conflict_with = ? AND superseded_by IS NULL "
@@ -687,9 +690,6 @@ class Knowledge:
                 return told("older", str(current["key"]), int(current["version"]))
             result: Status = "remembered"
             key, version, conflict = uuid.uuid4().hex[:16], 1, None
-            if current is None and twins:  # #1123: the answer's fact, in the reading's words; its id holds
-                key, version, result = str(twins[0]["key"]), int(twins[0]["version"]) + 1, "same"
-                repeat, by_core = repeat or twins[0]["repeat"], bool(twins[0]["by_core"])
             if current is not None:
                 if status == "extracted" and current["status"] == "confirmed":
                     conflict, result = int(current["id"]), "conflict"
@@ -723,10 +723,10 @@ class Knowledge:
                     "UPDATE fact SET superseded_by = ? WHERE conflict_with = ? AND superseded_by IS NULL",
                     (row, current["id"]),
                 )
-            if result != "conflict":
-                self._join(twins, row, key, version)
             self.events.log("memory_fact", {"key": key, "version": version, "status": result})
             done = told(result, key, version)
+            if result != "conflict":
+                done = self._show(done, twin, run_id, as_said)
         if (  # stage 4b part 2: a reminder bound to this deadline asks its creator, once this is committed
             self.date_changed is not None
             and current is not None
@@ -742,13 +742,12 @@ class Knowledge:
 
     def _same_of_the_page(
         self, source: RecordSource, space: str, said: Said, about: str, current: sqlite3.Row | None, reading: bool
-    ) -> list[sqlite3.Row]:
+    ) -> sqlite3.Row | None:
         """#1123: a paper sent into the chat is remembered from by the answer and by its reading, each calling the thing
         and the field its own way. What the other of the two has from the same place of the page: the same value of the
         same kind, where the two quotes meet, and the very same quote for a small number, for that comes twice in a
-        sentence. Two facts of one reading, or of one answer, are two; so are those of two members."""
-        if not reading and current is not None:  # it has a value to renew
-            return []
+        sentence. Of several, the one in the nearest words. Two facts of one reading, or of one answer, are two; so are
+        those of two members."""
         found = []
         for row in self.conn.execute(
             "SELECT f.*, e.name AS about, EXISTS (SELECT 1 FROM extraction_fact n JOIN extraction x "
@@ -764,19 +763,53 @@ class Knowledge:
             whose = {self.member_called(name) for name in (about, str(row["about"]))} - {None}
             if bool(row["was_read"]) != reading and len(whose) < 2 and _one_of_a_place(said, its, source.text):
                 found.append(row)
-        return found
+        near = SequenceMatcher(b=" ".join(sounds(said.statement)), autojunk=False)
 
-    def _join(self, twins: Sequence[sqlite3.Row], row: int, key: str, version: int) -> None:
-        """These facts are this one now, in the caller's transaction: what hung on them hangs on it."""
-        for twin in twins:
-            self.conn.execute("UPDATE fact SET superseded_by = ? WHERE id = ?", (row, twin["id"]))
-            if twin["key"] != key:
-                self.conn.execute(
-                    "UPDATE item SET fact_key = ?, fact_version = ? WHERE fact_key = ?", (key, version, twin["key"])
-                )
-                keeping.joined(self.conn, str(twin["key"]), key)
-                keeping.journalled(self.conn, self.journal)
-            self.events.log("memory_joined", {"key": twin["key"], "into": key})
+        def nearness(row: sqlite3.Row) -> float:
+            near.set_seq1(" ".join(sounds(str(row["statement"]))))
+            return near.ratio()
+
+        return max(found, key=nearness, default=None)
+
+    def _show(self, done: Remembered, twin: sqlite3.Row | None, run_id: str | None, said: Said) -> Remembered:
+        """Both are stored, and who came second sees the other's words: whether one date means two things is not in the
+        words Core can compare."""
+        if twin is None or run_id is None:
+            return done
+        while len(self._shown) >= SHOWN_AT_MOST:
+            del self._shown[next(iter(self._shown))]
+        self._shown[run_id, done.key] = (str(twin["key"]), said.statement, said.quote)
+        return replace(done, beside=str(twin["statement"]))
+
+    def _said_once_more(self, run_id: str | None, key: str, twin: sqlite3.Row, said: Said) -> bool:
+        """The same run says the same again after it was shown this one: they are one."""
+        shown = None if run_id is None else self._shown.get((run_id, key))
+        return shown == (str(twin["key"]), said.statement, said.quote)
+
+    def shown_to(self, run_id: str | None) -> int:
+        """How many facts this run may say once more: that is no new one."""
+        return sum(run == run_id for run, _ in self._shown)
+
+    def _join(self, mine: str, its: str, reading: bool) -> tuple[str, int]:
+        """The two facts are one from here, in the caller's transaction, and what hung on either hangs on it: the one
+        that the family had before this paper, else the reading's, for it names things as the family knows them."""
+        one, other = (
+            self.conn.execute("SELECT * FROM fact WHERE key = ? AND superseded_by IS NULL", (key,)).fetchone()
+            for key in ((mine, its) if reading else (its, mine))
+        )
+        if other["version"] > one["version"]:
+            one, other = other, one
+        key, version = str(one["key"]), int(one["version"])
+        self.conn.execute("UPDATE fact SET superseded_by = ? WHERE id = ?", (one["id"], other["id"]))
+        self.conn.execute(
+            "UPDATE item SET fact_key = ?, fact_version = ? WHERE fact_key = ?", (key, version, other["key"])
+        )
+        # the answer's too: no new text of the paper takes it away (`retire_extracted`)
+        self.conn.execute("UPDATE extraction_fact SET created = 0 WHERE fact_key = ?", (key,))
+        keeping.joined(self.conn, str(other["key"]), key)
+        keeping.journalled(self.conn, self.journal)
+        self.events.log("memory_joined", {"key": other["key"], "into": key})
+        return key, version
 
     def key_now(self, key: str) -> str:
         """The key this fact has now: one that was joined to another (#1123) is that other."""

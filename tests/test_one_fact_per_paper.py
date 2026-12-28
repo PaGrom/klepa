@@ -1,5 +1,6 @@
 """#1123: a paper sent into the chat is remembered from twice, by the answer and by the background reading, each in its
-own words. One value at one place of a paper is one fact, whichever of the two came first, and its reminders hold."""
+own words. Whoever comes second is stored, and told what the other has of that value and place: said once more, the two
+become one with their reminders; else both stay, for one date may mean two things."""
 
 from datetime import date
 
@@ -34,20 +35,31 @@ def talk(mem):  # noqa: F811
     turn(mem, OWNER, "run-1", "here is a paper", 10)
     read_document(mem[0], "old", text=OLD)
     read_document(mem[0], "new", text=NEW)
+    read_document(mem[0], "lease", text="Lease. The lease starts and the first rent is due on 01.01.2027. Keep it.")
     mem[0].conn.execute("UPDATE evidence SET received_at = '2026-01-01T10:00:00Z' WHERE id = 'old'")
     mem[0].conn.execute("UPDATE evidence SET received_at = '2026-12-01T10:00:00Z' WHERE id = 'new'")
     return mem
 
 
-def said(mem, *facts, record="new", run_id="run-1", **more):  # noqa: F811
-    """The answer in the chat remembers these from the paper."""
-    return [call(mem, "remember", fact | {"record": record} | more, run_id=run_id) for fact in facts]
+def said(mem, *facts, record="new", run_id="run-1", one=True, **more):  # noqa: F811
+    """The answer in the chat remembers these from the paper. `one`: it says that what it is shown is the same."""
+    answers = []
+    for fact in facts:
+        answer = call(mem, "remember", fact | {"record": record} | more, run_id=run_id)
+        if one and "beside" in answer:
+            answer = call(mem, "remember", fact | {"record": record} | more, run_id=run_id)
+        answers.append(answer)
+    return answers
 
 
-def read(mem, *facts, record="new", space="shared", number=1):  # noqa: F811
+def read(mem, *facts, record="new", space="shared", number=1, one=True):  # noqa: F811
+    """The reading remembers these. `one`: whether, or for which of them, it says that what it is shown is the same."""
     box, run = mem[0], f"ext-{record}-{number}"
     reading = extraction_run(box.conn, record, space, run_id=run, text_hash=f"h{number}")
     answers = [answered(box, record, call=f"c{at}", run=run, **fact) for at, fact in enumerate(facts)]
+    for at, answer in enumerate(answers):
+        if "beside" in answer and (one is True or (one is not False and at == one)):
+            answers[at] = answered(box, record, call=f"again{at}", run=run, **facts[at])
     keep = {row[0] for row in box.conn.execute("SELECT fact_key FROM extraction_fact WHERE extraction_id = ?",
                                                (reading,))}  # fmt: skip
     box.knowledge.retire_extracted(record, keep, reading)
@@ -73,17 +85,103 @@ def fact_of(mem, item):  # noqa: F811
     return tuple(mem[0].conn.execute("SELECT fact_key, fact_version FROM item WHERE id = ?", (item,)).fetchone())
 
 
+RENT = {"statement": "The first rent is due on 2027-01-01", "about": "lease", "field": "date", "what": "first rent",
+        "quote": "the first rent is due on 01.01.2027", "value": "2027-01-01"}  # fmt: skip
+START = {"statement": "The lease starts on 2027-01-01", "about": "lease of the flat", "field": "date", "what": "start",
+         "quote": "The lease starts and the first rent is due on 01.01.2027", "value": "2027-01-01"}  # fmt: skip
+
+
+def leads_to(mem, fact):  # noqa: F811
+    return "fact:" + mem[0].knowledge.key_now(fact["fact"].removeprefix("fact:"))
+
+
 BOTH = [
     ("Nora Winter's passport", "id:passport number", "550199"),
     ("Nora Winter's passport", "date:expiry", "2036-12-20"),
 ]
 
 
-def test_the_reading_takes_over_what_the_answer_remembered(talk):
+def test_the_reading_and_the_answer_are_one(talk):
     first = said(talk, SAID, SAID_DAY)
+    item = item_on(talk, first[1])
     second = read(talk, READ, READ_DAY)
     assert now(talk) == BOTH
-    assert [one["fact"] for one in second] == [one["fact"] for one in first]  # its id and what hangs on it hold
+    assert [leads_to(talk, one) for one in first] == [one["fact"] for one in second]
+    assert fact_of(talk, item) == (second[1]["fact"].removeprefix("fact:"), second[1]["version"])
+
+
+def test_who_comes_second_is_shown_what_the_other_has(talk):
+    said(talk, SAID)
+    [done] = read(talk, READ, one=False)
+    assert done["status"] == "remembered"
+    assert SAID["statement"] in done["beside"]
+    assert len(now(talk)) == 2
+
+
+@pytest.mark.parametrize("answer_first", [True, False])
+def test_one_date_with_two_meanings_stays_two(talk, answer_first):
+    """Nothing is lost while nobody says that they are the same, and the reminder stays on its own."""
+    said_first = said(talk, RENT, record="lease", one=False) if answer_first else []
+    began = read(talk, START, record="lease", one=False)
+    [rent] = said_first or said(talk, RENT, record="lease", one=False)
+    item = item_on(talk, rent, "2027-01-01")
+    assert sorted(now(talk)) == [("lease", "date:first rent", "2027-01-01"), ("lease of the flat", "date:start",
+                                                                             "2027-01-01")]  # fmt: skip
+    shown = (began if answer_first else [rent])[0]["beside"]
+    assert (RENT if answer_first else START)["statement"] in shown
+    assert fact_of(talk, item) == (rent["fact"].removeprefix("fact:"), rent["version"])
+
+
+def test_of_two_facts_of_the_reading_the_right_one_is_joined(talk):
+    [rent] = said(talk, RENT, record="lease")
+    item = item_on(talk, rent, "2027-01-01")
+    due = RENT | {"about": "lease of the flat", "what": "rent due", "statement": "Rent is first due on 2027-01-01"}
+    start, first = read(talk, START, due, record="lease", one=1)
+    assert "beside" in start
+    assert "beside" not in first
+    assert sorted(row[1] for row in now(talk)) == ["date:rent due", "date:start"]
+    assert fact_of(talk, item) == (first["fact"].removeprefix("fact:"), first["version"])
+
+
+def test_of_two_facts_of_the_answer_the_nearer_is_shown(talk):
+    said(talk, RENT, START | {"about": "lease"}, record="lease")
+    [done] = read(talk, RENT | {"about": "lease of the flat"}, record="lease", one=False)
+    assert RENT["statement"] in done["beside"]
+    assert START["statement"] not in done["beside"]
+
+
+def test_another_run_that_says_it_again_is_asked_again(talk):
+    """A reading tried anew has not seen what the one before it was shown."""
+    said(talk, SAID)
+    read(talk, READ, one=False)
+    [done] = read(talk, READ, number=2, one=False)
+    assert "beside" in done
+    assert len(now(talk)) == 2
+
+
+def test_other_words_for_the_value_are_no_yes(talk):
+    said(talk, SAID)
+    read(talk, READ, READ | {"statement": "550199 is on the first page"}, one=False)
+    assert len(now(talk)) == 2
+
+
+def test_the_thing_the_family_had_stays_whoever_renewed_it(talk):
+    """The answer renewed the older passport, the reading called it something new."""
+    was = {"statement": "The number is 550144", "quote": "Passport number 550144", "value": "550144"}
+    [old] = said(talk, SAID | was, record="old")
+    assert said(talk, SAID)[0]["status"] == "updated"
+    [done] = read(talk, READ)
+    assert done["fact"] == old["fact"]
+    assert now(talk) == [("new passport of Nora", "id", "550199")]
+    read(talk, READ_DAY, number=2)
+    assert len(now(talk)) == 2
+
+
+def test_to_say_it_once_more_does_not_count_against_the_most_facts(talk, monkeypatch):
+    monkeypatch.setattr("klepa_core.host.tools.EXTRACT_FACTS", 2)
+    said(talk, SAID, SAID_DAY)
+    read(talk, READ, READ_DAY)
+    assert now(talk) == BOTH
 
 
 def test_the_answer_after_the_reading_finds_it_known(talk):
@@ -99,7 +197,7 @@ def test_a_renewal_takes_the_answers_fact_and_its_reminder_along(talk):
     [first] = said(talk, SAID_DAY)
     item = item_on(talk, first)
     [done] = read(talk, READ_DAY)
-    assert (done["status"], done["fact"]) == ("updated", old["fact"])
+    assert (done["status"], done["fact"]) == ("same", old["fact"])
     assert now(talk) == BOTH[1:]
     assert fact_of(talk, item) == (old["fact"].removeprefix("fact:"), done["version"])
 
@@ -202,10 +300,10 @@ def test_of_a_private_paper_it_is_one_and_stays_kept(talk):
     read_document(talk[0], "mine", private=True, text=NEW)
     [first] = said(talk, SAID, record="mine", private=True)
     [done] = read(talk, READ, record="mine", space="personal:owner")
-    assert done["fact"] == first["fact"]
+    assert leads_to(talk, first) == done["fact"]
     assert now(talk) == BOTH[:1]
     kept = talk[0].conn.execute("SELECT fact_key FROM keeping WHERE until IS NULL").fetchall()
-    assert [row[0] for row in kept] == [first["fact"].removeprefix("fact:")]
+    assert [row[0] for row in kept] == [done["fact"].removeprefix("fact:")]
 
 
 def test_a_renewal_of_a_private_paper_keeps_it_kept(talk):

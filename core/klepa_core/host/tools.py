@@ -115,6 +115,11 @@ READ_LATER = (
     "then. You saw it: answer from what view_page showed, and never tell the person it is not read. A reminder for "
     "a deadline on it: remind without fact"
 )
+# #1123: to the turn, or the reading, that remembers a value of a paper second
+BESIDE = (
+    'of this very value there is already: "{said}". Is that the same fact in other words, call remember once more '
+    "exactly as now, and the two become one. Does either say anything else, leave it so: both stay"
+)
 EXTRACT_FACTS = 30  # stage 3b: the facts one extraction's turn may remember
 READER_ONLY = ("save_text",)  # what no person's turn may call: only a reading writes a page's text
 # What a person's turn writes or sends: done once for a message, however many runs answer it (1b-2b, spec 7 review N3)
@@ -429,7 +434,8 @@ class ToolBox:
                 or (name == "remember" and checked.get("record") != record)
             ):
                 raise ToolRefused("an extraction may only read its own record and remember from it")
-            if name == "remember" and self._remembered(caller.run_id) > EXTRACT_FACTS:
+            once_more = 0 if self.knowledge is None else self.knowledge.shown_to(caller.run_id)  # #1123
+            if name == "remember" and self._remembered(caller.run_id) - once_more > EXTRACT_FACTS:
                 raise ToolRefused(f"an extraction remembers at most {EXTRACT_FACTS} facts: that is all, finish")
             result = tool.run(self, caller, checked)
             if name == "remember" and isinstance(result, dict) and isinstance(result.get("fact"), str):
@@ -1687,6 +1693,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "version": done.version,
         "space": "shared" if space == "shared" else "personal",
     }
+    if done.beside is not None:
+        answer["beside"] = BESIDE.format(said=done.beside)
     if done.status == "forgotten" and not caller.background:
         answer["say"] = FORGOTTEN_BEFORE.format(said=knowledge.said(done.key)[0].statement)
     if done.status == "conflict":
