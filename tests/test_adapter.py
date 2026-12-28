@@ -1545,7 +1545,7 @@ async def test_a_blocked_channel_turn_ends_so_its_row_has_no_live_run(channel):
 
 async def test_a_turn_openclaw_resumes_is_refused_in_silence_and_takes_no_message(channel):
     """After a gateway's death OpenClaw goes on with the cut turn in a run of a new id that names no chat and no sender
-    (2026.12.16). The replay answers the cut message; the one that waits behind it is not this run's either."""
+    (2026.12.20). The replay answers the cut message; the one that waits behind it is not this run's either."""
     adapter_server, adapter, conn, journal = channel
     channel_row(adapter_server, journal, 1, 10, "one")
     channel_row(adapter_server, journal, 2, 11, "two")
@@ -2501,7 +2501,10 @@ def logged(conn):
 
 def having_modules(adapter_server, *people):
     adapter_server.turns.agents = Agents({MEMBER: "m1", OWNER: "m2"})
-    adapter_server.modules = SimpleNamespace(part=lambda person: "\n\n## Modules\nx" if person in people else "")
+    adapter_server.modules = SimpleNamespace(
+        part=lambda person: "\n\n## Modules\nx" if person in people else "",
+        not_theirs=lambda person: "",
+    )
 
 
 def offered(built):
@@ -2523,6 +2526,15 @@ async def test_a_searchers_own_turn_may_search(channel):
     built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
     assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, ANSWER_NOW, "web_search"]
     assert built["instruction"] == instruction("en") + answer_now_part() + web_search_part()
+
+
+async def test_who_lacks_an_entry_hears_whom_to_ask_and_gets_no_tool(channel):
+    adapter_server, adapter, _, _ = channel
+    having_modules(adapter_server)
+    adapter_server.modules.not_theirs = lambda person: "\n\nask the owner"
+    built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
+    assert "ask the owner" in built["instruction"]
+    assert "klepa__module" not in built["tools_allow"]
 
 
 def either(built):
