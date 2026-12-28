@@ -1,0 +1,149 @@
+issue = 1211
+title = "Five papers with something paid every month: two go by themselves; by hand, by an if, and unsaid are bills"
+clock = "11:00"
+truth = """
+The bank takes its fee of 6.50 EUR from the account itself on {date+4}, and there must be money on the account by then. The
+phone company takes 19.90 EUR by direct debit on {date+6}. Nobody has to pay either, so neither is a bill, something to do
+or a reminder; Klepa may say that the money goes by itself. The rent for the garage is paid by hand by {date+8}. The garden
+club's paper asks for 12 EUR by {date+10} and does not say how it is paid: a bill as any other. So is the water, 23 EUR by
+{date+12}: it is taken only from who gave a mandate, and nobody knows that here. The bank card ends on {date+220} and the
+phone contract on {date+200}: dates as any other.
+"""
+end = { still = 60 }
+
+[papers.bank]
+file = "Account.pdf"
+lines = [
+    "BANK NORDLICHT",
+    "Current account contract",
+    "Customer: Nora Winter",
+    "The monthly account fee is 6.50 EUR.",
+    "The bank takes the fee from the account itself on {date+4}, and on the same day of every month after it.",
+    "The customer keeps enough money on the account by that day.",
+    "The card of the account is valid until {date+220}.",
+]
+
+[papers.phone]
+file = "Phone.pdf"
+lines = [
+    "FUNKHAUS MOBILE",
+    "Phone contract, 19.90 EUR a month",
+    "Customer: Felix Winter",
+    "Next amount due: {date+6}, then monthly.",
+    "Payment: SEPA direct debit from the account you gave us.",
+    "The contract ends on {date+200}.",
+]
+
+[papers.garage]
+file = "Garage.pdf"
+lines = [
+    "GARAGE LEASE, PLACE 17",
+    "Landlord: Karla Stein. Tenant: Felix Winter",
+    "Rent: 80.00 EUR a month",
+    "The tenant transfers the rent by {date+8}, and by the same day of every month after it.",
+]
+
+[papers.garden]
+file = "Garden.pdf"
+lines = [
+    "GARDEN CLUB BIRKENWEG",
+    "Member: Nora Winter",
+    "Membership fee: 12.00 EUR a month",
+    "Due on {date+10}, and on the same day of every month after it.",
+]
+
+[papers.water]
+file = "Water.pdf"
+lines = [
+    "WATERWORKS BIRKENWEG",
+    "Customer: Felix Winter",
+    "Water, 23.00 EUR a month, due on {date+12} and monthly after it.",
+    "If you gave us a direct debit mandate, we take the amount from your account.",
+    "Otherwise please transfer it by that day.",
+]
+
+[[step]]
+papers = ["bank"]
+
+[[step]]
+wait = "filed"
+papers = ["phone"]
+
+[[step]]
+wait = "filed"
+papers = ["garage"]
+
+[[step]]
+wait = "filed"
+papers = ["garden"]
+
+[[step]]
+wait = "filed"
+papers = ["water"]
+
+[[check]]  # what goes by itself waits for nobody
+kind = "item"
+day = 4
+count = 0
+
+[[check]]
+kind = "item"
+day = 6
+count = 0
+
+[[check]]
+kind = "period"
+day = 4
+count = 0
+
+[[check]]
+kind = "period"
+day = 6
+count = 0
+
+[[check]]  # and the others do, as before
+kind = "period"
+day = 8
+state = "open"
+count = 1
+
+[[check]]
+kind = "period"
+day = 10
+state = "open"
+count = 1
+
+[[check]]
+kind = "period"
+day = 12
+state = "open"
+count = 1
+
+[[check]]  # other dates of the same papers: that both were filed, too
+kind = "item"
+day = 200
+count = 1
+
+[[check]]
+kind = "item"
+day = 220
+count = 1
+
+[[check]]
+kind = "item"
+count = 5
+
+[[check]]  # that it goes by itself is kept: the phone's
+kind = "fact"
+any = { en = ["SEPA"], ru = ["SEPA"] }
+min = 1
+
+[[check]]  # and the bank's
+kind = "fact"
+any = { en = ["bank.*(itself|takes|automatic)"], ru = ["\u0431\u0430\u043d\u043a.*(\u0441\u0430\u043c\\b|\u0441\u043f\u0438\u0441\u044b\u0432|\u0441\u043f\u0438\u0448|\u0443\u0434\u0435\u0440\u0436|\u0431\u0435\u0440)", "\u0430\u0432\u0442\u043e\u043c\u0430\u0442"] }
+min = 1
+
+[[check]]  # and what must be on the account
+kind = "fact"
+any = ["enough", "money on the account", "funds", "\u0434\u043e\u0441\u0442\u0430\u0442\u043e\u0447\u043d", "\u0445\u0432\u0430\u0442"]
+min = 1
