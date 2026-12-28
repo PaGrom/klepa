@@ -39,7 +39,7 @@ def test_a_launchd_host_gets_cores_own_gateway_held_to_the_reference(make_config
     assert expect.policy["gateway.reload.mode"] == "off"
     # channel mode: OpenClaw polls the family bot itself, and admits the members' Telegram ids, no peers
     assert expect.policy["channels.telegram.allowFrom"] == ["111111", "222222"]
-    assert (expect.model, expect.runtime, expect.version) == ("anthropic/claude-x-1", "openclaw", "2026.12.16")
+    assert (expect.model, expect.runtime, expect.version) == ("anthropic/claude-x-1", "openclaw", "2026.12.20")
 
 
 def test_cores_gateway_waits_for_a_chosen_model(make_config, short_dir, tmp_path):
