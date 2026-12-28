@@ -1341,7 +1341,7 @@ class Reminders:
                 continue
             if matters.item_visible(self.conn, who, item) and not self._untold(int(item["id"]), who):
                 stamp = int(self.clock() * 1000)  # dropped and brought back again: told each time
-                told = self._named_to(who, item, str(item["text"]))
+                told = self.named_to(who, item, str(item["text"]))
                 text = self.locale.text(key).format(who=self._name(person), text=told)
                 self.outbox.enqueue_text(f"bill_{what}:{item['id']}:{who}:{stamp}", member.telegram_id, text)
 
@@ -1385,7 +1385,7 @@ class Reminders:
                 if row["next_due"] is not None and author in (row["created_by"], *json.loads(row["recipients"]))
             ]
             who = self._name(person)
-            name = self._named_to(author, before if called == before["text"] else after, called)
+            name = self.named_to(author, before if called == before["text"] else after, called)
             if seen and still:
                 text = self.locale.text("reminder_changed_by").format(
                     who=who, text=name, when=self.when(self._local(min(still)))
@@ -2514,10 +2514,14 @@ class Reminders:
         """Its words for this person, without what was forgotten or is kept from them since (#1153)."""
         return Unsaid(self.conn, person, self.clock()).reminder(row)
 
-    def _named_to(self, person: str, item: sqlite3.Row, called: str) -> str:
+    def named_to(self, person: str, item: sqlite3.Row, called: str) -> str:
         """The same of a plan's words, for a line about it."""
         told = Unsaid(self.conn, person, self.clock()).item({**dict(item), "text": called})
         return told or self.locale.text("plan_no_words")
+
+    def says_more(self, person: str, line: str, at: float) -> bool:
+        """Whether a line written of a document at that time says what this person is not told any more (#1153)."""
+        return Unsaid(self.conn, person, self.clock()).left(line, at, paper=True) != line
 
     def _thing(self, row: sqlite3.Row, firing: int) -> dict[str, str | None] | None:
         """When the thing of a firing is, which is often not when its reminder comes (#725): its day, the last day of a
