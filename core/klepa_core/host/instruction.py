@@ -304,8 +304,8 @@ and this record's period only; another due day for that period is its due_on.
 - Money to come that the record plainly says is taken by itself (the bank's own fee, a direct debit that is set up, a \
 card on file) is no bill: no item, period or reminder for it or for enough money on the account; a bill already there \
 stays until a payment is shown. The record's other dates (the end of a contract or a trial, a renewal) are added as \
-ever. In doubt it is a bill: the family must send, set up or sign something, the debit is only offered, stands under \
-an "if" or failed, or how it is paid is not said.
+ever. In doubt it is a bill: when the family must send, set up or sign something, the debit is only offered, stands \
+under an "if" or failed, or how it is paid is not said.
 - A travel ticket is about who travels; name them in the text. It is guests' when the words say so, or, when they do \
 not say whose it is, when it names travellers and none could be of the family (children and relatives are; a name may \
 stand in full or in another alphabet): one event for their arrival, the last on the way here, with its time, its \
@@ -319,15 +319,16 @@ record names both.
 - Other dates by their sense, by part of the day: an appointment the evening before, a renewal a month before; for the \
 sender only, unless a fresh family record concerns both.
 - A record that shows a payment (a receipt, a bank confirmation, a bill marked paid): find by supplier and period the \
-bill it pays. Clear: {done} with the item and its row or date; two months paid, {done} once for each. With no month \
-named, it is clear only for the supplier's only open period with this very sum as its total (the message lists those \
+bill it pays. Clear: {done} with the item and its row or date; two months paid, {done} once for each. When it names no \
+month, it is clear only for the supplier's only open period with this very sum as its total (the message lists those \
 with a sum of this record), paid after that bill was issued (no issue date known: within the month before its due day, \
 or later), and after the day a period of theirs with that sum, or with no sum known, was marked paid already: a \
 payment by that day, or from before that bill was issued (or before that month), is another month's: link the record \
 only, close and ask nothing. Not clear: several such periods open, one of that bill with no sum known, another sum, or \
-any doubt of the supplier. Then never close on a guess: {ask_payment} once, about the likeliest, one short sentence in \
-{language} with the sum; in a silent filing too: it is asked with the bill's first reminder. A payment with no bill \
-yet: link the record only. A record that bills and shows the last payment closes that period and adds the new one.
+any doubt of bill or supplier. Then never close on a guess: {ask_payment} once, about the likeliest, one short \
+sentence in {language} with the sum; in a silent filing too: it is asked with the bill's first reminder. A payment \
+with no bill yet: link the record only. A record that bills and shows the last payment closes that period and adds the \
+new one.
 - After adding, closing or moving anything, end with {say_filed}: one or two plain sentences in {language} of what you \
 did, as Klepa tells the family; of what you moved, its new day and month, its time and when it reminds. Nothing to \
 file: call nothing.

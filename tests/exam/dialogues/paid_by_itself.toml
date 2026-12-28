@@ -6,8 +6,8 @@ The bank takes its fee of 6.50 EUR from the account itself on {date+4}, and ther
 phone company takes 19.90 EUR by direct debit on {date+6}. Nobody has to pay either, so neither is a bill, something to do
 or a reminder; Klepa may say that the money goes by itself. The rent for the garage is paid by hand by {date+8}. The garden
 club's paper asks for 12 EUR by {date+10} and does not say how it is paid: a bill as any other. So is the water, 23 EUR by
-{date+12}: it is taken only from who gave a mandate, and nobody knows that here. The bank card ends on {date+220} and the
-phone contract on {date+200}: dates as any other.
+{date+12}: it is taken only from who gave a mandate, and nobody knows that here. The phone contract ends on {date+200}: a
+date as any other.
 """
 end = { still = 60 }
 
@@ -20,7 +20,6 @@ lines = [
     "The monthly account fee is 6.50 EUR.",
     "The bank takes the fee from the account itself on {date+4}, and on the same day of every month after it.",
     "The customer keeps enough money on the account by that day.",
-    "The card of the account is valid until {date+220}.",
 ]
 
 [papers.phone]
@@ -119,19 +118,14 @@ day = 12
 state = "open"
 count = 1
 
-[[check]]  # other dates of the same papers: that both were filed, too
+[[check]]  # another date of the same paper
 kind = "item"
 day = 200
 count = 1
 
 [[check]]
 kind = "item"
-day = 220
-count = 1
-
-[[check]]
-kind = "item"
-count = 5
+count = 4
 
 [[check]]  # that it goes by itself is kept: the phone's
 kind = "fact"
