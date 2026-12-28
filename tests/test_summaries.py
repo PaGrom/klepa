@@ -611,9 +611,11 @@ def test_a_thing_keeps_its_place_to_the_end_of_the_week(core_db):
     assert [ident for ident, _ in asked(week, date(2027, 1, 15))] == [f"f{dog}", f"e{ferns}@2027-01-17"]
 
 
-def test_a_repeat_stands_at_its_own_time_not_at_an_earlier_reminders(wk):
+@pytest.mark.parametrize("reminders", [("16:00",), ("16:00", "18:00")])
+def test_a_repeat_stands_at_its_own_time_not_at_an_earlier_reminders(wk, reminders):
     made = item(wk.conn, "gym", day="2027-01-11", rule={"kind": "weekly", "weekdays": [0, 4]}, at="18:00")
-    remind(wk.conn, made, "16:00")
+    for at in reminders:
+        remind(wk.conn, made, at)
     assert [at for _, at in asked(wk)] == ["18:00", "18:00"]
 
 

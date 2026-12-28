@@ -238,7 +238,7 @@ class Week:
             monday = self.monday_start(start)  # by the whole week, so that a thing keeps its place to its end
             of_week = len(self._days(rule, first, monday, end, last))
             if by_day and of_week <= FEW_DAYS:
-                at = times[0] if times else None
+                at = str(row["at_time"]) if row["at_time"] else times[0] if times else None
                 return [WeekItem(f"e{ident}@{day.isoformat()}", "event", day, at, text, times=times) for day in days]
             weekdays = _weekdays(rule, first) if (_weekly(rule) or rule.kind == "weekly") and not _daily(rule) else ()
             every = 0 if weekdays or _daily(rule) else rule.every
