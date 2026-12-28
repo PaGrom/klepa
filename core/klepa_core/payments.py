@@ -12,6 +12,7 @@ from datetime import date, timedelta
 from typing import NamedTuple
 
 from .knowledge import of_its_record
+from .papers import of_a_mail
 
 # an open period of a bill Klepa reminds of (`nudge`), its thing not closed
 _OPEN = (
@@ -56,6 +57,13 @@ def _numbers(text: str) -> dict[str, bool]:
         if one != "0":
             found[one] = found.get(one, False) or money
     return found
+
+
+def sum_in(text: str, given: str) -> bool:
+    """`given` is one sum of money and nothing else, and the text has its number."""
+    [*numbers] = _numbers(given).items()
+    left = re.sub(_CURRENCY, "", _NUMBER.sub("", given))
+    return len(numbers) == 1 and numbers[0][1] and not left.strip() and numbers[0][0] in _numbers(text)
 
 
 def sums(conn: sqlite3.Connection, records: Collection[str]) -> dict[str, set[str]]:
@@ -200,4 +208,5 @@ def may_pay(conn: sqlite3.Connection, record: str, spaces: Collection[str]) -> l
         row = open_period(conn, int(doubt["row_id"]))
         if row is not None and doubt["record_space"] in spaces:
             found.setdefault(int(row["period"]), Match(row, str(doubt["record"]), ()))
+    found = {period: one for period, one in found.items() if not of_a_mail(conn, one.record)}  # #986: only asked about
     return sorted(found.values(), key=lambda one: (str(one.row["due_on"]), int(one.row["period"])))

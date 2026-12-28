@@ -33,7 +33,7 @@ from typing import Any
 
 import aiohttp
 
-from .. import macos
+from .. import macos, rounds
 from ..instance import GENERIC_COMMAND
 from ..keys import KeyFileError, ensure_private_dir
 from . import runtime as rt
@@ -246,9 +246,10 @@ def _message(line: str) -> str:
 
 def _core_tools() -> bytes:
     """Core's tools as the gateway lists them."""
-    from .tools import specs
+    from .round_tools import ROUND_TOOLS
+    from .tools import TOOLS, specs
 
-    return json.dumps(specs(), sort_keys=True).encode()
+    return json.dumps(specs([*TOOLS, *(ROUND_TOOLS if rounds.ROUNDS else ())]), sort_keys=True).encode()
 
 
 class LaunchdGateway:

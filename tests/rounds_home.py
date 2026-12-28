@@ -1,7 +1,7 @@
 """An invented family for the tests of the rounds (#638): what they said, planned and keep."""
 
 import json
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
 from helpers import MEMBER, OWNER, record
@@ -12,6 +12,7 @@ from klepa_core.forgetting import Forgetting
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.messages import OwnMessages
 from klepa_core.knowledge import Knowledge, MessageSource, RecordSource
+from klepa_core.privacy import PrivacyJournal
 from klepa_core.recurrence import Rule
 from klepa_core.rounds.own import Own
 from klepa_core.week import Week
@@ -35,6 +36,9 @@ class Home:
         self.messages = OwnMessages(self.conn, self.journal)
         self.own = Own(self.conn, self.messages, CHATS, NAMES, clock=self.clock)
         self.knowledge = Knowledge(self.conn, EventLog(self.conn), clock=self.clock, zone=ZONE)
+        self.knowledge.journal = PrivacyJournal(
+            self.conn, b"k" * 32, clock=lambda: datetime.fromtimestamp(self.now[0], UTC).isoformat()
+        )
         self.number = 100
         events, members = self.knowledge.events, {member.person_id: member for member in self.cfg.members}
         self.week = Week(self.conn, Outbox(self.conn, None, events), self.cfg.locale, members, ZONE,
@@ -94,6 +98,18 @@ class Home:
         )  # fmt: skip
         self.now[0] = keep
         return done.key
+
+    def forget(self, key, *, undo=False):
+        ask = self.knowledge.restore if undo else self.knowledge.forget
+        ask(("shared", "personal:owner"), "owner", f"fact:{key}")
+
+    def keep(self, key, person="member"):
+        """What the family knew is this person's alone from now on."""
+        row = self.conn.execute(
+            "SELECT f.statement, e.name FROM fact f LEFT JOIN entity e ON e.id = f.entity_id WHERE f.key = ?", (key,)
+        ).fetchone()
+        self.fact(row[0], person=person, space="personal", about=row[1])
+        self.knowledge.keep_from_others(person, [key])
 
     def paper(self, name, person="owner", *, space="shared"):
         self.number += 1

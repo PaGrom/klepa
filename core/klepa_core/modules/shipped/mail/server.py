@@ -31,7 +31,7 @@ PIECE = 1 << 20
 HEAD = "UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS ({})]<0.16384>"
 ID = re.compile(r"([0-9]{1,10})\.([0-9]{1,10})")
 LETTERS = "BODY.PEEK[HEADER.FIELDS (LIST-UNSUBSCRIBE)]<0.64>"
-FILE_HEAD = "AUTHENTICATION-RESULTS FROM DATE SUBJECT MESSAGE-ID LIST-ID LIST-UNSUBSCRIBE"
+FILE_HEAD = "AUTHENTICATION-RESULTS FROM DATE SUBJECT MESSAGE-ID LIST-ID LIST-UNSUBSCRIBE X-GMAIL-FETCH-INFO"
 LATE = {
     "search": "It took too long: narrow it by sender or date.",
     "file": "It did not come in time. It is still in the mail.",
@@ -456,7 +456,7 @@ def main() -> None:
             answer["result"] = {
                 "protocolVersion": message["params"]["protocolVersion"],
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "mail", "version": "0.4.1"},
+                "serverInfo": {"name": "mail", "version": "0.4.2"},
             }
         elif method == "tools/list":
             answer["result"] = {"tools": TOOLS}

@@ -26,7 +26,7 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
-from ..buttons import MAIL_ACTION, SERVER_ACTION, callback_data, used_lately
+from ..buttons import BILL_ACTION, MAIL_ACTION, SERVER_ACTION, callback_data, used_lately
 from ..db import transaction
 from ..events import EventLog, utc_now_iso
 from ..fact_moves import ACTION as BACK_ACTION
@@ -457,7 +457,7 @@ class Attachments:
             ):
                 answer = None  # #880: a mailbox's server confirmed, or not
             elif (
-                action.startswith(MAIL_ACTION)
+                action.startswith((MAIL_ACTION, BILL_ACTION))
                 and self.whose_pressed is not None
                 and self.whose_pressed(row, c.person_id)
             ):

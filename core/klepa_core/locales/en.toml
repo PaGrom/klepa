@@ -73,6 +73,25 @@ mail_whose_late = "You did not answer, so it is yours alone: {paper}"
 mail_paper = "{kind} “{name}”"
 mail_from_unknown = "“{name}” (the sender is not confirmed)"
 mail_unknown = "the sender is not confirmed"
+mail_says = "From the mail, {sender}: {line}"
+mail_bill = "Bill from the mail: {bill}\nFrom: {sender}"
+mail_bill_named = "“{name}”"
+mail_bill_nameless = "no name"
+mail_bill_until = "{bill} by {day}"
+mail_bill_other_account = "The account to pay to is not the one from before. Check it before you pay."
+mail_bill_no_account = "The paper does not say which account to pay to, and before it did. Check where you pay."
+mail_bill_ask = "Are you expecting it?"
+mail_bill_all = "Yes, for all"
+mail_bill_mine = "Yes, only me"
+mail_bill_no = "Not mine"
+mail_bill_refused = "Not kept: {paper}"
+mail_bill_back = "Bring it back"
+mail_held = "A paper from the mail has something in it to pay or to do by a day: {paper}\nFrom: {sender}"
+mail_held_ask = "Shall I remind you of it?"
+mail_bill_yes = "Yes"
+mail_bill_stay = "Do not remind"
+mail_held_told_yes = "I will remind you: {paper}"
+mail_held_told_stay = "I will not remind you of it: {paper}"
 mail_kind_bill = "bill"
 mail_kind_receipt = "receipt"
 mail_kind_ticket = "ticket"
@@ -622,7 +641,7 @@ module_card_details_stranger = "It is a stranger's module."
 module_card_now_mail_file = "Klepa can now open a file of a mail when you ask about it."
 module_card_now_mail_several = "Each of you can now link several mailboxes, and Klepa can say what is new since you last asked."
 module_does_mail = "Klepa finds and reads mails when she is asked to."
-module_does_mail_files = "Klepa finds and reads mails and opens the files in them when she is asked to."
+module_does_mail_files = "Klepa finds and reads mails and opens the files in them when she is asked to, and keeps papers out of them: tickets, contracts, bills."
 module_does_weather = "Klepa looks up the weather forecast for the place you ask about."
 module_does_links = "Klepa looks at a link somebody sends her, and tells what is there."
 module_changed = "The module's files changed after the card. Nothing was installed: install it again."
@@ -768,6 +787,7 @@ not = ["not", "no", "never", "none", "nobody", "nothing", "neither", "nor", "wit
     "nowhere", "isnt", "arent", "wasnt", "werent", "dont", "doesnt", "didnt", "cant", "wont", "havent", "hasnt",
 ]
 ends = ["st", "nd", "rd", "th"]
+of_month = []
 asks = [
     "remember", "please", "note", "don't forget", "do not forget", "dont forget", "keep that in mind", "keep it in mind",
     "keep in mind",

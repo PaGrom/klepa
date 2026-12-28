@@ -1,10 +1,12 @@
 """#638: what is near for one person, what rules notice about it, and what came lately."""
 
+import json
 from datetime import date
 
 import pytest
 
 from klepa_core import matters, periods
+from klepa_core.held import WAS, hold
 from klepa_core.recurrence import Rule
 from klepa_core.rounds.near import hints, lately, near
 from rounds_home import CHATS, NAMES, ZONE, Home, at
@@ -182,6 +184,20 @@ def test_a_bill_a_fifth_above_the_last(home, sums, told):
 def test_a_bill_on_a_paper_of_somebodys_own_gives_the_other_no_hint(home):
     bill(home, "80.00 EUR", "100.00 EUR", "150.00 EUR", space="personal:member")
     assert home.hints() == []
+
+
+def test_a_sum_held_back_from_them_gives_no_hint(home):
+    """While its keeper is asked, the others are told nothing of it (#1039)."""
+    bill(home, "80.00 EUR", "100.00 EUR")
+    key = home.conn.execute("SELECT key FROM fact ORDER BY id DESC LIMIT 1").fetchone()[0]
+    home.says("that sum only for me", "member")
+    row, now = home.conn.execute("SELECT MAX(id) FROM host_message").fetchone()[0], home.now[0]
+    home.conn.execute(
+        "INSERT INTO host_tool_effect(host_message_id, tool, arguments_sha256, result, run_id, done_at) "
+        "VALUES (?, 'remember', 'x', ?, 'r', ?)", (row, json.dumps({WAS: hold("member", now, [key])}), now),
+    )  # fmt: skip
+    assert home.hints() == []
+    assert len(home.hints("member")) == 1
 
 
 # ---- lately ----------------------------------------------------------------------------------------------------------

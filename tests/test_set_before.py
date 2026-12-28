@@ -252,6 +252,17 @@ def test_the_same_words_given_again_by_the_person_are_said_again(home):
     assert {one[0] for one in comes(home).values()} == {"Reminder: dentist, room 7"}
 
 
+def test_a_day_with_an_ending_is_named_and_given_again_as_any_other(home):
+    """#1199: "the 21st of January" is told of in the answer, and counts again once the person says it anew."""
+    day = knows(home, "The dentist is on the 21st of January 2027", field="date", value="2027-01-21")
+    plan = plans(home, "dentist on the 21st of January")
+    done = forgets(home, day)
+    assert f"{plan['id']} (“dentist on the 21st of January”, from now on “dentist”)" in done["say"]
+    run = says(home, OWNER, "it is on the 21st of January after all, put that into the reminder")
+    call(home, "plan", {"id": plan["id"], "text": "dentist on the 21st of January, bring the card"}, run)
+    assert {one[0] for one in comes(home).values()} == {"Reminder: dentist on the 21st of January, bring the card"}
+
+
 def test_the_model_alone_does_not_give_the_words_back(home):
     room = knows(home)
     plan = plans(home)
@@ -410,6 +421,7 @@ def test_a_number_goes_with_its_name_and_the_rest_stays(home, text, left):
     assert unsaid.left(text, at) == left
 
 
+UNDATED = ("The dentist is on the 21st of January at 9:30", {})
 BOTH = ("The dentist is on 21 January 2027 at 9:30", {"field": "date", "value": "2027-01-21"})
 
 
@@ -442,6 +454,38 @@ BOTH = ("The dentist is on 21 January 2027 at 9:30", {"field": "date", "value": 
         (*BOTH, "dentist, on Thursday 21 January at 9:30", "dentist"),
         (*BOTH, "dentist on 22 January at 9:30", "dentist on 22 January"),
         (*BOTH, "meet the dentist Ann January at 9:30", "meet the dentist Ann"),
+        (*BOTH, "dentist on the 21st of January at 9:30, bring the card", "dentist, bring the card"),
+        (*BOTH, "dentist on January 21st at 9:30", "dentist"),
+        (*BOTH, "dentist on January 21st at 10:30", "dentist at 10:30"),
+        (*BOTH, "dentist at 9:30 and bring the card by 21 January", "dentist and bring the card by 21 January"),
+        (*BOTH, "dentist on Thursday the 21st at 9:30", "dentist"),
+        (*BOTH, "dentist on 21st January at 10:30", "dentist at 10:30"),
+        (*BOTH, "dentist on the 22nd of January at 9:30", "dentist on the 22nd of January"),
+        (*BOTH, "dentist on the 21st floor", "dentist on the 21st floor"),
+        (*BOTH, "dentist floor 2 January 21 at 9:30", "dentist floor 2"),
+        ("The dentist is on the 21st of January", {}, "dentist, on 21 January", "dentist"),
+        ("The dentist is on January 21st", {}, "dentist, on 21 January", "dentist"),
+        ("The dentist is on 21 January or on 3 February", {}, "dentist, room 7", "dentist, room 7"),
+        (*UNDATED, "call the dentist on the 21st", "call the dentist"),
+        (*UNDATED, "dentist on the 21st with Felix", "dentist with Felix"),
+        ("The dentist is on the 21st at 9:30", {}, "dentist, on 21 January at 9:30", "dentist"),
+        ("The dentist is on the 21st at 9:30", {}, "dentist, from 21 January to 23 January at 9:30", "dentist"),
+        ("The dentist is on 21 January at 9:30", {}, "dentist, from 21 to 23 January at 9:30", "dentist"),
+        ("The dentist is at 9:30", {}, "dentist, on 22 January at 9:30", "dentist, on 22 January"),
+        (*BOTH, "drop by the dentist on 21 January", "drop by the dentist"),
+        (*BOTH, "dentist on 21 January by 10:30", "dentist by 10:30"),
+        (*BOTH, "dentist, on 21 February at 9:30", "dentist, on 21 February"),
+        (*BOTH, "pay the dentist by the 21st", "pay the dentist by the 21st"),
+        (*BOTH, "dentist, from 21 to 23 January at 9:30", "dentist"),
+        (*UNDATED, "buy flowers for the dentist on the 21st", "buy flowers for the dentist"),
+        ("The dentist is on the 21st of January at 9", {}, "call the dentist on the 21st", "call the dentist"),
+        ("The dentist is on the 21st of January at 9", {}, "dentist on the 21st with Felix", "dentist with Felix"),
+        ("The dentist in room 7 is on 21 January", {}, "dentist, room 7", "dentist"),
+        (*BOTH, "dentist on January 22nd at 9:30, call on January 2nd", "dentist on January 22nd, call on January 2nd"),
+        (*BOTH, "dentist, on the 22nd of January at 9:30", "dentist, on the 22nd of January"),
+        (*BOTH, "dentist at 9:30, call on 21 February, again on the 1st of February",
+         "dentist, call on 21 February, again on the 1st of February"),
+        ("The dentist is on the 21st of January", {}, "dentist on the 21st of January, bring it", "dentist, bring it"),
         (*BOTH, "dentist on Thursday 21 January at 9:30", "dentist"),
         ("The dentist is at 9:30", {}, "dentist, from 9:30 to 10:00", "dentist"),
     ],
@@ -641,6 +685,18 @@ def test_a_new_text_does_not_tell_the_others_what_it_was_told_without(home):
     told = comes(home)
     assert told["Member"][0] == "Reminder: buy bread and milk"
     assert told["Owner"][0] == "Reminder: buy bread and milk. Pick up the ring"
+
+
+def test_nor_who_changes_it_that_the_others_miss_a_day_with_an_ending(home):
+    """The changed plan keeps the day; whoever keeps it hears that the others do not get it (#1199)."""
+    plan = plans(home, "dentist on the 21st of January")
+    says_it = "The dentist is on the 21st of January 2027"
+    day = {"statement": says_it, "quote": says_it, "about": "dentist", "field": "date", "value": "2027-01-21"}
+    call(home, "remember", day | {"private": True}, says(home, OWNER, f"Only for me: {says_it}"))
+    run = says(home, OWNER, "and bring the card, please")
+    text = "dentist on the 21st of January, bring the card"
+    done = call(home, "plan", {"id": plan["id"], "text": text}, run)
+    assert done["others_are_told"].startswith("only Member: \u201cdentist, bring the card\u201d")
 
 
 def test_the_same_words_said_again_free_nothing_that_another_keeps(home):
