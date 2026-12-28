@@ -366,6 +366,14 @@ def test_a_one_day_weekly_item_stays_by_its_day_in_a_week(wk):
     assert week_of(wk) == [(f"e{made}@2027-01-13", "event", "16:30")]
 
 
+def test_a_weekly_item_on_two_days_names_its_days_in_a_week(wk):
+    item(wk.conn, "gym", day="2027-01-04", rule={"kind": "weekly", "weekdays": [4, 0]}, at="18:00")
+    [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
+    assert only.weekdays == (0, 4)
+    names = [name.strip().lower() for name in wk.locale.text("week_weekdays").split(",")]
+    assert wk.template("owner", [only], MONDAY).splitlines()[2].endswith(f" — {names[0]}, {names[4]} 18:00")
+
+
 def test_a_weeks_rule_in_a_month_names_its_own_day_not_a_stray_weekday(core_db):
     week = make_week(core_db, clock=nine("2027-04-01"))
     item(week.conn, "pool", day="2027-03-01", rule={"kind": "weeks", "every": 1, "weekdays": [2]}, at="10:00")
@@ -399,7 +407,7 @@ def test_a_weekly_items_days_are_stored_by_name():
 
 def test_an_often_todo_adds_no_left_over_line_in_a_week(wk):
     made = item(wk.conn, "feed the fish", kind="due", day="2026-12-20", rule={"kind": "days", "every": 3}, todo=True)
-    assert week_of(wk) == [(f"e{made}@2027-01-13", "event", None), (f"e{made}@2027-01-16", "event", None)]
+    assert [(each.id, each.kind) for each in wk.items("owner", MONDAY, SUNDAY, left=True)] == [(f"f{made}", "often")]
 
 
 # ---- the review's minors (#605) ----
@@ -453,8 +461,7 @@ def test_a_weekly_rule_on_all_seven_days_is_every_day(wk):
 def test_a_frequent_item_with_an_end_names_it(wk):
     item(wk.conn, "drops", day="2027-01-11", rule={"kind": "days", "every": 2}, end="2027-01-20")
     [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
-    expected = wk.locale.text("summary_every_until").format(
-        every=wk.locale.count("every_days", 2), end="20.01", text="drops")  # fmt: skip
+    expected = wk.locale.text("summary_often_until").format(end="20.01", text="drops")
     assert expected in wk.template("owner", [only], MONDAY)
 
 
@@ -480,125 +487,76 @@ def test_the_open_line_names_every_todo(wk):
     assert text.endswith("number 29")
 
 
-# ---- #1209: what repeats stands on its days in a week, or names them -------------------------------------------------
+# ---- #1209: a repeat names its rhythm and its days, and asked for the week it stands on them -------------------------
 EVERY_THREE = {"kind": "days", "every": 3}
 EVERY_TWO = {"kind": "days", "every": 2}
 
 
-def names_of(week):
-    return [name.strip().lower() for name in week.locale.text("week_weekdays").split(",")]
-
-
-def heads(week, *days):
-    """The template's heading of each of the week's days, 0 for Monday the 11th."""
-    names = [name.strip() for name in week.locale.text("week_weekdays").split(",")]
-    return [f"{names[day]}, {11 + day}.01" for day in days]
-
-
-def queued(week, day):
-    """The summary queued for the owner that day: its number and Core's template."""
+def told(week, day):
+    """The things the owner's summary queued that day gives its writer."""
     week.queue_day(day)
-    return tuple(week.conn.execute("SELECT id, template FROM week_summary WHERE person_id = 'owner'").fetchone())
-
-
-def told(week, summary):
+    summary = week.conn.execute("SELECT id FROM week_summary WHERE person_id = 'owner'").fetchone()[0]
     return [line for line in week.turn_text(summary).splitlines() if line.startswith("- ")]
 
 
-def test_a_repeat_on_three_days_of_the_week_stands_on_each_of_them(wk):
+def asked(week, start=MONDAY):
+    """What "what is on this week?" gives, asked on that day."""
+    return [(each.id, each.time) for each in week.items("owner", start, SUNDAY, left=False, by_day=True)]
+
+
+def test_every_few_days_gives_the_writer_its_rhythm_and_this_weeks_days(wk):
     made = item(wk.conn, "water the ferns", day="2026-12-30", rule=EVERY_THREE, at="10:30")
-    summary, template = queued(wk, "2027-01-11")
-    assert told(wk, summary) == [
-        f"- e{made}@2027-01-11 | event | 2027-01-11 Monday | 10:30 | water the ferns",
-        f"- e{made}@2027-01-14 | event | 2027-01-14 Thursday | 10:30 | water the ferns",
-        f"- e{made}@2027-01-17 | event | 2027-01-17 Sunday | 10:30 | water the ferns",
+    assert told(wk, "2027-01-11") == [
+        f"- f{made} | often | every 3 days | this week: Monday 2027-01-11, Thursday 2027-01-14, Sunday 2027-01-17 | "
+        "at 10:30 | water the ferns"
     ]
-    monday, thursday, sunday = heads(wk, 0, 3, 6)
-    line = "10:30 · water the ferns"
-    assert template.splitlines()[1:] == ["", monday, line, "", thursday, line, "", sunday, line]
 
 
-def test_a_course_that_ends_within_three_days_stands_on_its_days_in_their_order(wk):
-    """The owner's syrup: every day until Wednesday, told at the top, was thought to be missing."""
-    course = item(wk.conn, "syrup", day="2027-01-05", rule={"kind": "daily"}, end="2027-01-13")
-    remind(wk.conn, course, "09:00")
-    remind(wk.conn, course, "20:00")
-    item(wk.conn, "dentist", at="08:15")
-    item(wk.conn, "haircut", at="09:30")
-    summary, template = queued(wk, "2027-01-11")
-    assert told(wk, summary)[0] == f"- e{course}@2027-01-11 | event | 2027-01-11 Monday | 09:00, 20:00 | syrup"
-    monday, tuesday, wednesday = heads(wk, 0, 1, 2)
-    syrup = "09:00, 20:00 · syrup"
-    assert template.splitlines()[1:] == ["", monday, syrup, "", tuesday, syrup, "", wednesday, "08:15 · dentist", syrup,
-                                         "09:30 · haircut"]  # fmt: skip
-
-
-def test_a_repeat_on_two_weekdays_stands_on_them_in_a_week(wk):
-    made = item(wk.conn, "gym", day="2027-01-04", rule={"kind": "weekly", "weekdays": [4, 0]}, at="18:00")
-    assert week_of(wk) == [(f"e{made}@2027-01-11", "event", "18:00"), (f"e{made}@2027-01-15", "event", "18:00")]
-
-
-def test_a_repeat_on_more_than_three_days_stays_at_the_top_and_names_them(wk):
-    made = item(wk.conn, "water the ferns", day="2027-01-11", rule=EVERY_TWO, at="10:30")
-    summary, template = queued(wk, "2027-01-11")
-    assert told(wk, summary) == [
-        f"- f{made} | often | every 2 days | this week: Monday 2027-01-11, Wednesday 2027-01-13, Friday 2027-01-15, "
-        "Sunday 2027-01-17 | at 10:30 | water the ferns"
+def test_a_month_gives_the_rhythm_and_the_next_day_alone(core_db):
+    week = make_week(core_db, clock=nine("2027-04-01"))
+    made = item(week.conn, "water the ferns", day="2027-03-01", rule=EVERY_THREE, at="10:30")
+    assert told(week, "2027-04-01") == [
+        f"- f{made} | often | every 3 days | next on Saturday 2027-04-03 | at 10:30 | water the ferns"
     ]
-    names = names_of(wk)
-    line = wk.locale.text("summary_every").format(every=wk.locale.count("every_days", 2), text="water the ferns")
-    days = f"{names[0]} 11.01, {names[2]} 13.01, {names[4]} 15.01, {names[6]} 17.01"
-    assert template.splitlines()[1:] == ["", f"{line} — {days} (10:30)"]
 
 
-def test_every_day_until_the_fourth_day_of_the_week_names_its_days_at_the_top(wk):
-    item(wk.conn, "syrup", day="2027-01-05", rule={"kind": "daily"}, end="2027-01-14")
-    summary, template = queued(wk, "2027-01-11")
+def test_a_month_sent_late_names_no_day_that_is_past(core_db):
+    week = make_week(core_db, clock=nine("2027-04-03"))
+    item(week.conn, "water the ferns", day="2027-04-01", rule=EVERY_THREE)
+    assert "| next on Sunday 2027-04-04 |" in told(week, "2027-04-03")[0]
+
+
+def test_a_repeat_that_begins_or_ends_within_the_week_names_the_days_that_come(wk):
+    item(wk.conn, "gym", day="2027-01-13", rule={"kind": "weekly", "weekdays": [0, 2, 4]}, at="18:00")
+    item(wk.conn, "choir", day="2027-01-04", rule={"kind": "weekly", "weekdays": [0, 4]}, end="2027-01-13")
+    item(wk.conn, "syrup", day="2027-01-05", rule={"kind": "daily"}, end="2027-01-13")
+    item(wk.conn, "walk the dog", day="2027-01-01", rule={"kind": "daily"})
+    by_text = {line.rsplit(" | ", 1)[1]: line for line in told(wk, "2027-01-11")}
     assert (
-        "| every day | this week: Monday 2027-01-11, Tuesday 2027-01-12, Wednesday 2027-01-13, Thursday 2027-01-14 | "
-        "until 2027-01-14 | syrup"
-    ) in told(wk, summary)[0]
-    names = names_of(wk)
-    line = wk.locale.text("summary_every_day_until").format(end="14.01", text="syrup")
-    days = f"{names[0]} 11.01, {names[1]} 12.01, {names[2]} 13.01, {names[3]} 14.01"
-    assert template.splitlines()[2] == f"{line} — {days}"
+        "| every week on Monday, Wednesday, Friday | this week: Wednesday 2027-01-13, Friday 2027-01-15 |"
+        in (by_text["gym"])
+    )
+    assert "| every week on Monday, Friday | this week: Monday 2027-01-11 | until 2027-01-13 |" in by_text["choir"]
+    assert (
+        "| every day | this week: Monday 2027-01-11, Tuesday 2027-01-12, Wednesday 2027-01-13 | until"
+        in (by_text["syrup"])
+    )
+    assert "| every day | walk the dog" in by_text["walk the dog"]
 
 
-def test_a_repeat_on_most_weekdays_names_only_the_days_that_come(wk):
-    item(wk.conn, "school", day="2027-01-12", rule={"kind": "weekly", "weekdays": [0, 1, 2, 3, 4]}, at="08:00")
-    summary, template = queued(wk, "2027-01-11")
-    assert "| every week on Monday, Tuesday, Wednesday, Thursday, Friday | this week: Tuesday 2027-01-12, " in told(
-        wk, summary)[0]  # fmt: skip
-    assert template.splitlines()[2].endswith(f" — {', '.join(names_of(wk)[1:5])} 08:00")
+def test_what_has_not_begun_says_in_a_month_when_it_begins(core_db):
+    week = make_week(core_db, clock=nine("2027-04-01"))
+    item(week.conn, "gym", day="2027-04-12", rule={"kind": "weekly", "weekdays": [0]}, at="18:00")
+    assert "| every week on Monday | begins on Monday 2027-04-12 | at 18:00 |" in told(week, "2027-04-01")[0]
 
 
-def test_a_thing_of_every_day_of_the_week_names_no_day(wk):
-    made = item(wk.conn, "walk the dog", day="2027-01-01", rule={"kind": "daily"}, at="07:00")
-    summary, template = queued(wk, "2027-01-11")
-    assert told(wk, summary) == [f"- f{made} | often | every day | at 07:00 | walk the dog"]
-    assert template.splitlines()[2] == wk.locale.text("summary_every_day").format(text="walk the dog") + " — 07:00"
+def test_a_month_sent_late_does_not_say_that_what_has_begun_begins(core_db):
+    week = make_week(core_db, clock=nine("2027-04-03"))
+    made = item(week.conn, "pills", day="2027-04-02", rule={"kind": "daily"})
+    assert told(week, "2027-04-03") == [f"- f{made} | often | every day | pills"]
 
 
-def test_a_thing_keeps_its_place_to_the_end_of_the_week(core_db):
-    """Asked on Friday: three days are left of what comes every day, and it is still told once."""
-    week = make_week(core_db, clock=nine("2027-01-15"))
-    dog = item(week.conn, "walk the dog", day="2027-01-01", rule={"kind": "daily"})
-    ferns = item(week.conn, "water the ferns", day="2027-01-11", rule=EVERY_THREE)
-    found = week.items("owner", date(2027, 1, 15), SUNDAY, left=False)
-    assert [each.id for each in found] == [f"f{dog}", f"e{ferns}@2027-01-17"]
-
-
-def test_a_day_already_done_is_not_told(wk):
-    ferns = item(wk.conn, "water the ferns", day="2026-12-30", rule=EVERY_THREE, todo=True)
-    dog = item(wk.conn, "walk the dog", day="2027-01-01", rule=EVERY_TWO, todo=True)  # 11, 13, 15, 17
-    for made in (ferns, dog):
-        matters.close(wk.conn, made, "2027-01-11", "owner", AT_NINE)
-    first, *rest = wk.items("owner", MONDAY, SUNDAY, left=True)
-    assert (first.id, first.day, first.days) == (
-        f"f{dog}", date(2027, 1, 13), (date(2027, 1, 13), date(2027, 1, 15), date(2027, 1, 17)))  # fmt: skip
-    assert [each.id for each in rest] == [f"e{ferns}@2027-01-14", f"e{ferns}@2027-01-17"]
-
-
+@pytest.mark.parametrize("by_day", [False, True])
 @pytest.mark.parametrize(
     ("rule", "done"),
     [
@@ -607,80 +565,78 @@ def test_a_day_already_done_is_not_told(wk):
         ({"kind": "daily"}, range(11, 18)),
     ],
 )
-def test_a_repeat_with_every_day_of_the_week_done_is_not_in_it(wk, rule, done):
+def test_a_day_done_is_not_told_and_with_none_left_nothing_is(wk, rule, done, by_day):
     made = item(wk.conn, "water the ferns", day="2027-01-11", rule=rule, todo=True)
     for day in done[:-1]:
         matters.close(wk.conn, made, f"2027-01-{day}", "owner", AT_NINE)
-    [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
-    assert only.day == date(2027, 1, done[-1])  # never a day that is done
+    [only] = wk.items("owner", MONDAY, SUNDAY, left=True, by_day=by_day)
+    assert only.day == date(2027, 1, done[-1])
     matters.close(wk.conn, made, f"2027-01-{done[-1]}", "owner", AT_NINE)
-    assert wk.items("owner", MONDAY, SUNDAY, left=True) == []
+    assert wk.items("owner", MONDAY, SUNDAY, left=True, by_day=by_day) == []
+
+
+def test_asked_for_the_week_a_repeat_on_three_days_stands_on_each_of_them(wk):
+    """The owner's syrup: every day until Wednesday, told at the top, was thought to be missing."""
+    course = item(wk.conn, "syrup", day="2027-01-05", rule={"kind": "daily"}, end="2027-01-13")
+    ferns = item(wk.conn, "water the ferns", day="2026-12-30", rule=EVERY_THREE, at="10:30", todo=True, kind="due")
+    dentist = item(wk.conn, "dentist", day="2027-01-11", at="09:15")
+    for at in ("20:00", "09:00"):
+        remind(wk.conn, course, at)
+    assert asked(wk) == [
+        (f"e{course}@2027-01-11", "09:00"),
+        (f"e{dentist}@2027-01-11", "09:15"),
+        (f"e{ferns}@2027-01-11", "10:30"),
+        (f"e{course}@2027-01-12", "09:00"),
+        (f"e{course}@2027-01-13", "09:00"),
+        (f"e{ferns}@2027-01-14", "10:30"),
+        (f"e{ferns}@2027-01-17", "10:30"),
+    ]
+    first, second, *_ = wk.items("owner", MONDAY, SUNDAY, left=False, by_day=True)
+    assert (first.kind, first.times, second.times) == ("event", ("09:00", "20:00"), ())
+
+
+def test_asked_for_the_week_what_comes_on_four_days_stands_once_and_names_them(wk):
+    made = item(wk.conn, "water the ferns", day="2027-01-11", rule=EVERY_TWO)
+    [only] = wk.items("owner", MONDAY, SUNDAY, left=False, by_day=True)
+    assert (only.id, only.every, [day.day for day in only.days]) == (f"f{made}", 2, [11, 13, 15, 17])
+
+
+def test_a_thing_keeps_its_place_to_the_end_of_the_week(core_db):
+    """Asked on Friday: three days are left of what comes every day, and it is still told once."""
+    week = make_week(core_db, clock=nine("2027-01-15"))
+    dog = item(week.conn, "walk the dog", day="2027-01-01", rule={"kind": "daily"})
+    ferns = item(week.conn, "water the ferns", day="2027-01-11", rule=EVERY_THREE)
+    assert [ident for ident, _ in asked(week, date(2027, 1, 15))] == [f"f{dog}", f"e{ferns}@2027-01-17"]
 
 
 def test_a_repeat_stands_at_its_own_time_not_at_an_earlier_reminders(wk):
     made = item(wk.conn, "gym", day="2027-01-11", rule={"kind": "weekly", "weekdays": [0, 4]}, at="18:00")
     remind(wk.conn, made, "16:00")
-    assert [each[2] for each in week_of(wk)] == ["18:00", "18:00"]
+    assert [at for _, at in asked(wk)] == ["18:00", "18:00"]
 
 
 def test_a_reminder_of_the_day_before_gives_a_repeat_no_time(wk):
     made = item(wk.conn, "take out the bins", day="2027-01-11", rule={"kind": "weekly", "weekdays": [0, 4]})
     remind(wk.conn, made, "19:00")
     wk.conn.execute("UPDATE reminder SET days_before = 1")
-    assert [each[2] for each in week_of(wk)] == [None, None]
-
-
-def test_a_month_names_the_rhythm_and_the_next_day_alone(core_db):
-    week = make_week(core_db, clock=nine("2027-04-01"))
-    made = item(week.conn, "water the ferns", day="2027-03-01", rule=EVERY_THREE, at="10:30")
-    summary, template = queued(week, "2027-04-01")
-    assert told(week, summary) == [
-        f"- f{made} | often | every 3 days | next on Saturday 2027-04-03 | at 10:30 | water the ferns"
-    ]
-    following = week.locale.text("summary_next").format(day=f"{names_of(week)[5]} 03.04")
-    line = week.locale.text("summary_every").format(every=week.locale.count("every_days", 3), text="water the ferns")
-    assert template.splitlines()[2] == f"{line} — {following} (10:30)"
-    assert "06.04" not in template
-
-
-def test_a_month_sent_late_names_no_day_that_is_past(core_db):
-    week = make_week(core_db, clock=nine("2027-04-03"))
-    item(week.conn, "water the ferns", day="2027-04-01", rule=EVERY_THREE)
-    summary, template = queued(week, "2027-04-03")
-    assert "next on Sunday 2027-04-04" in told(week, summary)[0]
-    assert "01.04" not in template
-
-
-def test_a_weekly_thing_that_has_not_begun_names_its_first_day_in_a_month(core_db):
-    week = make_week(core_db, clock=nine("2027-04-01"))
-    item(week.conn, "gym", day="2027-04-12", rule={"kind": "weekly", "weekdays": [0]}, at="18:00")
-    summary, template = queued(week, "2027-04-01")
-    assert "| every week on Monday | begins on Monday 2027-04-12 | at 18:00 |" in told(week, summary)[0]
-    begins = week.locale.text("summary_from").format(day="12.04")
-    assert template.splitlines()[2].endswith(f" — {names_of(week)[0]}, {begins} (18:00)")
-
-
-def test_a_month_sent_late_does_not_say_that_what_has_begun_begins(core_db):
-    week = make_week(core_db, clock=nine("2027-04-03"))
-    made = item(week.conn, "pills", day="2027-04-02", rule={"kind": "daily"})
-    summary, _ = queued(week, "2027-04-03")
-    assert told(week, summary) == [f"- f{made} | often | every day | pills"]
+    assert [at for _, at in asked(wk)] == [None, None]
 
 
 def test_the_days_of_a_repeat_are_stored_and_read_again(wk):
     from klepa_core.week import WeekItem
 
-    item(wk.conn, "water the ferns", day="2027-01-11", rule=EVERY_TWO)
+    item(wk.conn, "water the ferns", day="2026-12-30", rule=EVERY_THREE)
     [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
     data = only.as_data()
-    assert (data["every_days"], data["days"]) == (2, ["2027-01-11", "2027-01-13", "2027-01-15", "2027-01-17"])
+    assert (data["every_days"], data["days"]) == (3, ["2027-01-11", "2027-01-14", "2027-01-17"])
     assert WeekItem.from_data(json.loads(json.dumps(data))) == only
 
 
 def test_a_summary_queued_before_the_days_were_kept_says_no_vague_rhythm(wk):
-    made = item(wk.conn, "water the ferns", day="2027-01-11", rule=EVERY_TWO)
-    summary, _ = queued(wk, "2027-01-11")
-    [data] = json.loads(wk.conn.execute("SELECT items FROM week_summary WHERE id = ?", (summary,)).fetchone()[0])
+    made = item(wk.conn, "water the ferns", day="2026-12-30", rule=EVERY_THREE)
+    wk.queue_day("2027-01-11")
+    summary, items = wk.conn.execute("SELECT id, items FROM week_summary WHERE person_id = 'owner'").fetchone()
+    [data] = json.loads(items)
     del data["every_days"], data["days"]
     wk.conn.execute("UPDATE week_summary SET items = ? WHERE id = ?", (json.dumps([data]), summary))
-    assert told(wk, summary) == [f"- f{made} | often | repeats | water the ferns"]
+    assert f"- f{made} | often | repeats | water the ferns" in wk.turn_text(summary)

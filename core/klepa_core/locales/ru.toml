@@ -142,10 +142,6 @@ summary_every_day = "Каждый день: {text}"
 summary_every_day_until = "Каждый день по {end}: {text}"
 summary_often = "Регулярно: {text}"
 summary_often_until = "Регулярно по {end}: {text}"
-summary_every = "{every}: {text}"
-summary_every_until = "{every} по {end}: {text}"
-summary_next = "ближайший раз: {day}"
-summary_from = "с {day}"
 summary_open = "Ещё открыто: {items}"
 summary_more = "…и ещё {n}"
 month_head = "🗓 Вот что в этом месяце:"
@@ -291,7 +287,6 @@ dates = { one = "{n} дату", few = "{n} даты", many = "{n} дат" }
 birthdays = { one = "{n} день рождения", few = "{n} дня рождения", many = "{n} дней рождения" }
 accounts = { one = "{n} аккаунт", few = "{n} аккаунта", many = "{n} аккаунтов" }
 mailboxes = { one = "{n} ящик", few = "{n} ящика", many = "{n} ящиков" }
-every_days = { one = "Каждый {n} день", few = "Каждые {n} дня", many = "Каждые {n} дней" }
 
 # #680: how the words that call a day a birthday begin; lower case
 [birthday]

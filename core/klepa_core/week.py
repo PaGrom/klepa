@@ -2,11 +2,10 @@
 
 Every Monday at 09:00, and on the 1st of a month, each person gets what awaits them, built from the items they see:
 events at their times, what is due by its day (a bill by its open periods), what is left over, a frequent item once
-at the top (in a week one of three days at most on each of them, #1209), and the open to-dos in one closing line; never
-a reminder, nor its time but where a frequent item has none of its own. Core renders its own
-template; a background turn of the person's reader retells it in Klepa's words with `write_week`, and Core sends that
-text only when it holds exactly the items it was given. Otherwise, or when no turn could run, the template goes. Each
-person turns their summaries on, off, or off when empty by a message to Klepa.
+at the top, and the open to-dos in one closing line; never a reminder, nor its time but where a frequent item has none
+of its own. Core renders its own template; a background turn of the person's reader retells it in Klepa's words with
+`write_week`, and Core sends that text only when it holds exactly the items it was given. Otherwise, or when no turn
+could run, the template goes. Each person turns their summaries on, off, or off when empty by a message to Klepa.
 """
 
 from __future__ import annotations
@@ -44,7 +43,7 @@ TICK_SECONDS = 30.0
 MONTH_LATE_DAYS = 3  # a month missed on the 1st is still sent up to the 3rd (R2.0.9)
 LINES = 40  # a summary's template, cut by whole lines (R2.7)
 LINE_CHARS = 600  # one thing's own line: a longer one would leave no room for the others
-FEW_DAYS = 3  # what repeats on no more days of a week stands on each of them, not at the top (the owner, #1209)
+FEW_DAYS = 3  # asked what is on this week, a repeat on no more days of it stands on each of them (the owner, #1209)
 LEFT_DAYS = 14  # a to-do not done is left over this long (§5.3; a bill's unpaid periods have no cut, R2.6)
 _NOON = time_of_day(12)
 
@@ -186,11 +185,13 @@ class Week:
     def monday_start(day: date) -> date:
         return day - timedelta(days=day.weekday())
 
-    def items(self, person: str, start: date, end: date, *, left: bool, month: bool = False) -> list[WeekItem]:
+    def items(
+        self, person: str, start: date, end: date, *, left: bool, month: bool = False, by_day: bool = False
+    ) -> list[WeekItem]:
         """What awaits the person from `start` to `end`, both whole days, from the items they see (bills PR 3): never a
         reminder, never a fact. A frequent item first, then by day and time, then what is left over, then the open
-        to-dos. In a month a weekly item is frequent too (#608), in a week only
-        what comes on more than `FEW_DAYS` of its days (#1209)."""
+        to-dos. In a month a weekly item is frequent too (#608). `by_day`: in a week, one of
+        `FEW_DAYS` at most stands on each of them instead (#1209)."""
         found: list[WeekItem] = []
         unsaid = Unsaid(self.conn, person, self.clock())  # #1153
         for row in self.conn.execute(
@@ -201,14 +202,20 @@ class Week:
                 continue
             try:  # one broken item leaves the rest of the summary (the final review's M2)
                 found += self._of_item(
-                    row, unsaid.item(row) or self.locale.text("plan_no_words"), start, end, left=left, month=month
+                    row,
+                    unsaid.item(row) or self.locale.text("plan_no_words"),
+                    start,
+                    end,
+                    left=left,
+                    month=month,
+                    by_day=by_day,
                 )
             except (ValueError, KeyError, TypeError) as exc:
                 self.events.log("week_item_failed", {"item": int(row["id"]), "error": type(exc).__name__})
         return sorted(found, key=lambda each: (_ORDER[each.kind], each.day, each.time or "99:99", _made(each.id)))
 
     def _of_item(
-        self, row: sqlite3.Row, words: str, start: date, end: date, *, left: bool, month: bool
+        self, row: sqlite3.Row, words: str, start: date, end: date, *, left: bool, month: bool, by_day: bool
     ) -> list[WeekItem]:
         ident, text, kind = int(row["id"]), clean(words), str(row["kind"])
         first, last = _iso(row["on_date"]), _iso(row["end_date"])
@@ -230,7 +237,7 @@ class Week:
             times = self._times(row)
             monday = self.monday_start(start)  # by the whole week, so that a thing keeps its place to its end
             of_week = len(self._days(rule, first, monday, end, last))
-            if not month and of_week <= FEW_DAYS:
+            if by_day and of_week <= FEW_DAYS:
                 return [
                     WeekItem(f"e{ident}@{day.isoformat()}", "event", day, times[0] if times else None, text,
                              times=times if len(times) > 1 else ())
@@ -349,7 +356,7 @@ class Week:
         lines: list[tuple[str, int]] = [(self.locale.text(head), 0)]  # each with how many things it names
         often = [item for item in items if item.kind == "often"]
         if often:
-            lines += [("", 0), *((self._often_line(item, month=period == "month"), 1) for item in often)]
+            lines += [("", 0), *((self._line(item), 1) for item in often)]
         dated = [item for item in items if item.kind in ("event", "due")]
         weekdays = [name.strip() for name in self.locale.text("week_weekdays").split(",")]
         by_day = start + timedelta(days=6) if period == "week" or start.weekday() == 0 else start - timedelta(days=1)
@@ -393,38 +400,24 @@ class Week:
             kept -= 1
         return _cut(text(kept))
 
-    def _often_line(self, item: WeekItem, *, month: bool) -> str:
-        """What repeats: its rhythm, its times, and the days it comes on, for whoever looks for one day (#1209)."""
-        key = "summary_every_day" if item.daily else "summary_every" if item.every else "summary_often"
-        fields = {"text": item.text}
-        if item.every:
-            fields["every"] = self.locale.count("every_days", item.every)
-        if item.until is not None:
-            key, fields["end"] = f"{key}_until", item.until.strftime("%d.%m")
-        names = [name.strip().lower() for name in self.locale.text("week_weekdays").split(",")]
-        on, times = [names[day] for day in item.weekdays], ", ".join(item.times)
-        if item.days and item.weekdays and not month:
-            on = [names[day.weekday()] for day in item.days]
-        elif item.days:
-            dated = ", ".join(f"{names[day.weekday()]} {day.strftime('%d.%m')}" for day in item.days)
-            if month and item.every:
-                dated = self.locale.text("summary_next").format(day=dated)
-            elif month:  # any other names a day in a month only when it has not begun
-                dated = self.locale.text("summary_from").format(day=item.days[0].strftime("%d.%m"))
-            on.append(dated)
-            times = times and f"({times})"
-        when = " ".join(part for part in (", ".join(on), times) if part)
-        line = self.locale.text(key).format(**fields)
-        return f"{line} — {when}" if when else line
-
     def _line(self, item: WeekItem) -> str:
+        if item.kind == "often":
+            if item.until is not None:
+                key = "summary_every_day_until" if item.daily else "summary_often_until"
+                line = self.locale.text(key).format(end=item.until.strftime("%d.%m"), text=item.text)
+            else:
+                line = self.locale.text("summary_every_day" if item.daily else "summary_often").format(text=item.text)
+            weekdays = [name.strip().lower() for name in self.locale.text("week_weekdays").split(",")]
+            when = " ".join(part for part in (", ".join(weekdays[day] for day in item.weekdays),
+                                              ", ".join(item.times)) if part)  # fmt: skip
+            return f"{line} — {when}" if when else line
         text = f"{item.text} — {item.until.strftime('%d.%m')}" if item.until is not None else item.text  # a span
         if item.kind == "due":
             guess = (
                 "week_expected" if item.id.startswith("p") else "week_expected_other"
             )  # a bill's period is paid (#1046)
             return self.locale.text(guess if item.expected else "week_deadline").format(text=text)
-        return f"{', '.join(item.times) or item.time} · {text}" if item.time else text
+        return f"{item.time} · {text}" if item.time else text
 
     # ---- the person's choice -----------------------------------------------------------------------------------------
     def mode(self, person: str) -> str:
@@ -541,7 +534,7 @@ class Week:
             elif item.kind != "open":
                 parts.append(f"{item.day.isoformat()} {item.day.strftime('%A')}")
                 if item.time:
-                    parts.append(", ".join(item.times) or item.time)
+                    parts.append(item.time)
                 if item.until is not None:
                     parts.append(f"until {item.until.isoformat()}")
                 if item.expected:
@@ -551,12 +544,11 @@ class Week:
         head = (
             f"The {'month' if month else 'week'} of {name}, {start.isoformat()} to {last.isoformat()}."
             + self._month_note(row, start)
-            + " Kinds: event happens, at its time when one is given; due must be done or paid by its day; left is "
-            "still not done from before; often repeats on most days: say it once, at the top, with how often it comes, "
-            "every day named for it, its times and its end; open is a to-do with no day: all of them in one closing "
-            "line. Say each line once, so what is listed on several days on each of those days; keep who and what each "
-            "line is about. Write the summary and call klepa__write_week with it and every id, then answer with the "
-            "one word: done."
+            + " Kinds: event happens (at its time when one is given); due must be done or paid by its day; left is "
+            "still not done from before; often repeats: say it once, at the top, with how often it comes, every day "
+            "named for it, its times and its end; open is a to-do with no day: all of them in one closing line. Say "
+            "each thing once; keep who and what each line is about. Write the summary and call klepa__write_week with "
+            "it and every id, then answer with the one word: done."
         )
         return head + "\n\n" + ("\n".join(lines) if lines else "(nothing)")
 

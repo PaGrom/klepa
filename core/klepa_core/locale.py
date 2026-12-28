@@ -152,10 +152,6 @@ TEXT_KEYS = (
     "summary_every_day_until",
     "summary_often",
     "summary_often_until",
-    "summary_every",  # #1209: with counts.every_days
-    "summary_every_until",
-    "summary_next",
-    "summary_from",
     "summary_open",
     "summary_more",
     "month_head",
@@ -740,7 +736,6 @@ COUNT_FIELDS: dict[str, tuple[str, ...]] = {
     "birthdays": ("n",),
     "accounts": ("n",),
     "mailboxes": ("n",),
-    "every_days": ("n",),  # #1209
 }
 _CODE = re.compile(r"^[a-z]{2,3}$")
 

@@ -152,10 +152,6 @@ summary_every_day = "daily {text}"
 summary_every_day_until = "daily {end} {text}"
 summary_often = "often {text}"
 summary_often_until = "o {end} {text}"
-summary_every = "{every} {text}"
-summary_every_until = "{every} {end} {text}"
-summary_next = "{day}"
-summary_from = "{day}"
 summary_open = "open {items}"
 summary_more = "more {n}"
 month_head = "month_head"
@@ -303,7 +299,6 @@ dates = { one = "{n}", other = "{n}" }
 birthdays = { one = "{n}", other = "{n}" }
 accounts = { one = "{n} account", other = "{n} accounts" }
 mailboxes = { one = "{n} mailbox", other = "{n} mailboxes" }
-every_days = { one = "{n} day", other = "{n} days" }
 
 [progress]
 reading = "reading {done} of {total} {of_units}"
