@@ -40,7 +40,7 @@ ASKED = (
     "among them, counts once they chose. If they say it in words instead, call mail_keep again with the same id and "
     "number."
 )
-RECEIPT = " If it pays a bill, Klepa sees to that in a message of her own, so do not ask about it or mark the bill."
+RECEIPT = " Klepa reads it and asks in a message of her own about a bill that it pays, so do not ask that now."
 BILL = (
     "Kept. Klepa's own message asks them with buttons whether this bill is theirs, so do not ask too. Only a press "
     "counts, no words. Until then do not plan it or remind of it."
@@ -171,7 +171,7 @@ class Keeper:
         elif shared and by_word:
             self._gave(row_id, file)
         kept = ASKED if shared is None else ALL if shared else MINE
-        return Said(kept + (RECEIPT if kind == "receipt" else ""))
+        return Said(kept + _after(kind))
 
     def _answered(self, row: sqlite3.Row, says: str, by_word: bool, row_id: int, file: tuple[str, int]) -> Said:
         """One that waits: only the person's words settle it, whatever the model takes it for this time."""
@@ -183,12 +183,12 @@ class Keeper:
             return Said(BILL)
         if says != "mine" and not by_word:
             self.whose.ask(evidence_id)
-            return Said(ASKED)
+            return Said(ASKED + _after(paper["kind"]))
         self.whose.decide(str(paper["person_id"]), paper["sender"], str(paper["kind"]), says, by_word)
         self.whose.settle(evidence_id, by_word, "words")
         if by_word:
             self._gave(row_id, file)
-        return Said(ALL if by_word else MINE)
+        return Said((ALL if by_word else MINE) + _after(paper["kind"]))
 
     def _gave(self, row_id: int, file: tuple[str, int]) -> None:
         self._shared[row_id] = file
@@ -217,3 +217,7 @@ def _name(name: str, ending: str) -> str:
     """The file's name with the ending of what it is; a stranger wrote it, so it is one short line without a link."""
     stem = unlinked(re.sub(r"\.\w{1,5}$", "", name.strip()))
     return stem[:NAME_CHARS].strip() + ending
+
+
+def _after(kind: str) -> str:
+    return RECEIPT if kind == "receipt" else ""

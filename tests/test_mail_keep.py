@@ -273,6 +273,8 @@ async def test_after_a_receipt_the_model_does_not_ask_what_was_paid_with_it(stan
     """The filing asks that itself: two messages would ask one thing."""
     stand.letter(PDF, "Receipt.pdf")
     assert keeper_module.RECEIPT in await stand.keep(kind="receipt", whose=whose)
+    if whose == "household":  # they say in words whose it is
+        assert await stand.keep(kind="receipt", whose="mine") == keeper_module.MINE + keeper_module.RECEIPT
     stand.letter(PDF + b"x", "Ticket.pdf")
     assert keeper_module.RECEIPT not in await stand.keep(kind="ticket", whose=whose)
 
