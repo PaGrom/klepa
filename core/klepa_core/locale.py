@@ -139,6 +139,7 @@ TEXT_KEYS = (
     "fact_moved",  # bills PR 2a: a deadline moved with its document
     "kept_lost",  # #1120
     "fact_back_button",
+    "family_list",
     "fact_moved_back",
     "fact_reminder_dropped",
     "fact_button_off",
@@ -809,6 +810,13 @@ class Locale:
     asking: tuple[str, ...] = ()  # #786: how the words that ask for a reminder begin
     for_all: tuple[str, ...] = ()  # #802: phrases that say a fact is for everyone
     anyones: tuple[str, ...] = ()  # #937: phrases that end a thing for whoever it is
+    for_family: tuple[str, ...] = ()  # #1169: phrases that say a thing is the family's
+    both: tuple[str, ...] = ()  # and those of a button that says it
+    ours: tuple[str, ...] = ()  # the words that call a list the family's
+    lists: tuple[str, ...] = ()  # the words for a list
+    list_words: tuple[str, ...] = ()  # the other words of a title that tell no more than "a list"
+    nots: tuple[str, ...] = ()  # the words of a "no"
+    forgetting: tuple[str, ...] = ()  # and those after which it is none: "do not forget"
     asks: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #832: by `ASKS`
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
@@ -1091,7 +1099,10 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     if not isinstance(birth, list) or not all(is_text(word) and word == word.lower() for word in birth):
         raise fail("birthday.words must be a list of lower-case words")
     names = raw.get("names") or {}  # as common: a locale without them leaves it to the others'
-    for key in ("short", "doubtful", "everyone", "asking", "for_all", "anyones"):
+    for key in (
+        "short", "doubtful", "everyone", "asking", "for_all", "anyones", "for_family", "both", "ours", "lists",
+        "list_words", "nots", "forgetting",
+    ):  # fmt: skip
         lines = names.get(key) or []
         if not isinstance(lines, list) or not all(is_text(line) for line in lines):
             raise fail(f"names.{key} must be a list of texts")
@@ -1162,6 +1173,13 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         asking=tuple(names.get("asking") or []),
         for_all=tuple(names.get("for_all") or []),
         anyones=tuple(names.get("anyones") or []),
+        for_family=tuple(names.get("for_family") or []),
+        both=tuple(names.get("both") or []),
+        ours=tuple(names.get("ours") or []),
+        lists=tuple(names.get("lists") or []),
+        list_words=tuple(names.get("list_words") or []),
+        nots=tuple(names.get("nots") or []),
+        forgetting=tuple(names.get("forgetting") or []),
         asks={key: tuple(asks.get(key) or []) for key in ASKS},
         counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )

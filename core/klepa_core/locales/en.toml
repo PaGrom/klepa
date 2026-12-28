@@ -129,6 +129,7 @@ month_empty = "🗓 Nothing is planned for this month."
 fact_moved = "{text}: moved to {date}."
 kept_lost = "I was restored from a backup and no longer know what exactly you asked me to keep to yourself from this: {papers}. So I tell the others nothing from it. If it is no secret any more, write to me that everyone may hear it."
 fact_back_button = "Put it back"
+family_list = "Family list"
 fact_moved_back = "Put back on {date}."
 fact_reminder_dropped = "Its reminder went: it would have come after that day. Tell me when to remind you."
 fact_button_off = "The question with a button about reminding the other of you is off now. If it is still wanted, tell me again."
@@ -334,6 +335,17 @@ asking = ["remind", "nudge", "ping", "notif"]
 for_all = ["for everyone", "for everybody", "for all", "for us", "for both of us", "for the whole family", "for the family", "for our family", "with everyone", "with everybody", "with the family", "let everyone know", "let everybody know", "everyone should know", "so everyone knows", "tell everyone", "make it shared"]
 # whoever a thing is for: a removal said so takes another member's too (#937)
 anyones = ["for anyone", "for anybody", "for any of us", "for either of us"]
+# the family's list (#1169), whole words in every form: for_family, phrases that say a thing is the family's; both, what
+# a button says for that; ours and
+# lists, the words that call a list the family's, and those for a list; list_words, the other words of a title that tell
+# no more than "a list"; nots and forgetting, the words of a "no", and those after which it is none ("do not forget")
+for_family = ["for everyone", "for everybody", "for all of us", "for us", "for both", "for both of us", "for the two of us", "for the whole family", "for the family", "for our family", "so we both see", "so everyone sees", "list for the family", "list of the family"]
+both = ["both", "all of us", "the whole family", "whole family", "everyone", "everybody"]
+ours = ["family", "our", "shared", "common", "joint"]
+lists = ["list", "lists", "todo", "todos", "chores", "tasks"]
+list_words = ["to", "the", "a", "of", "for", "s", "and", "things", "household", "home", "house", "everyone", "us", "both"]
+nots = ["not", "t", "dont", "cannot", "never", "no", "without", "off"]
+forgetting = ["forget"]
 
 # whether what a person said asks for a reminder of somebody they do not name ("remind her now too", #832; with asking
 # of names): whole words or phrases, but past and noun, which are how a word begins

@@ -321,6 +321,7 @@ class ToolBox:
         self.days: DayNotes | None = None  # #1031: a member's own sentences of a day
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.put_back = "Put it back"  # #1039: Core's own button under an answer, in the locale's words
+        self.family_list = "Family list"  # #1169: the thing Core makes for it, in the locale's words
         self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
         self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
         self.links: LinkReader | None = None  # #737: the runs that read a page

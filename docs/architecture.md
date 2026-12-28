@@ -4487,6 +4487,25 @@ flowchart TD
     K -->|a new reminder for them| V
 ```
 
+**On the family's list** (#1169; `host/family_list.py`). A loose item without a reminder for others is its maker's alone, so "add it to our family list" needs a thing of the family's. The model says that they want it (`for_everyone` of `plan`), and the person's own words must say it too, so that what is private is not shared by a guess. They say it with "for us", "for both", "for the family", or a list called the family's, ours or shared (`called.says_family`: whole words, each language by itself, clause by clause, and not in a clause with a "not"). Only this message counts, typed, spoken or a button pressed; never an earlier one, a forwarded one or a letter.
+
+```mermaid
+flowchart TD
+    P["plan, with for_everyone"] --> G{"private: true, a thing named by matter,<br>a message for right now,<br>or an item the family sees already?"}
+    G -->|yes| AS["its place is as the call says"]
+    G -->|no| W{"does this message say it is the family's?"}
+    W -->|no| MINE["it stays theirs, and the answer has her say so<br>and ask: For both of us / Only me"]
+    W -->|yes| O{"an item that is there: is it private, or made<br>by somebody else and not seen by all?"}
+    O -->|"somebody else's"| NOT["it stays: that is its maker's to say"]
+    O -->|"private, and no button pressed"| MINE
+    O -->|"no, or a new item"| L{"an open plain list of the family's?"}
+    L -->|yes| THERE["it goes there, and the answer names the list"]
+    L -->|no| NEW["Core makes the Family list, it goes there,<br>and the answer names the family's other things"]
+```
+
+- **Which list.** The model looks in `matters` first, and names a list that fits in `matter`; for a new item it is then the model that judges, as with any thing of the family's, and Core asks for no word. An item that is there and private does not go there either without the button. Without one Core takes the oldest whose title says no more than a list or the chores of the family or the home ("Our to-do list", not "Packing list for Rome"; `called.is_plain_list`). When it has to make one, the answer names up to 8 other things of the family's (`family_things`), so that milk "on our shopping list" can still go to "Shopping". A list made for a call that puts nothing there goes again.
+- **Every answer of `plan` about an item says who sees it** (`seen_by`), a loose one's too, but for a filing's. When only the person does, though this message has words for the family, it says how to put that right: `plan` with the id and `for_everyone`. Then the words written ahead (`answer_now`) are not sent.
+
 **Gifts and surprises** (#736) are private to the person who sends them, unless they say who may know: the instruction and `private` of `matter`, `plan` and `remember` say so to the model. A thing made without a word on it is the family's, so the answer to a new one names who sees it, and `matters` shows it for each (`seen_by`); an item's answer also names whoever its reminders go to, and one moved into a family thing says that the family sees it now. What is asked to be private is refused in a family thing, never written there in silence; a filing of a personal record changes no title, notes or item's text there either. A family thing with the title of the person's private one is made only when `private: false` is said. `matters` finds a thing by another form of a word too (`stems`), the exact form first, so that a second list is not made beside the first.
 
 **One thing said in one message has one space** (#1009; `host/one_space.py`). A fact may be its person's alone though nobody asked for it, by Core's caution (above, "Who sees what"), and the model often writes the same words into a matter in the same step, before it can read either answer. The fact's space decides, always, and the call that comes second sees to it:
@@ -4515,7 +4534,7 @@ flowchart TD
 |---|---|---|
 | `matters` | open things, each with its next 5 items, and loose items (or one thing in full by id, or those whose words match `query`, or with `added: true` what the catch-ups of the last 30 days did, #680); each item with its date, todo, a reminder that waits for a button (`waits_for_button`), what waits for ✅ (`waits_done`, the latest time only) and its reminders (`days_before`, time, for whom, how it comes again, next moment). A repeat shows no `date` (#484: its anchor goes stale once passed, and a moved yearly item's anchor is the move day), only `since` when the anchor is still ahead or the item has an end, its rule as JSON (`repeat`, which `plan` takes back) and in words (`repeats`, "yearly on 3 September"), and `next`. A list cut short says how many it left out (`more`, `more_matters`, `more_loose`). Its description makes it the place of Klepa's reminders: asked what is set, the model lists every one from here, for whom and when next, and a reminder a record or note mentions is history; `week` says it is what awaits this week, never the reminders | no |
 | `matter` | makes a thing (an existing one of the same title is offered first) and says who sees it (`seen_by`, #736), renames it, changes its notes, links records, closes or reopens it (by its id, the title only when it changes) | no |
-| `plan` | adds an item (`text`, `date`, `time` or `part`, `until`, `repeat`, `todo`, `fact`, `matter`) with its `remind` set (`days_before`, time, for whom, `comes_again`, `night`), or changes one by id | no |
+| `plan` | adds an item (`text`, `date`, `time` or `part`, `until`, `repeat`, `todo`, `fact`, `matter`, `for_everyone`) with its `remind` set (`days_before`, time, for whom, `comes_again`, `night`), or changes one by id | no |
 | `done` | marks an item's occurrence (a `date`, a period `p12`, or some of its `hours`, #964) done as Klepa (`klepa:<person>`), with the record that shows it (`evidence`), or undoes Klepa's own mark | no |
 | `drop` | cancels an item and the reminders it has; `undo` brings back the item and only the reminders the drop took | yes |
 

@@ -10,9 +10,12 @@ from klepa_core.called import (
     asks_for,
     called,
     called_all,
+    chooses_family,
     is_name_of,
     is_of_noting,
+    is_plain_list,
     only_says,
+    says_family,
     says_for_all,
     speaks_for,
 )
@@ -899,6 +902,62 @@ def test_for_everyone_stands_in_what_was_said_in_any_language(said):
 @pytest.mark.parametrize("said", ["", "запомни: мастер в субботу", "запомни для меня", "everyone knows", "все дома"])
 def test_for_everyone_does_not_stand_in_what_was_said(said):
     assert not says_for_all(said)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "добавь в наш общий семейный список: помыть ванную",
+        "запиши в общий список: лампочка",
+        "не забудь записать в семейный список молоко",
+        "это для нас обоих, запиши",
+        "в список семьи",
+        "додай до нашого списку молоко",
+        "у список сім'ї",
+        "додай у спільні справи",
+        "stavi na našu listu mleko",
+        "Стави на породичну листу",
+        "za nas dvoje",
+    ],
+)
+def test_the_family_or_its_list_stands_in_what_was_said(said):
+    assert says_family(said)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Я нашла список анализов, запиши мне сдать их",
+        "купить семь яблок по списку",
+        "семейный врач дал список лекарств",
+        "договориться со всеми врачами",
+        "не добавляй в семейный список, это только мне",
+        "напиши лист нашій вчительці",
+        "našla sam listu lekova",
+        "nastavi listu",
+        "Hvala za sve! Podseti me sutra",
+        "ne stavljaj na našu listu",
+    ],
+)
+def test_neither_the_family_nor_its_list_stands_in_what_was_said(said):
+    assert not says_family(said)
+
+
+@pytest.mark.parametrize(
+    "title", ["Общие дела", "Семейные дела", "Дела по дому", "Спільні справи", "Kućni poslovi", "Породична листа"]
+)
+def test_a_plain_list_of_the_home_in_any_language(title):
+    assert is_plain_list(title)
+
+
+@pytest.mark.parametrize("label", ["Обоим", "Всей семье", "Нам всем", "Обом", "Всій родині", "Celoj porodici", "Обоје"])
+def test_a_button_for_both_in_any_language(label):
+    assert chooses_family(label)
+
+
+@pytest.mark.parametrize("title", ["Список покупок", "Nastavna lista", "Список семь дел", "Lista lekova"])
+def test_a_list_of_something_is_no_plain_one(title):
+    assert not is_plain_list(title)
 
 
 def card_of(module, language, provider="openai"):
