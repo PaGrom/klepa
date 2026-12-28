@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from ..daynotes import DayNotes
 from ..host.recent import one_line
+from ..set_before import Unsaid
 from ..week import Week
 from .near import Near, hints, lately, near
 from .old import OLD_DAYS, Remark
@@ -89,7 +90,8 @@ class Pictures:
         """`old`: the remarks that were picked, each with its plan's key; `news`: the modules' lines on what is new."""
         now = datetime.fromtimestamp(self.clock(), self.zone)
         today = now.date()
-        things = near(self.own, self.week, person, today)
+        unsaid = self.own.unsaid(person)
+        things = near(self.own, self.week, person, today, unsaid=unsaid)
         name = one_line(self.names[person], 40)
         lives = f" The family lives in {one_line(self.town, 40)}." if self.town else ""
         head = f"Now: {said_day(today)}, {now:%H:%M}. The person: {name}.{lives}"
@@ -106,8 +108,8 @@ class Pictures:
                 for one, plan in old
             ]),
             _Part("Their own words, last seven days", 5, self._notes(person, today)),
-            _Part("Their wishes", 3, self._wishes(person)),
-            _Part("Looked at or told lately", 6, self._lately(person, {one.seen.key for one in things})),
+            _Part("Their wishes", 3, self._wishes(person, unsaid)),
+            _Part("Looked at or told lately", 6, self._lately(person, {one.seen.key for one in things}, unsaid)),
         ]  # fmt: skip
         return _numbered(_cut(head, parts, most * TOKEN_CHARS), tuple(things))
 
@@ -134,7 +136,7 @@ class Pictures:
             if one.day >= since and not self.own.kept(person, one.text)
         ]
 
-    def _wishes(self, person: str) -> list[str]:
+    def _wishes(self, person: str, unsaid: Unsaid) -> list[str]:
         """What they asked to be told, what they want to hear no more of, and their last presses."""
         found = [
             f"- asked for: {self._words(row['words'])}"
@@ -145,7 +147,7 @@ class Pictures:
         for row in self.conn.execute(
             "SELECT kind, value FROM taste WHERE person_id = ? AND undone_at IS NULL ORDER BY id", (person,)
         ):
-            matter = self._still(person, str(row["value"])) if row["kind"] == "matter" else None
+            matter = self._still(person, str(row["value"]), unsaid) if row["kind"] == "matter" else None
             if row["kind"] == "sort":
                 found.append(f"- not for them: {one_line(row['value'], 40)}")
             elif matter is not None:  # a sender's name is a stranger's word: Core holds that one by itself
@@ -155,12 +157,12 @@ class Pictures:
             "ORDER BY id",
             (person, PRESSES),
         ):
-            about = self._still(person, str(row["about"])) or "an earlier matter"
+            about = self._still(person, str(row["about"]), unsaid) or "an earlier matter"
             day = datetime.fromtimestamp(row["made_at"], self.zone).date()
             found.append(f"- {said_day(day)}: {row['pressed']}, {row['sort']}, about {about}")
         return found
 
-    def _lately(self, person: str, there: set[str]) -> list[str]:
+    def _lately(self, person: str, there: set[str], unsaid: Unsaid) -> list[str]:
         found = []
         for one in lately(self.conn, person, self.chats[person], self.clock(), self.zone):
             came = _CAME.get(one.came, one.came)
@@ -168,16 +170,16 @@ class Pictures:
                 found.append(f"- {said_day(one.day)}: {came}")
             elif one.key in there:
                 found.append(f"- {_mark(one.key)}: {came}, {said_day(one.day)}")
-            elif (matter := self._still(person, one.key)) is not None:
+            elif (matter := self._still(person, one.key, unsaid)) is not None:
                 found.append(f"- {matter}: {came}, {said_day(one.day)}")
         return found
 
-    def _still(self, person: str, key: str) -> str | None:
+    def _still(self, person: str, key: str, unsaid: Unsaid) -> str | None:
         """A matter by its number and what it is, when they may still see it."""
         kind, _, ident = key.partition(":")
         if kind == "item":
             row = self.conn.execute("SELECT * FROM item WHERE id = ?", (ident,)).fetchone()
-            seen = None if row is None else self.own.item(person, row)
+            seen = None if row is None else self.own.item(person, row, unsaid)
         elif kind == "fact":
             seen = next((self.own.fact(person, row) for row in self.own.facts(person, "f.key = ?", ident)), None)
         else:

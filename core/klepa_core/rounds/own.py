@@ -129,6 +129,7 @@ class Own:
         if told and row["source"] == "person" and self._said(row, told):
             return Seen(key, told, True)
         name = self._name_of(person, row["fact_key"]) if told else None  # with no words left, none of its thing's
+        # by when the plan was made and not when it was named: a name too few is no harm
         if name is not None and unsaid.left(name, float(row["created_at"])) != name:
             name = None
         return Seen(key, self._kind_of(row, kept, name), False)
@@ -222,6 +223,15 @@ class Own:
 
     def paper_kept(self, record: str) -> bool:
         return bool(keeping.by_others(self.conn, None, record)) or keeping.wordless(self.conn, [record])
+
+    def papers_held(self, person: str) -> set[str]:
+        """The papers of which something is held back from this person while its keeper is asked."""
+        rows = self.conn.execute(
+            "SELECT source_evidence_id FROM fact WHERE key IN (SELECT value FROM json_each(?)) "
+            "AND source_evidence_id IS NOT NULL",
+            (held.hidden_from(self.conn, self.clock(), matters.visible_spaces(person)),),
+        )
+        return {str(row[0]) for row in rows}
 
     # ---- what is kept ------------------------------------------------------------------------------------------------
     def kept(self, person: str, text: str) -> bool:
