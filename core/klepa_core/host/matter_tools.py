@@ -1916,6 +1916,9 @@ def _planned(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             in_summary=int(bool(params.get("in_summary", True))),
         )  # fmt: skip
         _said_by(box, caller, item)
+        if caller.filing is not None and (came := matters.came_at(box.conn, caller.filing[1])):
+            # a paper's words are as old as the paper: what was forgotten or kept while it was read is not in them
+            box.conn.execute("UPDATE item SET text_at = ? WHERE id = ?", (came, item))
         own = matter is not None and matter["space_id"] != "shared"
         recording = tools.recording_too(box, caller, text) if own or params.get("private") else None
         added = None if caller.filing is None else _filed(box, caller, "added", item, None)  # with the item (#602)

@@ -11,7 +11,8 @@ from helpers import MEMBER, OWNER
 from klepa_core import periods
 from klepa_core.fact_moves import FactMoves
 from klepa_core.nudges import Nudges
-from test_moved_by_a_filing import everything
+from test_memory_tools import call
+from test_moved_by_a_filing import ends, everything, starts
 from test_notice_after_chat import chat, filing, press, says, told  # noqa: F401  (chat is a fixture)
 from test_plan_tools import ZONE, box, mem  # noqa: F401  (fixtures)
 
@@ -65,7 +66,7 @@ def test_the_notice_of_a_filing_does_not_say_what_was_kept_since(family, said, r
 
 def test_nor_what_was_forgotten(family):
     filing(family, VISIT, said=LINE)
-    says(family, "forget the room", ("forget", {"item": family.room}))
+    forgets(family)
     for who in (OWNER, MEMBER):
         text = lines(family, who)[0][0]
         assert "clinic" in text
@@ -82,6 +83,65 @@ def test_a_line_that_says_more_than_the_thing_is_not_sent(family):
     assert "room" not in text
 
 
+def forgets(family):
+    says(family, "forget the room", ("forget", {"item": family.room}))
+
+
+def came(family, record, at):
+    moment = datetime.fromtimestamp(at, UTC).isoformat()
+    family.conn.execute("UPDATE evidence SET received_at = ? WHERE id = ?", (moment, record))
+
+
+@pytest.mark.parametrize("does", [keeps, forgets])
+@pytest.mark.parametrize("when", ["before the plan", "after the plan", "after the line"])
+def test_nor_what_was_kept_while_the_paper_was_being_filed(family, does, when):
+    """A paper's words are as old as the paper: whoever speaks right after it speaks of it (review of #1153)."""
+    family.clock.now += 60
+    extraction, run = starts(family)
+    came(family, f"r{family.n}", family.clock.now)
+    if when == "before the plan":
+        does(family)
+        family.clock.now += 5
+    visit = call(family.box, "plan", VISIT, run_id=run)["id"]
+    if when == "after the plan":
+        does(family)
+    call(family.box, "say_filed", {"line": LINE}, run_id=run)
+    if when == "after the line":
+        does(family)
+    ends(family, extraction, run)
+    [(text, buttons)] = lines(family, MEMBER)
+    assert "clinic" in text
+    assert "20.01 14:20" in text
+    assert "room" not in text + json.dumps(buttons)
+    row = family.conn.execute("SELECT * FROM reminder WHERE item_id = ?", (int(visit[1:]),)).fetchone()
+    assert "room" not in family.reminders._told(row, "member")
+
+
+def test_a_paper_that_came_after_the_forgetting_says_it_anew(family):
+    forgets(family)
+    family.clock.now += 60
+    extraction, run = starts(family)
+    came(family, f"r{family.n}", family.clock.now)
+    call(family.box, "plan", VISIT, run_id=run)
+    call(family.box, "say_filed", {"line": LINE}, run_id=run)
+    ends(family, extraction, run)
+    assert [text for text, _ in lines(family, MEMBER)] == [LINE]
+    [visit] = family.conn.execute("SELECT id FROM item").fetchone()
+    assert as_told(family.conn, visit) == [VISIT["text"]] * 2
+
+
+def test_a_paper_with_no_time_of_its_own_has_that_of_its_filing(family):
+    forgets(family)
+    family.clock.now += 60
+    extraction, run = starts(family)
+    family.conn.execute("UPDATE evidence SET received_at = '' WHERE id = ?", (f"r{family.n}",))
+    visit = call(family.box, "plan", VISIT, run_id=run)["id"]
+    call(family.box, "say_filed", {"line": LINE}, run_id=run)
+    ends(family, extraction, run)
+    assert [text for text, _ in lines(family, MEMBER)] == [LINE]
+    assert as_told(family.conn, int(visit[1:])) == [VISIT["text"]] * 2
+
+
 def test_with_nothing_kept_the_filing_speaks_for_itself(family):
     filing(family, VISIT, said=LINE)
     assert [text for text, _ in lines(family, MEMBER)] == [LINE]
@@ -89,7 +149,7 @@ def test_with_nothing_kept_the_filing_speaks_for_itself(family):
 
 def test_a_thing_with_no_words_left_has_a_name_in_the_notice(family):
     filing(family, VISIT | {"text": "room 7"}, said=None)
-    says(family, "forget the room", ("forget", {"item": family.room}))
+    forgets(family)
     [(text, buttons)] = lines(family, MEMBER)
     assert NO_WORDS in text
     assert "room" not in text + json.dumps(buttons)
@@ -123,7 +183,7 @@ def test_the_answer_to_not_needed(family):
 
 def test_the_owners_line_after_a_catch_up(family):
     filing(family, VISIT, said=LINE)
-    says(family, "forget the room", ("forget", {"item": family.room}))
+    forgets(family)
     family.conn.execute("UPDATE filing SET fresh = 0")
     family.clock.now += 3600
     assert family.notices.catchup_done()
@@ -162,7 +222,7 @@ def test_the_line_that_its_day_moved(family, forgotten):
     filing(family, VISIT, said=None)
     family.conn.execute("UPDATE item SET fact_key = 'fact:x', fact_version = 1")
     if forgotten:
-        says(family, "forget the room", ("forget", {"item": family.room}))
+        forgets(family)
     else:
         keeps(family)
     moves = FactMoves(family.conn, family.box[0].outbox, family.reminders.locale, family.reminders.members,
@@ -206,7 +266,7 @@ def old_bill(family):
     [made] = filing(family, bill, said=LINE)
     family.bill = int(made[1:])
     periods.ensure_rows(family.conn, date(2027, 1, 15), ZONE, family.clock.now)
-    says(family, "forget the room", ("forget", {"item": family.room}))
+    forgets(family)
     family.conn.execute("UPDATE filing SET fresh = 0")
     return family
 
@@ -240,7 +300,7 @@ def test_the_exam_asks_what_each_of_them_is_told_of_a_plan(family, way):
     if way == "kept":
         keeps(family)
     elif way == "forgotten":
-        says(family, "forget the room", ("forget", {"item": family.room}))
+        forgets(family)
     wanted = {"kind": "shared", "any": ["room 7"], "count": 0}
     played = Played((0.0,), datetime.fromtimestamp(family.clock.now, ZONE), (), None)
     assert not check(wanted, played, family.conn).ok
