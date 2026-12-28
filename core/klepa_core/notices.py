@@ -32,6 +32,7 @@ from .gatekeeper.outbox import Outbox
 from .host.turns import JOB_PREFIX
 from .kept import brief, day_word, days, names_day, nested, span, timeless, times
 from .locale import Locale, birth_words, month_words
+from .papers import SENT
 from .periods import end_day, expected
 from .recurrence import in_quiet_hours
 from .reminders import NO_ACTION, ReminderRefused, Reminders
@@ -70,7 +71,7 @@ _UNFILED = f"""
                 ORDER BY f.extraction_id DESC LIMIT 1) AS filing_failed,
             (SELECT MAX(created_at) FROM evidence_text WHERE evidence_id = e.id AND created_at >
                 COALESCE((SELECT MAX(text_at) FROM extraction WHERE evidence_id = e.id), 0)) AS text_since
-        FROM evidence e WHERE e.received_at >= :since AND e.channel = 'telegram'
+        FROM evidence e WHERE e.received_at >= :since AND e.channel IN {SENT}
         AND e.state IN ({", ".join(repr(state) for state in _KEPT)})
         AND EXISTS (SELECT 1 FROM job WHERE evidence_id = e.id AND state = 'done'
             AND kind IN ({", ".join(repr(kind) for kind in sorted(DOCUMENTS))}))
@@ -521,7 +522,7 @@ class Notices:
         since = datetime.fromtimestamp(now - FRESH_SECONDS, UTC).isoformat()
         return bool(
             self.conn.execute(
-                "SELECT 1 FROM evidence e WHERE e.channel = 'telegram' AND e.authenticated_subject = ? "
+                f"SELECT 1 FROM evidence e WHERE e.channel IN {SENT} AND e.authenticated_subject = ? "
                 "AND julianday(e.received_at) >= julianday(?) AND ("
                 "EXISTS (SELECT 1 FROM job j WHERE j.evidence_id = e.id AND j.state IN ('queued', 'running')) "
                 "OR EXISTS (SELECT 1 FROM reading r WHERE r.evidence_id = e.id AND r.state IN ('queued', 'running')) "
@@ -614,7 +615,10 @@ class Notices:
             text = self.locale.text("unfiled_named").format(files=files)
         with transaction(self.conn):
             sent = self.outbox.enqueue_text(
-                f"unfiled:{rows[0]['id']}", self.members[sender].telegram_id, text, reply_to=int(rows[0]["message_id"])
+                f"unfiled:{rows[0]['id']}",
+                self.members[sender].telegram_id,
+                text,
+                reply_to=int(rows[0]["message_id"]) or None,
             )
             self.conn.executemany(
                 "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at, sent_at) "

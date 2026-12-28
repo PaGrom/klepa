@@ -458,6 +458,7 @@ def sandbox_for(processing: ProcessingConfig, private: Sequence[Path]) -> Sandbo
         processing.pdftoppm,
         processing.pdfseparate,
         processing.pdfunite,
+        processing.pdfinfo,
         processing.textutil,
     )
     interpreters = Path(os.path.realpath(sys.base_prefix)).parent

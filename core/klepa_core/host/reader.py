@@ -33,6 +33,7 @@ from ..events import EventLog
 from ..forgetting import Forgetting
 from ..knowledge import Knowledge
 from ..nudges import NUDGE_TURN_SECONDS, Nudges
+from ..papers import SENT
 from ..processing.jobs import BEING_READ, being_read
 from ..week import WEEK_TURN_SECONDS, Week
 from . import arrange, extraction
@@ -504,7 +505,7 @@ class Reader:
         since = self.clock() - ARCHIVE_WINDOW_SECONDS
         row = self.conn.execute(
             "SELECT (SELECT COUNT(*) FROM extraction x JOIN evidence e ON e.id = x.evidence_id "
-            "WHERE e.channel != 'telegram' AND x.started_at > ?) "
+            f"WHERE e.channel NOT IN {SENT} AND x.started_at > ?) "
             "+ (SELECT COUNT(*) FROM import_group WHERE started_at > ?) "
             "+ (SELECT COUNT(*) FROM reading r JOIN evidence e ON e.id = r.evidence_id "
             "WHERE e.channel = 'vault' AND r.started_at > ?) "

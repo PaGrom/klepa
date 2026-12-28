@@ -80,7 +80,7 @@ from .links.asked import AskedLinks
 from .links.desk import LinkDesk
 from .links.desk import forget_old as forget_old_looks
 from .links.reader import LinkReader
-from .modules import link, mailserver
+from .modules import keeper, link, mailserver
 from .modules.builtin import LINKS
 from .modules.desk import ModuleDesk, forbidden_hosts
 from .modules.hub import ModuleHub
@@ -88,6 +88,7 @@ from .modules.link import Linking
 from .modules.opener import Opener
 from .modules.process import end_leftovers
 from .modules.store import RUNNING, ModuleStore
+from .modules.whose import Whose
 from .notices import Notices
 from .nudges import NUDGE_AT, Nudges
 from .privacy import PrivacyJournal, PrivacyJournalError, mirror_pending
@@ -799,6 +800,38 @@ def _modules(
         desk.offer_by_word(hub)
         loops.append(("module_desk", desk.run))
     return loops
+
+
+def _papers(
+    cfg: Config,
+    conn: sqlite3.Connection,
+    host: HostParts,
+    hub: ModuleHub,
+    outbox: Outbox,
+    events: EventLog,
+    attachments: Attachments,
+    gatekeeper: Gatekeeper,
+    evidence: EvidenceStore,
+    jobs: Jobs,
+) -> list[tuple[str, Loop]]:
+    """#986: a file of a person's mail kept as a paper of theirs, and the question whose it is."""
+    people = {member.telegram_id: member.person_id for member in cfg.members}
+    whose = Whose(conn, outbox, cfg.locale, people, events)
+    attachments.whose_pressed, gatekeeper.on_kept = whose.pressed, whose.closed
+    messages = host.tools.messages
+    ids = {person: telegram_id for telegram_id, person in people.items()}
+
+    def said(person: str, chat_id: int, row_id: int) -> str | None:
+        row = conn.execute(
+            "SELECT message_id FROM host_message WHERE id = ? AND chat_id = ?", (row_id, chat_id)
+        ).fetchone()
+        if row is None or messages is None:
+            return None
+        return messages.text(chat_id, int(row["message_id"]), ids[person], strict=True)
+
+    if keeper.KEEPS and hub.opener is not None:
+        hub.builtins["mail_keep"] = keeper.Keeper(hub, hub.opener, evidence, jobs, whose, said).ask
+    return [("mail_papers", whose.run)]
 
 
 def _links(
@@ -1954,6 +1987,19 @@ async def run_service(
                         session=session,
                         readers=None if processing is None else processing.readers,
                     )
+                    if processing is not None and attachments is not None and host.tools.modules is not None:
+                        side_loops += _papers(
+                            cfg,
+                            conn,
+                            host,
+                            host.tools.modules,
+                            outbox,
+                            events,
+                            attachments,
+                            gatekeeper,
+                            store,
+                            processing.jobs,
+                        )
                     assert forget_reset is not None
                     restore_forget = _restore_forget(cfg, host, conn, events, forget_reset)
                     side_loops.append(("forget_reset", forget_reset.run))

@@ -23,7 +23,7 @@ from klepa_core.events import EventLog
 from klepa_core.host.egress import EgressProxy, open_tcp
 from klepa_core.modules import desk
 from klepa_core.modules.budget import TOKEN_BUDGET, modules_part, person_cost, tokens
-from klepa_core.modules.builtin import LINKS, builtin_lines
+from klepa_core.modules.builtin import LINKS, MAIL_KEEP, builtin_lines
 from klepa_core.modules.bundle import pinned, read_bundle
 from klepa_core.modules.process import ModuleProcess
 from klepa_core.modules.store import described
@@ -699,7 +699,7 @@ def test_a_person_with_search_and_the_shipped_modules_stays_in_the_budget(cfg_ho
         bundle = read_bundle(folder, forbidden_hosts=cfg_hosts)
         modules.append(described(bundle, pinned(bundle, asyncio.run(desk.list_tools(bundle)))))
     assert len(modules) == 2
-    part = modules_part(modules, own=builtin_lines(LINKS))
+    part = modules_part(modules, own=[*builtin_lines(LINKS), *builtin_lines(MAIL_KEEP)])
     assert person_cost(search=True, modules=part) <= TOKEN_BUDGET
 
 

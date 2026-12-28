@@ -57,7 +57,7 @@ from ..week import taken_off
 from . import family_list, one_space, out_of_sight, tools
 from .messages import session_start
 from .served import EXPECTED, clean
-from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
+from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, record_to_build_on
 from .turns import JOB_PREFIX
 
 KINDS = {"m": "a matter", "i": "an item", "p": "a period"}
@@ -567,7 +567,7 @@ def _linkable(box: ToolBox, caller: Caller, space: str, records: list[str]) -> l
     """The records a thing of this space takes; refused before anything is written."""
     found = []
     for ident in records:
-        record = _record(box, caller, ident)
+        record = record_to_build_on(box, caller, ident)
         if space == "shared" and record["space_id"] != "shared":
             if caller.filing is not None:  # a personal receipt stays out of a family thing (R2.8)
                 continue
@@ -3529,7 +3529,9 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if period is None:
             raise ToolRefused("no such period of this item")
         day = date.fromisoformat(str(period["cycle"]))
-    evidence = None if params.get("evidence") is None else str(_record(box, caller, params["evidence"])["id"])
+    evidence = (
+        None if params.get("evidence") is None else str(record_to_build_on(box, caller, params["evidence"])["id"])
+    )
     if undo and not _may_open(box, caller, int(row["id"]), day):
         raise ToolRefused("a paper filed by itself opens nothing again but what this filing marked: leave it done")
     if (
