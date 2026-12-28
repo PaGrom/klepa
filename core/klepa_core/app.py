@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db, filing, keeping, periods, restore, retention, rounds, upgrade_job
+from . import botapi, db, filing, keeping, next_value, periods, restore, retention, rounds, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
@@ -1892,6 +1892,9 @@ async def run_service(
                 )
                 if host is not None:
                     host.tools.voice_days = cfg.retention.voice_days
+                    if host.tools.knowledge is not None:  # #1126
+                        begin_values = functools.partial(next_value.on_day, host.tools.knowledge)
+                        scheduler.jobs.append(DailyJob("next_values", next_value.BEGIN_AT, begin_values))
                 reminders = Reminders(  # stage 4a: sent by Core itself, also while the host is held
                     conn,
                     outbox,

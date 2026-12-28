@@ -299,9 +299,9 @@ def hearing(failed: list[str]) -> list[Any]:
 
     def ended(self: adapter.AdapterServer, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         reason = adapter._reason(message)
-        if (
-            message.get("success") is not True and reason != "auth"
-        ):  # an attempt refused once is tried with a new sign-in
+        blocked = ":klepa-probe:" in str(message.get("session_key"))  # the start gate's, by Core and on purpose (#1191)
+        # an attempt refused once is tried with a new sign-in
+        if message.get("success") is not True and reason != "auth" and not blocked:
             failed.append(reason)
         return end(self, boot_id, message)
 

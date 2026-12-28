@@ -410,6 +410,9 @@ def test_a_number_goes_with_its_name_and_the_rest_stays(home, text, left):
     assert unsaid.left(text, at) == left
 
 
+BOTH = ("The dentist is on 21 January 2027 at 9:30", {"field": "date", "value": "2027-01-21"})
+
+
 @pytest.mark.parametrize(
     ("statement", "more", "text", "left"),
     [
@@ -428,6 +431,19 @@ def test_a_number_goes_with_its_name_and_the_rest_stays(home, text, left):
         ("The rent of the flat is 1.200,00 euro",
          {"field": "number", "what": "rent", "value": "1.200,00", "about": "flat"},
          "pay for the flat, 1200 euro", "pay for the flat"),
+        ("The fee of the dentist is 40 euro", {"field": "number", "what": "fee", "value": "40"},
+         "pay the dentist, 40 euro before Tuesday", "pay the dentist, before Tuesday"),
+        ("Take 2 pills of vitamin D", {"field": "number", "what": "pills", "value": "2", "about": "vitamin D"},
+         "vitamin D, 2 pills at 9 and 1 at 20", "vitamin D"),
+        ("Take 2 pills of vitamin D", {"field": "number", "what": "pills", "value": "2", "about": "vitamin D"},
+         "vitamin D, 2 pills at 9", "vitamin D, at 9"),
+        (*BOTH, "call the dentist, on 21 January at 9:30", "call the dentist"),
+        (*BOTH, "call the dentist on 21 January at 9:30", "call the dentist"),
+        (*BOTH, "dentist, on Thursday 21 January at 9:30", "dentist"),
+        (*BOTH, "dentist on 22 January at 9:30", "dentist on 22 January"),
+        (*BOTH, "meet the dentist Ann January at 9:30", "meet the dentist Ann"),
+        (*BOTH, "dentist on Thursday 21 January at 9:30", "dentist"),
+        ("The dentist is at 9:30", {}, "dentist, from 9:30 to 10:00", "dentist"),
     ],
 )  # fmt: skip
 def test_words_days_and_sums(home, statement, more, text, left):
@@ -520,7 +536,11 @@ def test_only_what_is_said_of_the_same_thing_goes_and_no_half_is_left(home, fact
         ("dentist room 7 or 8 bring the card", "dentist bring the card"),
         ("dentist, room 7 at 9:30", "dentist, at 9:30"),
         ("dentist, room 7 at 9", "dentist, at 9"),
-        ("dentist, room 7 on Monday", "dentist, Monday"),
+        ("dentist, room 7 on Monday", "dentist, on Monday"),
+        ("dentist, room 7 until Monday", "dentist, until Monday"),
+        ("dentist, 18.01 room 7 at 9:30", "dentist, 18.01 at 9:30"),
+        ("dentist, room 7 at 9 or 10", "dentist, at 9 or 10"),
+        ("dentist, at room 7 before Monday", "dentist, before Monday"),
         ("dentist, room 7 on 18 January", "dentist, on 18 January"),
         ("dentist, room 7 9:30", "dentist, 9:30"),
         ("dentist, not in room 7 but at 9", "dentist"),
