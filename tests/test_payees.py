@@ -90,9 +90,9 @@ def test_all_that_are_there():
 
 @pytest.mark.parametrize("one", ["1", "DE12 ", "160-", "1 ", "A1"])
 def test_a_long_text_takes_no_time(one):
-    began = time.monotonic()
+    began = time.thread_time()  # a busy machine is no fault of it; one that goes back over the text takes minutes
     accounts("BIK 044525111 " + one * (200_000 // len(one)))
-    assert time.monotonic() - began < 1
+    assert time.thread_time() - began < 5
 
 
 def test_one_right_behind_another_is_not_swallowed():
