@@ -484,6 +484,20 @@ def test_the_week_instruction_keeps_the_context_out_of_the_text():
     assert "gives the tone, never a list" in text
 
 
+def test_the_week_instruction_asks_for_the_guests_and_for_easy_words():
+    """#1209, the real model's plays: once in five it left out who was staying, it put a meeting at a place nobody had
+    named, and it wrote "today, on Monday" and old dates as an office does."""
+    from klepa_core.host.instruction import week_instruction
+
+    text = " ".join(week_instruction("ru").split())
+    assert "always say so here, by name" in text
+    assert "Say of a thing only what its line says" in text
+    assert "a day of this week by its weekday alone" in text
+    assert "it still waits, without its old date" in text
+    assert "read in the morning of its first day" in text  # on 1 January New Year's Eve is over
+    assert "nor a list it stands on" in text  # "in your shopping list": nobody keeps one
+
+
 def test_the_week_instruction():
     from klepa_core.host.instruction import MAX_CHARS, WEEK_TOOLS, week_instruction
 
