@@ -167,6 +167,7 @@ async def test_what_a_filing_says_of_it_is_marked_and_goes_nowhere(fb, tmp_path,
     record = await paper(kept, tmp_path, one=papers.Paper(sender, "", "", "ticket"))
     filing_run(conn, record)
     line = "Your flight is on 28.12.2026. Pay at https://pay.example/x or call +49 30 12345678 " + "now " * 50
+    fcall(fb, "plan", {"text": "the flight", "date": "2026-12-28", "todo": False})
     fcall(fb, "say_filed", {"line": line})
     said = conn.execute("SELECT said FROM filing").fetchone()[0]
     assert said.startswith(f"From the mail, {shown}: Your flight is on 28.12.2026")
@@ -622,7 +623,7 @@ async def test_a_contract_that_bills_is_held_and_asked_about_once(desk):
         desk.held(tool, **params)
     assert desk.items() == []
     assert desk.asks() == []  # its filing is not over
-    desk.does("say_filed", line="Added the rent")
+    desk.held("say_filed", line="Added the rent")
     desk.ends()
     assert desk.asks() == [HELD_ASKS]
     assert desk.buttons() == ["Yes", "Do not remind"]
