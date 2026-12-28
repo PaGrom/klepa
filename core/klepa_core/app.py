@@ -53,6 +53,7 @@ from .host.instruction import instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
 from .host.ledger import Ledger
+from .host.limits import LimitWords
 from .host.masks import Masks
 from .host.messages import OwnMessages
 from .host.peek import ServicePeek
@@ -873,7 +874,7 @@ def _open_to_jobs(host: HostParts) -> Callable[[], bool]:
 
     def ready() -> bool:
         gate = host.supervisor.channel
-        open_ = host.supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
+        open_ = host.supervisor.answers and gate is not None and gate.is_open
         return open_ and not host.queue.held(None)
 
     return ready
@@ -1071,7 +1072,7 @@ def _replay(
 
     def ready() -> bool:  # and not while a restore's forget waits (1b-7a, F5)
         gate = supervisor.channel
-        open_ = supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
+        open_ = supervisor.answers and gate is not None and gate.is_open
         return open_ and not host.queue.held(None)
 
     return Replay(
@@ -1123,7 +1124,7 @@ def _file_turns(
 
     def ready() -> bool:
         gate = supervisor.channel
-        return supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
+        return supervisor.answers and gate is not None and gate.is_open
 
     return FileTurns(
         conn, host.queue, adapter.turns, journal, _turn_rpc(cfg, adapter), events, ready,
@@ -1407,6 +1408,7 @@ def _drafts(
         archive_per_hour=cfg.archive_per_hour,  # #419
     )
     host.reader.failing = adapter.failing
+    host.reader.limited = lambda: host.supervisor.limit.on
     host.reader.forgetting, host.reader.days = host.tools.forgetting, host.tools.days
     host.reader.knowledge = host.tools.knowledge  # stage 3b: a new text version retires older extracted facts
     drafts = Drafts(
@@ -1957,7 +1959,9 @@ async def run_service(
                         side_loops.append(("main_sessions", main_prune.run))
                 if host is not None:  # stage 4c: a person's message without an answer for ten minutes
                     adapter, gateway = host.adapter, host.supervisor
-                    silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)
+                    silence = Silence(conn, alerts, lambda: gateway.answers)
+                    gateway.limit_words = LimitWords(conn, journal, host.queue, outbox, alerts, cfg.locale,
+                                                     ZoneInfo(cfg.timezone), gateway.limit)  # fmt: skip
                     boot, begin = _ledger_parts(cfg, host)  # v3: a lost message is told to the person
                     alone = None if begin is None or forget_reset is None else forget_reset.alone(begin)
                     skipped = Skipped(conn, journal, outbox, cfg.locale, events, cfg.quiet_hours,

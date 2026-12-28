@@ -1110,6 +1110,15 @@ function runRefusals(): Map<string, string> {
   return store[REFUSALS];
 }
 
+const LIMITS = Symbol.for("klepa-adapter.limits");
+
+/** The runs that met the account's used-up usage limit, and the seconds until it is back (#1164). */
+function runLimits(): Map<string, number> {
+  const store = globalThis as unknown as Record<symbol, Map<string, number> | undefined>;
+  store[LIMITS] ??= new Map();
+  return store[LIMITS];
+}
+
 /** The refusal's code, unless OpenClaw itself names another reason of the failure with the reply. */
 function refusalOf(runId: string, payload: Record<string, unknown>): string | undefined {
   const named = failureKind(payload.text, payload.failure);
@@ -1636,6 +1645,12 @@ export function assistantError(messages: unknown): string | undefined {
   return undefined;
 }
 
+/** The provider's own code of the error `assistantError` found: without one, the last answer is an earlier turn's. */
+function assistantErrorCode(messages: unknown): unknown {
+  const last = Array.isArray(messages) ? messages.findLast((message) => isRecord(message) && message.role === "assistant") : undefined;
+  return isRecord(last) ? last.errorCode : undefined;
+}
+
 /** The provider refused the request itself, not its sign-in, its limits or its length (#815): the error's own code, for
  * the owner's alert, never its text. What it dislikes may stand anywhere in the conversation, so every later message of
  * it may be refused too. undefined: the run's last answer is no such refusal. */
@@ -1648,6 +1663,18 @@ export function requestRefusal(messages: unknown): string | undefined {
   if (kind !== "request" && !(kind === "other" && last.errorType === "invalid_request_error")) return undefined;
   const code = typeof last.errorCode === "string" && /^[a-z0-9_]{1,64}$/i.test(last.errorCode) ? last.errorCode : "invalid_request";
   return TOO_LONG.test(code) || TOO_LONG.test(error) || ACCOUNT.test(code) ? undefined : code;
+}
+
+/** What a failure says of the account's usage limit: the seconds until it is back, 0 when it is used up for a time not
+ * told, undefined when it is not used up (#1164). As Core reads it (host/limits.py, `left`). */
+export function limitSeconds(error: unknown, code?: unknown): number | undefined {
+  const words = typeof error === "string" ? error : "";
+  const left = /try again in ~?(\d{1,6}) ?(s|min|h)/i.exec(words);
+  const unit = left?.[2]?.toLowerCase();
+  const seconds = left === null ? 0 : Math.max(Number(left[1]) * (unit === "h" ? 3600 : unit === "min" ? 60 : 1), 60);
+  if (code === "usage_limit_reached" || /\busage_limit_reached\b/i.test(words)) return seconds;
+  // the same words for any 429 of ChatGPT's: a provider that is only busy asks for less, or names no time
+  return /\busage limit\b|needs a short break/i.test(words) && seconds >= 300 ? seconds : undefined;
 }
 
 const ACCOUNT = /api_key|auth|billing|quota|rate_limit|credit/i;
@@ -1696,7 +1723,7 @@ export function failureKind(error: unknown, failure?: unknown): string {
   if (/couldn't accept this request|^LLM request rejected/i.test(text)) return TOO_LONG.test(text) ? "context" : "request";
   if (/couldn't save your conversation|permission to save your conversation/i.test(text)) return "storage";
   if (/This model was not found/i.test(text)) return "model";
-  if (/HTTP 429|rate limit|needs a short break|is limiting requests/i.test(text)) return "rate_limit";
+  if (/HTTP 429|(?:rate|usage)[ _]limit|needs a short break|is limiting requests/i.test(text)) return "rate_limit";
   if (/timed? ?out|took too long/i.test(text)) return "timeout";
   const provider = /HTTP 5\d\d|The AI service is (?:busy|having trouble|temporarily overloaded)|is at capacity|Couldn't (?:reach|connect to) the AI/;
   if (provider.test(text)) return "provider";
@@ -2981,10 +3008,11 @@ export function hookHandlers(
     const runId = text(event?.runId ?? ctx?.runId);
     if (runId === undefined || !isRecord(event?.payload) || event.payload.isError !== true) return undefined;
     const code = refusalOf(runId, event.payload);
-    if (code === undefined || !passedRuns().has(runId) || internalRuns().has(runId)) return undefined;
+    const limit = runLimits().get(runId) ?? limitSeconds(event.payload.text);
+    if ((code === undefined && limit === undefined) || !passedRuns().has(runId) || internalRuns().has(runId)) return undefined;
     return recentReplies().some((reply) => reply.runId === runId) 
       ? undefined
-      : { run_id: runId, error_code: code, forwarded: forwardedRuns().has(runId) ? true : undefined };
+      : { run_id: runId, error_code: code, limit_seconds: limit, forwarded: forwardedRuns().has(runId) ? true : undefined };
   };
   const pushSpool = () => {
     spool.push(link).catch((error: unknown) => warn(`spooled: ${why(error)}`));
@@ -3277,7 +3305,8 @@ export function hookHandlers(
         const kind = code !== undefined ? "request" : failureKind(payload.text, payload.failure);
         // #1018: whether this reply leaves as one message, should OpenClaw never tell how its send ended
         const whole = typeof payload.text === "string" && payload.text.length <= ONE_MESSAGE_CHARS;
-        const said = { error_kind: error ? kind : undefined, error_code: code, forwarded, one_message: whole ? true : undefined };
+        const limit = error ? runLimits().get(runId) ?? limitSeconds(payload.text) : undefined;
+        const said = { error_kind: error ? kind : undefined, error_code: code, limit_seconds: limit, forwarded, one_message: whole ? true : undefined };
         const fields = { run_id: runId, error, ...said };
         void retries.send(link, "turn_reply", fields);
       }
@@ -3414,6 +3443,9 @@ export function hookHandlers(
         const refusal = requestRefusal(event?.messages);
         if (runId !== undefined && refusal !== undefined) keepLast(runRefusals(), runId, refusal);
         else if (runId !== undefined) runRefusals().delete(runId); // a later attempt ended otherwise
+        const limit = success ? undefined : limitSeconds(lastError ?? event?.error, lastError === undefined ? undefined : assistantErrorCode(event?.messages));
+        if (runId !== undefined && limit !== undefined) keepLast(runLimits(), runId, limit);
+        else if (runId !== undefined) runLimits().delete(runId);
         const allowed = runId === undefined ? undefined : runTools().get(runId);
         if (runId !== undefined && allowed !== undefined) {
           try {  // a dead name beside a later one is no loss
@@ -3431,6 +3463,7 @@ export function hookHandlers(
           attempt,
           success,
           error_kind: success ? undefined : failureKind(lastError ?? event?.error),
+          limit_seconds: limit,
           // a forward the run made no tool call for is still nobody's own words for the runs after it
           forwarded: runId !== undefined && forwardedRuns().has(runId) ? true : undefined,
           tools_missing: trouble === undefined || trouble.missing.size === 0 ? undefined : [...trouble.missing],

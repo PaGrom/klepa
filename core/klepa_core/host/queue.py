@@ -848,6 +848,15 @@ class HostQueue:
         )
         return cursor.rowcount == 1
 
+    def notice_since(self, chat_id: int, kind: str, since: float) -> bool:
+        """The same for a notice that is said once: whether the chat has had none of this kind since then."""
+        cursor = self.conn.execute(
+            "INSERT INTO host_notice(chat_id, kind, sent_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(chat_id, kind) DO UPDATE SET sent_at=excluded.sent_at WHERE host_notice.sent_at < ?",
+            (chat_id, kind, self.clock(), since),
+        )
+        return cursor.rowcount == 1
+
     def closed_reply(
         self, outbox: Outbox, text: str, chat_id: int, written: int, message_id: int, thread: int | None
     ) -> bool:

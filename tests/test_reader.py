@@ -890,6 +890,19 @@ def test_a_failed_reset_waits_its_back_off_and_is_not_tried_while_the_host_is_he
     assert resets.calls == [peer, peer]
 
 
+def test_nothing_is_begun_while_the_accounts_usage_limit_is_used_up(worker):
+    """#1164: each try would fail, and five in a row would tell the owner that no job starts."""
+    reader, conn, *_ = worker
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    reader.limited = lambda: True
+    asyncio.run(reader.step())
+    assert states(conn) == {"p1#1": "queued"}
+    reader.limited = lambda: False
+    asyncio.run(reader.step())
+    assert states(conn) == {"p1#1": "running"}
+
+
 def test_the_backlog_is_read_newest_first(worker):
     """Final review I4: after an upgrade, the photos sent last are the ones a person most likely asks about."""
     reader, conn, _clock, _, _, _, _ = worker

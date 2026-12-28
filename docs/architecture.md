@@ -1251,6 +1251,11 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
 
 At the Mac, that Klepa's own `klepa upgrade (--config C | --instance NAME) [--to X]` does the same. It moves an installed Klepa to
 a newer release (the installer design, section 6).
+- **Not while the model's usage limit is used up (#1164).** First the running gateway is asked how much of the
+  account's limits is used (`usage.status`, no turn of the model; an answer more than two minutes old is asked for again). A used-up one ends the upgrade there: nothing is
+  built or stopped, and the owner reads until when, in the output, the log and the service chat, also after the button.
+  When it cannot be told the upgrade goes on, and a limit that runs out in the middle of it does not fail the start
+  gate.
 - **Building.** The new version goes into a venv of its own beside the current one. That release's `install.sh
   --build-venv` builds it, with the uv and build tools that release pins. The script is run only after its SHA-256
   matches the release's `SHA256SUMS`.
@@ -1599,7 +1604,7 @@ flowchart LR
 - `heartbeat`, every 5 seconds, carries the policy the host runs with, the plugin's hash, its registrations, the model and the runtime;
 - `dispatch` comes from `before_dispatch`: every message OpenClaw read, before anything else happens to it. Core answers whether it is handled or goes on to a turn. `press` brings a button pressed, and `spooled` a message Core missed;
 - `prompt_built` comes from `before_prompt_build`. Core answers with its instruction, the tools the turn may use (none for the probes) and the text a person reads when the model fails;
-- `turn_start` comes from `before_agent_run`. A turn is registered only when it answers an open message of that person's chat, and only after `before_prompt_build` ran for that run, so the prompt carries Core's instruction. Which message it answers is told under [A person's message](#a-persons-message). A registered turn reaches the model; in HOLD and STOPPED it is blocked with the hold text. A message is taken only by a live turn of the same boot: after a crash, the new process's run of the turn takes it (scenario 32);
+- `turn_start` comes from `before_agent_run`. A turn is registered only when it answers an open message of that person's chat, and only after `before_prompt_build` ran for that run, so the prompt carries Core's instruction. Which message it answers is told under [A person's message](#a-persons-message). A registered turn reaches the model; in HOLD and STOPPED it is blocked with the hold text, and while the usage limit is used up with none (Core tells the person itself, #1164). A message is taken only by a live turn of the same boot: after a crash, the new process's run of the turn takes it (scenario 32);
 - `turn_reply` reports how a turn that reached the model replied: with the model's answer, or with OpenClaw's report of the model's error; `turn_end` how the run ended, `turn_sent` whether Telegram took its reply, and `send_cancelled` a text the plugin kept from leaving;
 - `GET /v1/tools` and `POST /v1/tool` serve the MCP server of the adapter's package, which has no key: a call's authority is the signature inside it (see [Core's tools](#cores-tools)).
 
@@ -1778,6 +1783,8 @@ sequenceDiagram
     G-->>C: the RPC's answer (ok, or the error's status), within 150 s
     alt ok
         C->>C: RUNNING: the token file, channels.start
+    else the account's usage limit is used up
+        C->>C: RUNNING, and people's turns wait until it is back (#1164)
     else auth
         C->>C: STOPPED, owner told to log in again
     else silent after one more try (30 s later)
@@ -1788,6 +1795,7 @@ sequenceDiagram
 ```
 - **STARTING.** The gateway runs but gets no messages and sends nothing until it passes the start gate: a full heartbeat within 60 seconds (the spec's 30 cut healthy gateways off on a busy Mac, #554), the gateway ready, and two probes. A gateway that is still coming up is waited for (#840, below). The probes are runs Core starts itself, each on a session of its own. For the first, the adapter must report `before_prompt_build` and `before_agent_run`, and Core's block must end the turn there, without the model. Hooks without `allowConversationAccess` never report, so such a host never gets messages. The second probe goes to the model, through the egress proxy. A token the model refuses stops the gateway at once, and the owner is told to log in again and press Resume, before a person's question meets it. OpenClaw itself retries a busy provider for about 80 seconds within a turn, so the probe waits up to 150 seconds, and a model that erred otherwise or stayed silent is asked once more after 30 seconds. If it still errs, the host runs anyway and the owner gets one alert: people get Core's apology for each message until the provider answers again, without waiting for anyone. If it stays silent, the gateway stops, because a person would meet silence.
 - **RUNNING.** The host gets messages. A new `boot_id`, or a new gateway process that Core sees in launchd before its first heartbeat, means the gateway restarted; it passes the gate again, without alerts. The first probe of a gateway that replaces another waits up to 150 seconds; a first start waits 60.
+- **The usage limit is used up (#1164).** No state, and no failure: the provider's word for it proves that the way to the model works, so the start gate passes at once. See [below](#the-accounts-usage-limit-is-used-up).
 - **HOLD.** Three minutes without a heartbeat, or the owner's Pause. No turn starts and turns are blocked. While the owner has paused Klepa, the channel stays open: Core keeps receiving messages and files, and people get a fixed reply, once for what waits in a chat (a message that waits through a second hold is not told again), again only when a new message comes, and at most once per ten minutes per chat (#418). While the adapter is silent the channel is closed: new messages wait at Telegram, and the fixed reply goes only for what Core already had. A turn already running refuses every tool call ("Klepa is paused"), so nothing it asked for goes out.
 - **STOPPED.** A failed check: the start gate, or a heartbeat that stops matching. The channel is closed, and messages wait at Telegram, for up to a day.
 
@@ -1875,6 +1883,49 @@ stateDiagram-v2
 ```
 
 The service bot's line names the state. Resume passes the start gate again.
+
+#### The account's usage limit is used up
+
+A plan's limit comes back by itself, so it stops nothing and asks nobody to press anything (`host/limits.py`, #1164).
+Core reads it from the provider's own words, mostly with the minutes that are left ("usage limit ... Try again in ~74
+min."): in the start gate's model probe, and in the end of any run, a person's or a background job's
+(`limit_seconds` of the plugin's `turn_refused`, `turn_reply` and `turn_end`). The provider's own code decides
+(`usage_limit_reached`), for OpenClaw words any 429 of ChatGPT's as a used-up limit, a busy one too. Without that code
+only a wait of five minutes or more counts. An unpaid account is no such limit: it does not come back by itself.
+
+```mermaid
+sequenceDiagram
+    participant P as member
+    participant O as owner
+    participant C as Core
+    participant M as model provider
+    C->>M: the start gate's probe, or somebody's turn
+    M-->>C: usage limit used up, ~74 min left
+    C->>O: once: until when, and that there is nothing to do
+    P->>C: a message or a file
+    C->>C: kept: its turn is blocked, its row stays open
+    C->>P: once: until when, and that the answer comes then
+    loop when it ends, every 15 minutes before, every 5 after
+        C->>M: the model probe again
+    end
+    M-->>C: an answer
+    C->>C: the time is given back, as after Resume
+    C->>P: the answers, without writing again
+```
+
+- **Meanwhile** the gateway is `RUNNING` and its channel open; Core's own reminders go, in the template's words. The
+  replay, the file turns, the ledger of lost messages and the silence alert stand still (`Supervisor.answers`), so
+  nobody is told that a message was lost. No background work begins either (`Reader.limited`).
+- **Who is told.** Each person who waits, once, by Core itself; again only when the end moves by more than a quarter of
+  an hour, also after a restart of Core (`limited_until` and `limited_told` in `host_setting`). The turn that meets the limit first leaves no words of failure: its message is opened again. One that has met
+  it in Core's second run too is told as failed, as ever.
+- **Longer than a day.** What waited for more than a day is not answered any more (`host/skipped.py`), so whoever writes
+  that early is asked to write again after the end.
+- **When it is over.** When the model answers a look, or refuses the sign-in or the model itself, which is the owner's
+  to mend. A look that ends without a word of the limit ends nothing: what waits would be run in vain, and its second
+  try is the last. An hour after the told end it does, and then people's turns tell what else is wrong.
+- **A new Core** asks in its start gate whether the limit is still used up. Since when is kept (`limited_since` in
+  `host_setting`), so the time is given back however often Core started meanwhile.
 
 ### How OpenClaw reads the family bot
 

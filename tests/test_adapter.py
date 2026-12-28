@@ -2733,3 +2733,67 @@ async def test_outside_text_is_two_blocks_stub_first(server, short_dir, monkeypa
     kept = "".join(str(tuple(row)) for row in conn.execute("SELECT * FROM event_log"))
     assert "tool_called" in kept
     assert "stranger" not in kept
+
+
+# ---- the account's usage limit is used up (#1164) --------------------------------------------------------------------
+async def test_a_turn_that_meets_the_used_up_limit_keeps_its_message(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    assert (await channel_turn(adapter, "run-1", "hi"))["outcome"] == "pass"
+    ended = {"run_id": "run-1", "success": False, "attempt": 1, "error_kind": "rate_limit", "limit_seconds": 4440}
+    await adapter.send("turn_end", **ended)
+    assert adapter_server.supervisor.limit.on is False  # OpenClaw may make another attempt
+    _, answer = await adapter.send("turn_refused", run_id="run-1", limit_seconds=4440)
+    assert answer["again"] is True  # no words of failure leave
+    assert adapter_server.supervisor.limit.on is True
+    assert not answered(conn, row)
+    assert adapter_server.alerts.raised == []  # the owner reads of the limit, and of no failed turn
+    row = channel_row(adapter_server, journal, 2, 11, "are you there?")
+    blocked = await channel_turn(adapter, "run-2", "are you there?")
+    assert (blocked["outcome"], blocked["message"], blocked["internal"]) == ("block", "", True)
+    assert not answered(conn, row)
+    assert conn.execute("SELECT succeeded FROM host_run WHERE run_id = 'run-2'").fetchone()[0] == 0
+
+
+async def test_a_second_run_that_meets_the_limit_again_is_told_as_failed(channel):
+    adapter_server, adapter, _conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    adapter_server.turns.preregister(f"replay-{row}-again", adapter.boot_id, row)
+    _, answer = await adapter.send("turn_refused", run_id=f"replay-{row}-again", limit_seconds=0)
+    assert answer["again"] is False
+    assert adapter_server.supervisor.limit.on is True
+
+
+async def test_a_background_job_that_meets_the_limit_says_so_for_everybody(channel):
+    adapter_server, adapter, _conn, _ = channel
+    end = {"run_id": "job-1", "success": False, "error_kind": "rate_limit", "limit_seconds": 0}
+    await adapter.send("turn_end", **end)
+    assert adapter_server.supervisor.limit.on is True
+    adapter_server.supervisor.limit.used_up(3600)
+    await adapter.send("turn_end", run_id="job-2", success=True)
+    assert adapter_server.supervisor.limit.due() is True  # something got through: it is looked at now
+
+
+@pytest.mark.parametrize(("seconds", "used_up"), [(60, False), (4440, True), (0, True)])
+async def test_a_limit_told_of_an_attempt_is_as_old_as_the_attempt(channel, seconds, used_up):
+    """Core waits two minutes for another attempt: a limit that is back by then is not used up once more."""
+    adapter_server, adapter, _, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    now = [1000.0]
+    adapter_server.mono = lambda: now[0]
+    end = {"run_id": "run-1", "success": False, "attempt": 1, "error_kind": "rate_limit", "limit_seconds": seconds}
+    await adapter.send("turn_end", **end)
+    now[0] += ATTEMPT_SECONDS
+    adapter_server.settle_attempts()
+    limit = adapter_server.supervisor.limit
+    assert limit.on is used_up
+    if seconds == 4440:
+        assert limit.until - limit.since == pytest.approx(4440 - ATTEMPT_SECONDS + 60, abs=1)
+
+
+@pytest.mark.parametrize("seconds", [-1, 10**9, True, "60", None, 1.5])
+async def test_an_end_of_the_limit_of_another_form_says_nothing(channel, seconds):
+    adapter_server, adapter, _, _ = channel
+    await adapter.send("turn_end", run_id="job-1", success=False, error_kind="rate_limit", limit_seconds=seconds)
+    assert adapter_server.supervisor.limit.on is False
