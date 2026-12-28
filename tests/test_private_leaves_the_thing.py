@@ -198,7 +198,9 @@ def test_a_private_fact_forgotten_since_is_no_reason(fb):  # noqa: F811
     kept = call(fb, "remember", ROOM | {"private": True})["fact"]
     call(fb, "forget", {"item": kept})
     with pytest.raises(ToolRefused, match="Name every reminder of it with remind"):
-        call(fb, "plan", {"id": visit, "text": "Dentist, bring the card"})
+        call(fb, "plan", {"id": visit, "text": "Dentist"})
+    call(fb, "plan", {"id": visit, "text": "Dentist, bring the card"})  # as everybody is told it now: no new text
+    assert rows(fb[0].conn, "SELECT text, run_id FROM reminder") == [("Dentist, room 12, bring the card", "fil-1")]
 
 
 def test_nor_is_a_fact_of_the_persons_own_record(fb):  # noqa: F811

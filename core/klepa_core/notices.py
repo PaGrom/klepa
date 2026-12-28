@@ -1152,7 +1152,7 @@ class Notices:
             when = [self._moment(item) for item in (*(move.item for move in its_moves), *others)]
             own = own and all(when.count(self._moment(move.item)) == 1 for move in its_moves)
             own = own and not self._waits(filing, effects)
-            if own and self.reminders.says_more(person, str(said), float(of["ended"] or of["created_at"])):
+            if own and self.reminders.says_more(person, str(said), self._came(of)):
                 own, changed = False, {int(row["id"]) for row in kept if row["kind"] == "added"}  # with its day
             if own:
                 lines.append(str(said))
@@ -1274,6 +1274,13 @@ class Notices:
                 ).fetchone()
             )
         ]
+
+    def _came(self, effect: sqlite3.Row) -> float:
+        """When the paper of this filing came: what it says is as old. One with no time, when it was filed (#1153)."""
+        [record] = self.conn.execute(
+            "SELECT evidence_id FROM filing WHERE extraction_id = ?", (effect["filing_id"],)
+        ).fetchone()
+        return matters.came_at(self.conn, str(record)) or float(effect["created_at"])
 
     def _called(self, person: str, item: sqlite3.Row) -> str:
         """The thing's words for this person (#1153)."""
