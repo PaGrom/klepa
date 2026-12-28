@@ -42,8 +42,8 @@ ASKED = (
 )
 RECEIPT = " Klepa reads it and asks in a message of her own about a bill that it pays, so do not ask that now."
 DEBITED = (
-    " Its money is taken by itself: tell them that, with the sum and the day when you know them. Nobody has to pay it, "
-    "so no reminder either."
+    " Tell them that by the sender's words its money is taken by itself, with the sum and the day when you know them. "
+    "No reminder then."
 )
 BILL = (
     "Kept. Klepa's own message asks them with buttons whether this bill is theirs, so do not ask too. Only a press "

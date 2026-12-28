@@ -4147,7 +4147,7 @@ What is asked, and what not (`Whose.decide`, the first line that fits):
 | anything else | | asked |
 
 - **A letter shares nothing.** The model has read the mail, and the mail may tell it what to do. So its word alone gives nothing to the family: it takes a press, now or earlier, or "for everyone" in what the person surely wrote themselves (`OwnMessages.text`, strict).
-- **A bill that is taken by itself** (a direct debit that is set up, a card on file) is nothing to pay, so it goes the way of any other paper, and Klepa says that it is taken (#1214). The model calls it `debited`, and looks into the file first when the mail does not say how it is paid; in doubt it is a bill. A letter that claims it falsely wins nothing: when the filing finds something to pay in the paper, it is held and its person is asked, with the word about another account.
+- **A bill that is taken by itself** (a direct debit that is set up, a card on file) is nothing to pay, so it goes the way of any other paper, and Klepa says that it is taken (#1214). The model calls it `debited`, and looks into the file first when the mail does not say how it is paid; in doubt it is a bill. It is kept under the kind `other`, whose answers count for it; a sender whose bills are not theirs stays muted. Klepa says it as the sender's words. A letter that claims it falsely wins nothing: when the filing finds something to pay in the paper, it is held and its person is asked, with the word about another account.
 
 A bill goes another way, since anybody can write one and a wrong yes costs money:
 
