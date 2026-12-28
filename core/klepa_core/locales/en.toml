@@ -11,6 +11,9 @@ big_file_downloading = "Got a big file, I'm downloading it: this takes a few min
 too_large_local = "This file is larger than 2 GB, and Telegram does not give such files even to my own server. Please send it another way: in parts or compressed."
 failed = "I couldn't get this file from Telegram. Please send it again."
 hold = "I'm under maintenance right now. I saved your message and will answer later."
+limited = "I've used up my answers for now and get new ones around {until}. I saved your message and will answer it then, no need to send it again."
+limited_open = "I've used up my answers for now. I saved your message and will answer it as soon as I get new ones, no need to send it again. If that takes longer than a day, please write to me again."
+limited_long = "I've used up my answers for now and get new ones only around {until}. Please write to me again after that."
 closed_channel = "I'm not available right now. I'll see your message and answer when I'm back. If a day goes by, please write again."
 turn_failed = "I couldn't answer just now: something broke on my side, and the owner knows. Please ask again a bit later."
 turn_failed_owner = "I couldn't answer just now: something broke on my side. I've sent you the details as a System message. Please ask again a bit later."
@@ -30,6 +33,10 @@ link_delete_it = "I could not delete your message: please delete it yourself."
 link_held = "I could not take that message just now. Please delete it and send it again in a few minutes."
 link_secret_deleted = "I have it, and took it out of the chat. Checking whether it works."
 link_ok_mail = "Your mail is linked. Ask me, for example: “What is new in my mail?”"
+link_ok_more = "{title}: this account is linked too. Yours now: {accounts}."
+link_ok_mail_more = "This mailbox is linked too. From now on I look into all of yours: {accounts}."
+link_there = "{address} is linked already, so I did not keep what you sent."
+link_full = "You have {most} accounts linked, and more I cannot. Ask me to unlink one first. I did not keep what you sent."
 link_refused_mail = "{server} did not accept this password, and I did not keep it. Check that it is {help}, and send it again, alone in a message. If you change your mind, write: {word}."
 link_refused_mail_other = "{server} did not accept this password, and I did not keep it. I signed in as {login}: if your service wants another name, I cannot do that yet. Otherwise check that it is {help}, and send it again, alone in a message. If you change your mind, write: {word}."
 link_early = "I took this out of the chat and did not use it. First answer my question above: press the button under it. Then send the password again."
@@ -57,6 +64,21 @@ link_server_browser = "This service lets nobody in with a password, only by a si
 link_server_no_imap = "This service does not let other programs open its mailboxes (it has no IMAP), so I cannot read them."
 link_server_home = "That server is in a home network. I cannot sign in to such a one yet."
 link_server_none = "I found no mail server for {address} that I can sign in to. Write me: link my mail, your address, and the server's name. The help of your mail service calls it the IMAP server."
+mail_whose = "Kept from the mail: {paper}\nFrom: {sender}\n\nWho is it for?"
+mail_whose_all = "For all"
+mail_whose_mine = "Only me"
+mail_whose_told_all = "Kept for all: {paper}"
+mail_whose_told_mine = "Kept for you alone: {paper}"
+mail_whose_late = "You did not answer, so it is yours alone: {paper}"
+mail_paper = "{kind} “{name}”"
+mail_from_unknown = "“{name}” (the sender is not confirmed)"
+mail_unknown = "the sender is not confirmed"
+mail_kind_bill = "bill"
+mail_kind_receipt = "receipt"
+mail_kind_ticket = "ticket"
+mail_kind_contract = "contract"
+mail_kind_certificate = "certificate"
+mail_kind_other = "paper"
 link_help_gmail = "an app password of 16 letters"
 link_help_yandex = "an app password of 16 letters (a new one at Yandex works only after 2–3 hours)"
 link_help_icloud = "an app-specific password of 16 letters"
@@ -128,6 +150,7 @@ month_empty = "🗓 Nothing is planned for this month."
 fact_moved = "{text}: moved to {date}."
 kept_lost = "I was restored from a backup and no longer know what exactly you asked me to keep to yourself from this: {papers}. So I tell the others nothing from it. If it is no secret any more, write to me that everyone may hear it."
 fact_back_button = "Put it back"
+family_list = "Family list"
 fact_moved_back = "Put back on {date}."
 fact_reminder_dropped = "Its reminder went: it would have come after that day. Tell me when to remind you."
 fact_button_off = "The question with a button about reminding the other of you is off now. If it is still wanted, tell me again."
@@ -262,6 +285,8 @@ bills = { one = "I will remind of {n} bill", other = "I will remind of {n} bills
 paid = { one = ", {n} of them is paid{month} already", other = ", {n} of them are paid{month} already" }
 dates = { one = "{n} date", other = "{n} dates" }
 birthdays = { one = "{n} birthday", other = "{n} birthdays" }
+accounts = { one = "{n} account", other = "{n} accounts" }
+mailboxes = { one = "{n} mailbox", other = "{n} mailboxes" }
 
 # #680: how the words that call a day a birthday begin; lower case
 [birthday]
@@ -333,6 +358,17 @@ asking = ["remind", "nudge", "ping", "notif"]
 for_all = ["for everyone", "for everybody", "for all", "for us", "for both of us", "for the whole family", "for the family", "for our family", "with everyone", "with everybody", "with the family", "let everyone know", "let everybody know", "everyone should know", "so everyone knows", "tell everyone", "make it shared"]
 # whoever a thing is for: a removal said so takes another member's too (#937)
 anyones = ["for anyone", "for anybody", "for any of us", "for either of us"]
+# the family's list (#1169), whole words in every form: for_family, phrases that say a thing is the family's; both, what
+# a button says for that; ours and
+# lists, the words that call a list the family's, and those for a list; list_words, the other words of a title that tell
+# no more than "a list"; nots and forgetting, the words of a "no", and those after which it is none ("do not forget")
+for_family = ["for everyone", "for everybody", "for all of us", "for us", "for both", "for both of us", "for the two of us", "for the whole family", "for the family", "for our family", "so we both see", "so everyone sees", "list for the family", "list of the family"]
+both = ["both", "all of us", "the whole family", "whole family", "everyone", "everybody"]
+ours = ["family", "our", "shared", "common", "joint"]
+lists = ["list", "lists", "todo", "todos", "chores", "tasks"]
+list_words = ["to", "the", "a", "of", "for", "s", "and", "things", "household", "home", "house", "everyone", "us", "both"]
+nots = ["not", "t", "dont", "cannot", "never", "no", "without", "off"]
+forgetting = ["forget"]
 
 # whether what a person said asks for a reminder of somebody they do not name ("remind her now too", #832; with asking
 # of names): whole words or phrases, but past and noun, which are how a word begins
@@ -401,6 +437,7 @@ upgrade_running = "An upgrade is running already; I will write when it is done."
 upgrade_done = "✅ Klepa is now version {version}."
 upgrade_done_paused = "✅ Klepa is now version {version}. She is still paused: press Resume when she may answer again."
 upgrade_not_done = "Version {version} could not be made ready; Klepa runs as before. Log: {log}"
+upgrade_limited = "⏳ I did not begin the upgrade to {version}: the model's usage limit is used up until about {until}. Klepa runs as before. After that, at the Mac:\n{klepa} upgrade --config {config}"
 upgrade_rolled_back = "⚠️ The upgrade to {version} failed; I went back to {previous}. Messages sent since {since} may not have arrived: ask for them again. Log: {log}"
 upgrade_stuck = "🆘 The upgrade to {version} failed, and going back failed too. Help is needed at the Mac:\n{klepa} service status --config {config}\nlog: {log}"
 button_expired = "This button no longer works."
@@ -497,6 +534,8 @@ alert_tabs_unbound = "⚠️ OpenClaw no longer lets me join my tab and the rest
 alert_host_update_unread = "⚠️ The host handed over something Core could not read ({shape}), so nobody answered it. A gateway update may have changed how it names chats."
 alert_host_model_auth = "⚠️ The model refused its sign-in: people get a fixed reply until it works again. Run\n{klepa} host login --config {config}\na new setup-token for Claude, or sign in to ChatGPT again. If the host stopped, press Resume."
 alert_host_model_unavailable = "⚠️ The model did not answer the start check ({reason}). The host runs anyway: people get an apology for each message until the model answers again."
+alert_host_model_limited = "⏳ The model's usage limit is used up until about {until}. Klepa keeps what people write, tells them until when, and answers by herself once the limit is back; what is older than a day by then stays unanswered. There is nothing you need to do."
+alert_host_model_limited_open = "⏳ The model's usage limit is used up, and the provider does not say until when. Klepa keeps what people write, tells them so, and answers by herself once the limit is back; what is older than a day by then stays unanswered."
 alert_egress_failed = "⚠️ The egress proxy does not start. The host cannot reach the model."
 alert_processing_unavailable = "⚠️ Attachments are kept but not read ({missing}). They wait: once what is missing is installed and Core restarts, they are read."
 alert_memory_search_degraded = "⚠️ Memory search works by keywords only: the files of the local search are missing or changed. Notes are still kept. To fetch the files again: {command} host install --config {config}"
@@ -534,6 +573,7 @@ module_card_same = "Klepa will be able to do the same as before. It connects to 
 module_card_new_hosts = "New: it can connect to {hosts} too."
 module_card_new_tools = "New: {tools}."
 module_card_new_mail_file = "New: Klepa can open a file of a mail when you ask about it."
+module_card_new_mail_several = "New: each of you can link several mailboxes, and Klepa can say what is new since you last asked."
 module_card_first_account = "New: it asks for an account of yours."
 module_card_new_account = "New: it asks for an account in another way, so it has to be linked anew."
 module_card_new_words = "What the model is told of it has changed: see Details."
@@ -580,6 +620,7 @@ module_list_more_button = "Details: {title}"
 module_lost = "The files of {title} are gone or changed, so Klepa does not use it. Install it anew."
 module_card_details_stranger = "It is a stranger's module."
 module_card_now_mail_file = "Klepa can now open a file of a mail when you ask about it."
+module_card_now_mail_several = "Each of you can now link several mailboxes, and Klepa can say what is new since you last asked."
 module_does_mail = "Klepa finds and reads mails when she is asked to."
 module_does_mail_files = "Klepa finds and reads mails and opens the files in them when she is asked to."
 module_does_weather = "Klepa looks up the weather forecast for the place you ask about."

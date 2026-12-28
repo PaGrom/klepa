@@ -53,6 +53,7 @@ from .host.instruction import instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
 from .host.ledger import Ledger
+from .host.limits import LimitWords
 from .host.masks import Masks
 from .host.messages import OwnMessages
 from .host.peek import ServicePeek
@@ -79,7 +80,7 @@ from .links.asked import AskedLinks
 from .links.desk import LinkDesk
 from .links.desk import forget_old as forget_old_looks
 from .links.reader import LinkReader
-from .modules import link, mailserver
+from .modules import keeper, link, mailserver
 from .modules.builtin import LINKS
 from .modules.desk import ModuleDesk, forbidden_hosts
 from .modules.hub import ModuleHub
@@ -87,6 +88,7 @@ from .modules.link import Linking
 from .modules.opener import Opener
 from .modules.process import end_leftovers
 from .modules.store import RUNNING, ModuleStore
+from .modules.whose import Whose
 from .notices import Notices
 from .nudges import NUDGE_AT, Nudges
 from .privacy import PrivacyJournal, PrivacyJournalError, mirror_pending
@@ -96,6 +98,7 @@ from .processing.removal import remove as remove_folder
 from .processing.sandbox import sandbox_available, sandbox_for
 from .recurrence import in_quiet_hours
 from .reminders import Reminders
+from .rounds import store as rounds_store
 from .schedule import DailyJob, Scheduler
 from .selfcheck import FullPath
 from .servicebot import ServiceBot, tell_dead, tell_unbound
@@ -653,7 +656,12 @@ def _host(
     tools.model = cfg.host.model or "model"  # named in what the model reads (extractor "model <id>")
     tools.blocked = supervisor.turns_blocked
     tools.put_back = cfg.locale.text("fact_back_button")  # #1039
+    tools.family_list = cfg.locale.text("family_list")  # #1169
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
+    knowledge.members = list(names.values())
+    knowledge.surnames = lambda: {
+        names[person]: read["last_name"] for person, read in standins.forms(conn).items() if person in names
+    }
     # a person's hides are journalled (stage 4c part 4A), signed with the key a restore checks them by (#1131)
     knowledge.journal = PrivacyJournal(conn, load_or_create_key(cfg.signing_key_path))
     with db.transaction(conn):
@@ -758,6 +766,7 @@ def _modules(
         masks=lambda: None if masks is None else masks.table(),
         forbidden_hosts=forbidden_hosts(cfg),
     )
+    hub.zone = ZoneInfo(cfg.timezone)
     hub.opener = None if readers is None else Opener(readers, cfg.jobs_dir)  # #986
     host.tools.modules = host.adapter.modules = hub
     if outbox.api is not None and host.adapter.intake is not None:
@@ -793,6 +802,38 @@ def _modules(
         desk.offer_by_word(hub)
         loops.append(("module_desk", desk.run))
     return loops
+
+
+def _papers(
+    cfg: Config,
+    conn: sqlite3.Connection,
+    host: HostParts,
+    hub: ModuleHub,
+    outbox: Outbox,
+    events: EventLog,
+    attachments: Attachments,
+    gatekeeper: Gatekeeper,
+    evidence: EvidenceStore,
+    jobs: Jobs,
+) -> list[tuple[str, Loop]]:
+    """#986: a file of a person's mail kept as a paper of theirs, and the question whose it is."""
+    people = {member.telegram_id: member.person_id for member in cfg.members}
+    whose = Whose(conn, outbox, cfg.locale, people, events)
+    attachments.whose_pressed, gatekeeper.on_kept = whose.pressed, whose.closed
+    messages = host.tools.messages
+    ids = {person: telegram_id for telegram_id, person in people.items()}
+
+    def said(person: str, chat_id: int, row_id: int) -> str | None:
+        row = conn.execute(
+            "SELECT message_id FROM host_message WHERE id = ? AND chat_id = ?", (row_id, chat_id)
+        ).fetchone()
+        if row is None or messages is None:
+            return None
+        return messages.text(chat_id, int(row["message_id"]), ids[person], strict=True)
+
+    if keeper.KEEPS and hub.opener is not None:
+        hub.builtins["mail_keep"] = keeper.Keeper(hub, hub.opener, evidence, jobs, whose, said).ask
+    return [("mail_papers", whose.run)]
 
 
 def _links(
@@ -873,7 +914,7 @@ def _open_to_jobs(host: HostParts) -> Callable[[], bool]:
 
     def ready() -> bool:
         gate = host.supervisor.channel
-        open_ = host.supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
+        open_ = host.supervisor.answers and gate is not None and gate.is_open
         return open_ and not host.queue.held(None)
 
     return ready
@@ -1071,7 +1112,7 @@ def _replay(
 
     def ready() -> bool:  # and not while a restore's forget waits (1b-7a, F5)
         gate = supervisor.channel
-        open_ = supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
+        open_ = supervisor.answers and gate is not None and gate.is_open
         return open_ and not host.queue.held(None)
 
     return Replay(
@@ -1123,7 +1164,7 @@ def _file_turns(
 
     def ready() -> bool:
         gate = supervisor.channel
-        return supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
+        return supervisor.answers and gate is not None and gate.is_open
 
     return FileTurns(
         conn, host.queue, adapter.turns, journal, _turn_rpc(cfg, adapter), events, ready,
@@ -1407,6 +1448,7 @@ def _drafts(
         archive_per_hour=cfg.archive_per_hour,  # #419
     )
     host.reader.failing = adapter.failing
+    host.reader.limited = lambda: host.supervisor.limit.on
     host.reader.forgetting, host.reader.days = host.tools.forgetting, host.tools.days
     host.reader.knowledge = host.tools.knowledge  # stage 3b: a new text version retires older extracted facts
     drafts = Drafts(
@@ -1556,6 +1598,7 @@ async def _voice_retention(cfg: Config, store: EvidenceStore, alerts: Alerts, da
     ModuleStore(store.conn, cfg.modules_dir, cfg.module_keys_dir).forget_old()
     link.forget_old(store.conn, now=time.time())
     forget_old_looks(store.conn, now=time.time())
+    rounds_store.forget_old(store.conn, time.time())
     WebSearches(store.conn, events, zone=ZoneInfo(cfg.timezone)).forget_old()
     removed = await retention.remove_expired(
         store.conn, incoming_dir=store.incoming_dir, documents=store.documents, key=store.key,
@@ -1947,6 +1990,19 @@ async def run_service(
                         session=session,
                         readers=None if processing is None else processing.readers,
                     )
+                    if processing is not None and attachments is not None and host.tools.modules is not None:
+                        side_loops += _papers(
+                            cfg,
+                            conn,
+                            host,
+                            host.tools.modules,
+                            outbox,
+                            events,
+                            attachments,
+                            gatekeeper,
+                            store,
+                            processing.jobs,
+                        )
                     assert forget_reset is not None
                     restore_forget = _restore_forget(cfg, host, conn, events, forget_reset)
                     side_loops.append(("forget_reset", forget_reset.run))
@@ -1957,7 +2013,9 @@ async def run_service(
                         side_loops.append(("main_sessions", main_prune.run))
                 if host is not None:  # stage 4c: a person's message without an answer for ten minutes
                     adapter, gateway = host.adapter, host.supervisor
-                    silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)
+                    silence = Silence(conn, alerts, lambda: gateway.answers)
+                    gateway.limit_words = LimitWords(conn, journal, host.queue, outbox, alerts, cfg.locale,
+                                                     ZoneInfo(cfg.timezone), gateway.limit)  # fmt: skip
                     boot, begin = _ledger_parts(cfg, host)  # v3: a lost message is told to the person
                     alone = None if begin is None or forget_reset is None else forget_reset.alone(begin)
                     skipped = Skipped(conn, journal, outbox, cfg.locale, events, cfg.quiet_hours,

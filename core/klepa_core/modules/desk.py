@@ -42,8 +42,8 @@ from ..servicebot import (
 )
 from ..signing import canonical_json
 from ..upgrade_job import running as upgrade_running
-from .budget import TOKEN_BUDGET, module_lines, modules_part, person_cost
-from .builtin import BUILTINS, LINKS, MODULES_CARD, builtin_lines
+from .budget import TOKEN_BUDGET, accounts_room, module_lines, modules_part, person_cost
+from .builtin import BUILTINS, LINKS, MODULES_CARD, NO_LINKS, builtin_lines
 from .bundle import ID, Bundle, BundleRefused, copy_bundle, digest, pinned, read_bundle
 from .card import OWN_MODULES, PROVIDERS, Before, Card, fits
 from .hub import ModuleHub
@@ -312,7 +312,7 @@ class ModuleDesk:
         )
         actions = [(module.title, f"{MODULES_ACTION}{module.id}") for module in modules]
         parts = [
-            ("\n".join([module.title, *mark]), does, self._on_for(self.store.people(module.id)))
+            ("\n".join([module.title, *mark]), does, self._on_for(self.store.people(module.id), module.id))
             for module, (mark, does) in zip(modules, said, strict=True)
         ]
         if self.bot.on_own is not None:
@@ -364,8 +364,13 @@ class ModuleDesk:
             await self._withdraw(one)
         return ""
 
-    def _on_for(self, people: Collection[str]) -> str:
-        names = [name for person_id, name in self.names.items() if person_id in people]
+    def _on_for(self, people: Collection[str], module_id: str = "") -> str:
+        """Beside who has linked more than one account, how many: never which, as this is the owner's chat."""
+        names, unit = [], "mailboxes" if module_id == "mail" else "accounts"
+        for person_id, name in self.names.items():
+            if person_id in people:
+                linked = len(self.store.accounts(module_id, person_id)) if module_id else 0
+                names.append(f"{name} ({self.cfg.locale.count(unit, linked)})" if linked > 1 else name)
         return self._say("module_list_on", people=", ".join(names)) if names else self._say("module_list_off")
 
     def _does(self, module: Installed) -> tuple[list[str], str]:
@@ -419,7 +424,10 @@ class ModuleDesk:
         if not self.bot.queued(key) and not (self.bot.ask(key, text, rows) if rows else self.bot.say(key, text)):
             return Said("There is no service chat yet, so the card cannot be shown.")
         if which == "all":
-            return Said("The card with the modules is in their service chat now, with a button for each one's details.")
+            more = await asyncio.to_thread(self._not_installed, {one.id for one in self.store.all()})
+            titles = ", ".join(one.title for one in more)
+            adds = f"They can add there: {titles}." if more else "There is nothing more to add."
+            return Said(f"The card with the modules is in their service chat now, with buttons. {adds}")
         return Said("The card is in their service chat now. Nothing has changed yet: they choose there with a button.")
 
     async def own_pressed(self, action: str) -> tuple[str, Rows]:
@@ -870,6 +878,10 @@ class ModuleDesk:
             if person_id == self._by_word:
                 own += builtin_lines(MODULES_CARD)
             part = modules_part([modules[one] for one in sorted(modules)], own=own)
+            part += accounts_room(modules.values())
+            told = self._by_word not in (None, person_id) and self.bot.on_own is not None
+            if told and LINKS.id not in entries:
+                part += NO_LINKS
             more = person_cost(search=person_id in self.searchers, modules=part) - TOKEN_BUDGET
             if more > 0:
                 over[person_id] = more

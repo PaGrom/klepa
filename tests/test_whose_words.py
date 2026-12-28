@@ -126,6 +126,7 @@ READERS = {
     "not_told.py": "the same",
     "keeping.py": "what a person keeps from the others, for comparisons; shows it to nobody",
     "host/out_of_sight.py": "compares",
+    "host/known.py": "compares it with a new record of the same space",
     "host/messages.py": "compares it with the voice message it is from",
     "host/tools.py": "what the caller itself has just said, and a comparison when a fact is forgotten",
     "filing.py": "a record's own facts, for the filing of that record",
@@ -137,6 +138,8 @@ READERS = {
     "move/apply.py": "the same, written",
     "host/replies.py": "the message a person replies to, in the same chat",
     "host/intake.py": "the same",
+    "daynotes.py": "compares: what a wish to forget takes from the notes",
+    "rounds/own.py": "shows it to who said it; for another, and for what is kept, compares",
 }
 
 

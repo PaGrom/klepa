@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from dataclasses import replace
+from datetime import UTC, datetime
 from email import message_from_bytes
 from pathlib import Path
 
@@ -22,8 +23,8 @@ from fakeimap import FOLDER, PASSWORD, FakeImap, certificate
 from klepa_core.events import EventLog
 from klepa_core.host.egress import EgressProxy, open_tcp
 from klepa_core.modules import desk
-from klepa_core.modules.budget import TOKEN_BUDGET, modules_part, person_cost, tokens
-from klepa_core.modules.builtin import LINKS, builtin_lines
+from klepa_core.modules.budget import TOKEN_BUDGET, accounts_room, modules_part, person_cost, tokens
+from klepa_core.modules.builtin import LINKS, MODULES_CARD, builtin_lines
 from klepa_core.modules.bundle import pinned, read_bundle
 from klepa_core.modules.process import ModuleProcess
 from klepa_core.modules.store import described
@@ -184,6 +185,144 @@ def test_a_search_cannot_be_two_commands(server, imap):
 )
 def test_a_bad_search_asks_the_server_nothing(server, imap, args):
     refused(server, "search", **args)
+    assert imap.asked == []
+
+
+# --- what is new (#1174) ---
+
+NOW = datetime(2026, 12, 20, 18, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def at_six(server, monkeypatch):
+    monkeypatch.setattr(server.time, "time", NOW.timestamp)
+
+
+def told(server, **core):
+    """The answer to what is new, with what Core says beside the call."""
+    params = {"name": "search", "arguments": {"new": True}}
+    result = server.call(params | ({"_meta": {"klepa": core}} if core else {}))
+    assert not result.get("isError"), result
+    return result["content"][0]["text"], result["structuredContent"]
+
+
+def test_new_is_what_came_after_the_mark(server, imap):
+    for uid in (5, 7, 9):
+        imap.add(uid, mail(subject=f"no {uid}"))
+    text, more = told(server, after="77.5")
+    assert more == {"items": ["77.9", "77.7"], "new": 2, "newest": "77.9", "newsletters": 0}
+    assert "no 7" in text
+    assert "no 5" not in text
+
+
+def test_nothing_new_though_the_server_names_the_last_mail(server, imap):
+    imap.add(5, mail())
+    text, more = told(server, after="77.5")
+    assert (text, more) == ("No new mail.", {"items": [], "new": 0, "newest": "77.5", "newsletters": 0})
+    imap.mails.clear()
+    assert told(server, after="77.5")[1]["newest"] == "77.5"
+
+
+@pytest.mark.usefixtures("at_six")
+def test_the_first_time_it_is_the_last_24_hours(server, imap):
+    imap.add(4, mail(), at="18-Dec-2026 09:00:00 +0000")
+    imap.add(5, mail(), at="19-Dec-2026 17:59:00 +0000")
+    imap.add(6, mail(), at="19-Dec-2026 19:01:00 +0100")
+    imap.add(7, mail(), at="20-Dec-2026 09:00:00 +0000")
+    assert told(server)[1] == {"items": ["77.7", "77.6"], "new": 2, "newest": "77.7", "newsletters": 0}
+
+
+@pytest.mark.usefixtures("at_six")
+def test_a_mailbox_that_was_numbered_anew_goes_by_the_time(server, imap):
+    imap.add(1, mail(), at="20-Dec-2026 09:00:00 +0000")
+    imap.add(2, mail(), at="20-Dec-2026 12:00:00 +0000")
+    more = told(server, after="12.900", asked_at="2026-12-20T10:00:00+00:00")[1]
+    assert (more["items"], more["newest"]) == (["77.2"], "77.2")
+
+
+def test_the_first_mail_of_a_mailbox_that_was_empty(server, imap):
+    imap.add(1, mail())
+    assert told(server, after="77.0")[1]["items"] == ["77.1"]
+    assert "UID SEARCH UID 1:*" in imap.asked
+
+
+@pytest.mark.usefixtures("at_six")
+def test_the_first_time_with_nothing_new_there_is_a_mark_all_the_same(server, imap):
+    assert told(server)[1]["newest"] == "77.0"
+    imap.add(4, mail(), at="01-Dec-2026 09:00:00 +0000")
+    assert told(server)[1] == {"items": [], "new": 0, "newest": "77.4", "newsletters": 0}
+
+
+def test_at_gmail_drafts_and_what_they_sent_are_not_new(server, imap):
+    imap.add(6, mail(), labels='"\\\\Draft"')
+    imap.add(7, mail(), labels='"\\\\Sent" "\\\\Important"')
+    imap.add(8, mail(), labels='"\\\\Sent" "\\\\Inbox"')  # to themselves, or to a list
+    imap.add(9, mail(), labels="bills")
+    imap.add(10, mail(), flags="\\Draft")
+    more = told(server, after="77.5")[1]
+    assert (more["items"], more["new"], more["newest"]) == (["77.9", "77.8"], 2, "77.10")
+
+
+def test_elsewhere_no_labels_are_asked_for(server, imap, monkeypatch):
+    monkeypatch.setenv("KLEPA_SERVER", "imap.yandex.com:993")
+    imap.add(6, mail())
+    assert told(server, after="77.5")[1]["new"] == 1
+    assert not [one for one in imap.asked if "X-GM" in one]
+
+
+def test_newsletters_are_marked(server, imap):
+    letter = mail().replace(b"Subject:", b"List-Unsubscribe: <https://example.org/u>\r\nSubject:")
+    imap.add(6, letter, seen=False)
+    imap.add(7, mail())
+    text, more = told(server, after="77.5")
+    assert more["newsletters"] == 1
+    assert "77.6 | 2026-12-20 14:05 +0100 | unread | newsletter\n" in text
+    assert "77.7 | 2026-12-20 14:05 +0100 | read\n" in text
+    assert "| newsletter" in said(server, "search")
+
+
+def test_of_many_the_newest_are_shown_and_all_are_counted(server, imap):
+    for uid in range(6, 41):
+        imap.add(uid, mail())
+    more = told(server, after="77.5")[1]
+    assert (len(more["items"]), more["items"][0], more["new"]) == (20, "77.40", 35)
+
+
+def test_of_very_many_not_each_is_looked_at(server, imap, monkeypatch):
+    monkeypatch.setattr(server, "MOST_LOOKED", 10)
+    for uid in range(6, 41):
+        imap.add(uid, mail())
+    more = told(server, after="77.5")[1]
+    assert more["new"] == 35
+    assert "newsletters" not in more
+
+
+@pytest.mark.parametrize("wide", ["", "\u4f60", "\u00b7"])
+def test_no_more_is_shown_than_there_is_room_for(server, imap, wide):
+    for uid in range(6, 16):
+        imap.add(uid, mail(subject=word(wide * 20) if wide else "a subject of some length"))
+    text, more = told(server, after="77.5", room=500)
+    assert 1 <= len(more["items"]) < 10
+    assert (len(more["items"]) == 1) is bool(wide)
+    assert len(text) <= 500
+    assert (more["new"], more["newest"]) == (10, "77.15")
+
+
+def test_a_search_too_shows_what_there_is_room_for(server, imap):
+    for uid in range(6, 16):
+        imap.add(uid, mail(subject="a subject of some length"))
+    result = server.call({"name": "search", "arguments": {}, "_meta": {"klepa": {"room": 500}}})
+    shown = result["structuredContent"]["items"]
+    assert 1 < len(shown) < 10
+    assert f"{10 - len(shown)} more are not shown" in result["content"][0]["text"]
+    assert set(result["structuredContent"]) == {"items"}
+
+
+@pytest.mark.parametrize("more", [{"text": "a"}, {"from": "a"}, {"since": "2026-12-01"}, {"unread": True}])
+def test_new_goes_alone(server, imap, more):
+    """Else mails that did not match would count as told of."""
+    assert "alone" in refused(server, "search", new=True, **more)
+    refused(server, "search", new="yes")
     assert imap.asked == []
 
 
@@ -649,6 +788,10 @@ def test_it_is_a_module_klepa_takes(cfg_hosts):
     assert {name: tool["class"] for name, tool in tools.items()} == {"search": "read", "read": "read", "file": "read"}
     assert (bundle.hosts, bundle.connect.server) == ((), "imap")
     assert described(bundle, tools).connect.check == "check"
+    assert bundle.connect.several
+    assert {name: (tool.get("item"), tool.get("news")) for name, tool in tools.items()} == {
+        "search": (None, True), "read": ("id", None), "file": ("id", None),
+    }  # fmt: skip
     assert tokens(modules_part([described(bundle, tools)])) < 700  # with the lines that all modules share
 
 
@@ -686,6 +829,8 @@ async def test_it_works_in_its_sandbox(core_db, imap, certs, tmp_path, cfg_hosts
             assert HELLO in answer.text
             assert answer.items == ("77.9",)
             assert BILL in (await process.call("read", {"id": "77.9"})).text
+            answer = await process.call("search", {"new": True}, meta={"after": "77.8", "room": 900})
+            assert (answer.new, answer.newest, answer.newsletters, answer.items) == (1, "77.9", 0, ("77.9",))
         else:
             assert imap.asked == []
     finally:
@@ -699,8 +844,9 @@ def test_a_person_with_search_and_the_shipped_modules_stays_in_the_budget(cfg_ho
         bundle = read_bundle(folder, forbidden_hosts=cfg_hosts)
         modules.append(described(bundle, pinned(bundle, asyncio.run(desk.list_tools(bundle)))))
     assert len(modules) == 2
-    part = modules_part(modules, own=builtin_lines(LINKS))
-    assert person_cost(search=True, modules=part) <= TOKEN_BUDGET
+    part = modules_part(modules, own=[*builtin_lines(LINKS), *builtin_lines(MODULES_CARD)])  # the owner has all
+    part += accounts_room(modules)
+    assert person_cost(search=True, modules=part) <= TOKEN_BUDGET - 400  # room for the next module
 
 
 def test_what_reads_as_an_address(cfg_hosts):

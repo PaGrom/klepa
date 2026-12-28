@@ -40,8 +40,16 @@ def certificate(folder: Path, *names: str) -> tuple[Path, Path]:
 
 
 class Mail:
-    def __init__(self, raw: bytes, *, at: str = "20-Dec-2026 14:05:09 +0100", seen: bool = True) -> None:
-        self.raw, self.at, self.seen = raw, at, seen
+    def __init__(
+        self,
+        raw: bytes,
+        *,
+        at: str = "20-Dec-2026 14:05:09 +0100",
+        seen: bool = True,
+        labels: str = '"\\\\Inbox"',
+        flags: str = "",
+    ) -> None:
+        self.raw, self.at, self.seen, self.labels, self.flags = raw, at, seen, labels, flags
         self.structure: str | None = None  # instead of the true one
 
     @property
@@ -163,7 +171,10 @@ class FakeImap:
     def _uid(self, rest: str) -> list[Any]:
         _, verb, more = rest.split(" ", 2)
         if verb.upper() == "SEARCH":
-            uids = [str(uid) for uid, mail in sorted(self.mails.items()) if self._matches(mail, more)]
+            low = re.search(r"\bUID (\d+):\*", more)  # which means the last mail too, however low its number is
+            first = min(int(low[1]), max(self.mails, default=0)) if low else 0
+            found = [(uid, mail) for uid, mail in sorted(self.mails.items()) if uid >= first]
+            uids = [str(uid) for uid, mail in found if self._matches(mail, more)]
             return ["* SEARCH " + " ".join(uids)]
         numbers, items = more.split(" ", 1)
         return self._fetched({int(one) for one in numbers.split(",")} & self.mails.keys(), items)
@@ -200,9 +211,11 @@ class FakeImap:
         found = []
         for uid in sorted(uids):
             mail = self.mails[uid]
-            flags = "\\Seen" if mail.seen else ""
+            flags = " ".join(one for one in ("\\Seen" if mail.seen else "", mail.flags) if one)
             place = sorted(self.mails).index(uid) + 1
             out = f'* {place} FETCH (UID {uid} FLAGS ({flags}) INTERNALDATE "{mail.at}"'.encode()
+            if "X-GM-LABELS" in items:
+                out += f" X-GM-LABELS ({mail.labels})".encode()
             for what, start, count in re.findall(r"BODY\.PEEK\[([^\]]*)\](?:<(\d+)\.(\d+)>)?", items):
                 self.fetched.append(what)
                 data = self._section(mail.raw, what)

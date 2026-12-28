@@ -30,6 +30,9 @@ TEXT_KEYS = (
     "album_left_shared",
     "failed",
     "hold",
+    "limited",  # #1164: the account's usage limit is used up; the owner's words are the service texts
+    "limited_open",
+    "limited_long",
     "closed_channel",  # #557: written to while OpenClaw's channel is closed
     "turn_failed",
     "turn_failed_owner",
@@ -49,6 +52,10 @@ TEXT_KEYS = (
     "link_held",
     "link_secret_deleted",
     "link_ok_mail",
+    "link_ok_more",  # #1173: a further account of theirs
+    "link_ok_mail_more",
+    "link_there",
+    "link_full",
     "link_refused_mail",
     "link_refused_mail_other",
     "link_early",
@@ -76,6 +83,21 @@ TEXT_KEYS = (
     "link_server_no_imap",
     "link_server_home",
     "link_server_none",
+    "mail_whose",
+    "mail_whose_all",
+    "mail_whose_mine",
+    "mail_whose_told_all",
+    "mail_whose_told_mine",
+    "mail_whose_late",
+    "mail_paper",
+    "mail_from_unknown",
+    "mail_unknown",
+    "mail_kind_bill",
+    "mail_kind_receipt",
+    "mail_kind_ticket",
+    "mail_kind_contract",
+    "mail_kind_certificate",
+    "mail_kind_other",
     "link_help_gmail",
     "link_help_yandex",
     "link_help_icloud",
@@ -138,6 +160,7 @@ TEXT_KEYS = (
     "fact_moved",  # bills PR 2a: a deadline moved with its document
     "kept_lost",  # #1120
     "fact_back_button",
+    "family_list",
     "fact_moved_back",
     "fact_reminder_dropped",
     "fact_button_off",
@@ -275,6 +298,8 @@ TEXT_KEYS = (
     "workflow_summary_empty",
 )
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
+    "limited": ("until",),
+    "limited_long": ("until",),
     "forget_many": ("when", "lines"),
     "forget_many_button": ("lines",),
     "reminder_changed_by": ("who", "text", "when"),
@@ -335,6 +360,10 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "link_failed": ("title", "help", "word"),
     "link_mistyped": ("title", "help", "word"),
     "link_gone": ("title",),
+    "link_ok_more": ("title", "accounts"),
+    "link_ok_mail_more": ("accounts",),
+    "link_there": ("address",),
+    "link_full": ("most",),
     "link_refused_mail": ("server", "help", "word"),
     "link_refused_mail_other": ("server", "login", "help", "word"),
     "link_changed": ("title",),
@@ -350,6 +379,12 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "link_server_guess": ("address", "server"),
     "link_server_near": ("near", "domain"),
     "link_server_none": ("address",),
+    "mail_whose": ("paper", "sender"),
+    "mail_whose_told_all": ("paper",),
+    "mail_whose_told_mine": ("paper",),
+    "mail_whose_late": ("paper",),
+    "mail_paper": ("kind", "name"),
+    "mail_from_unknown": ("name",),
     "link_steps_gmail": ("word",),
     "link_steps_yandex": ("word",),
     "link_steps_icloud": ("word",),
@@ -464,6 +499,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "upgrade_done": ("version",),
     "upgrade_done_paused": ("version",),
     "upgrade_not_done": ("version", "log"),
+    "upgrade_limited": ("version", "until", "klepa", "config"),
     "upgrade_rolled_back": ("version", "previous", "since", "log"),
     "upgrade_stuck": ("version", "log", "klepa", "config"),
     "button_expired": (),
@@ -556,6 +592,8 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_tabs_unbound": (),
     "alert_host_model_auth": ("klepa", "config"),
     "alert_host_model_unavailable": ("reason",),
+    "alert_host_model_limited": ("until",),
+    "alert_host_model_limited_open": (),
     "alert_host_silent": (),
     "alert_host_slow": (),
     "alert_host_exited": (),
@@ -599,6 +637,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_card_new_hosts": ("hosts",),
     "module_card_new_tools": ("tools",),
     "module_card_new_mail_file": (),
+    "module_card_new_mail_several": (),
     "module_card_first_account": (),
     "module_card_new_account": (),
     "module_card_new_words": (),
@@ -645,6 +684,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_lost": ("title",),
     "module_card_details_stranger": (),
     "module_card_now_mail_file": (),
+    "module_card_now_mail_several": (),
     "module_does_mail": (),
     "module_does_mail_files": (),
     "module_does_weather": (),
@@ -694,6 +734,8 @@ COUNT_FIELDS: dict[str, tuple[str, ...]] = {
     "paid": ("n", "month"),
     "dates": ("n",),
     "birthdays": ("n",),
+    "accounts": ("n",),
+    "mailboxes": ("n",),
 }
 _CODE = re.compile(r"^[a-z]{2,3}$")
 
@@ -810,6 +852,13 @@ class Locale:
     asking: tuple[str, ...] = ()  # #786: how the words that ask for a reminder begin
     for_all: tuple[str, ...] = ()  # #802: phrases that say a fact is for everyone
     anyones: tuple[str, ...] = ()  # #937: phrases that end a thing for whoever it is
+    for_family: tuple[str, ...] = ()  # #1169: phrases that say a thing is the family's
+    both: tuple[str, ...] = ()  # and those of a button that says it
+    ours: tuple[str, ...] = ()  # the words that call a list the family's
+    lists: tuple[str, ...] = ()  # the words for a list
+    list_words: tuple[str, ...] = ()  # the other words of a title that tell no more than "a list"
+    nots: tuple[str, ...] = ()  # the words of a "no"
+    forgetting: tuple[str, ...] = ()  # and those after which it is none: "do not forget"
     asks: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #832: by `ASKS`
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
@@ -1092,7 +1141,10 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     if not isinstance(birth, list) or not all(is_text(word) and word == word.lower() for word in birth):
         raise fail("birthday.words must be a list of lower-case words")
     names = raw.get("names") or {}  # as common: a locale without them leaves it to the others'
-    for key in ("short", "doubtful", "everyone", "asking", "for_all", "anyones"):
+    for key in (
+        "short", "doubtful", "everyone", "asking", "for_all", "anyones", "for_family", "both", "ours", "lists",
+        "list_words", "nots", "forgetting",
+    ):  # fmt: skip
         lines = names.get(key) or []
         if not isinstance(lines, list) or not all(is_text(line) for line in lines):
             raise fail(f"names.{key} must be a list of texts")
@@ -1163,6 +1215,13 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         asking=tuple(names.get("asking") or []),
         for_all=tuple(names.get("for_all") or []),
         anyones=tuple(names.get("anyones") or []),
+        for_family=tuple(names.get("for_family") or []),
+        both=tuple(names.get("both") or []),
+        ours=tuple(names.get("ours") or []),
+        lists=tuple(names.get("lists") or []),
+        list_words=tuple(names.get("list_words") or []),
+        nots=tuple(names.get("nots") or []),
+        forgetting=tuple(names.get("forgetting") or []),
         asks={key: tuple(asks.get(key) or []) for key in ASKS},
         counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )

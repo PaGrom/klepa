@@ -56,7 +56,7 @@ class FakeProcess:
     def __init__(self, stand, bundle, data_dir, *, python, running, proxy, env=None):
         self.stand, self.bundle, self.data_dir, self.proxy = stand, bundle, data_dir, proxy
         self.env = dict(env or {})
-        self.alive, self.calls, self.stops = False, [], 0
+        self.alive, self.calls, self.metas, self.stops = False, [], [], 0
         self.pid = 1000 + len(stand.made)
         stand.made.append(self)
 
@@ -65,8 +65,9 @@ class FakeProcess:
         self.alive = True
         return self.stand.listed
 
-    async def call(self, tool, args, *, seconds=20.0):
+    async def call(self, tool, args, *, seconds=20.0, meta=None):
         self.calls.append((tool, args))
+        self.metas.append(meta)
         try:
             if tool == "check":
                 return await self.stand.check(self)

@@ -23,7 +23,9 @@ from .events import EventLog
 from .search import index_names, index_pages
 
 LIVE = ("stored", "processing", "processed", "failed")
-ORIGINALS = ("telegram", "vault")  # a person's originals: sent to Klepa, or kept by the old Klepa (stage 3c)
+# a person's originals: sent to Klepa, kept by the old Klepa (stage 3c), or kept out of their mail (#986)
+ORIGINALS = ("telegram", "vault", "mail")
+IN_ORIGINALS = "(" + ", ".join(repr(channel) for channel in ORIGINALS) + ")"
 _STATE_RANK = {"processed": 3, "processing": 2, "stored": 1, "failed": 0}
 _REFERENCES = (
     ("arrival", "evidence_id"),
@@ -61,7 +63,7 @@ def resolve(conn: sqlite3.Connection, record_id: str) -> str:
 def merge_all(conn: sqlite3.Connection) -> int:
     """Merge every group of live telegram originals with one space and content; how many records went."""
     groups = conn.execute(
-        f"SELECT space_id, sha256 FROM evidence WHERE channel IN ('telegram', 'vault') AND state IN ({_marks(LIVE)}) "
+        f"SELECT space_id, sha256 FROM evidence WHERE channel IN {IN_ORIGINALS} AND state IN ({_marks(LIVE)}) "
         "GROUP BY space_id, sha256 HAVING COUNT(*) > 1",
         LIVE,
     ).fetchall()
@@ -70,7 +72,7 @@ def merge_all(conn: sqlite3.Connection) -> int:
         records = [
             str(row[0])
             for row in conn.execute(
-                f"SELECT id FROM evidence WHERE channel IN ('telegram', 'vault') AND state IN ({_marks(LIVE)}) "
+                f"SELECT id FROM evidence WHERE channel IN {IN_ORIGINALS} AND state IN ({_marks(LIVE)}) "
                 "AND space_id = ? AND sha256 = ?",
                 (*LIVE, group["space_id"], group["sha256"]),
             )
@@ -86,7 +88,7 @@ def merge_records(conn: sqlite3.Connection, records: Sequence[str], *, same_pict
     2026-12-07)."""
     rows = conn.execute(
         f"SELECT *, rowid AS position, (SELECT COUNT(*) FROM evidence_text t WHERE t.evidence_id = e.id) AS pages "
-        f"FROM evidence e WHERE id IN ({_marks(records)}) AND channel IN ('telegram', 'vault')",
+        f"FROM evidence e WHERE id IN ({_marks(records)}) AND channel IN {IN_ORIGINALS}",
         tuple(records),
     ).fetchall()
     if not rows:
@@ -107,6 +109,8 @@ def merge_records(conn: sqlite3.Connection, records: Sequence[str], *, same_pict
         _point_at(conn, old, keep)
         for table in _DERIVED:
             conn.execute(f"DELETE FROM {table} WHERE evidence_id = ?", (old,))
+        if row["channel"] == "mail":
+            conn.execute("DELETE FROM mail_paper WHERE evidence_id = ?", (old,))
         conn.execute("DELETE FROM evidence_fts WHERE evidence_id = ?", (old,))
         conn.execute(
             "INSERT INTO merged_record(old_id, into_id, incoming_path, documents_path, sha256) VALUES (?, ?, ?, ?, ?)",
@@ -116,8 +120,25 @@ def merge_records(conn: sqlite3.Connection, records: Sequence[str], *, same_pict
             conn.execute("UPDATE merged_record SET kept_sha256 = ? WHERE old_id = ?", (kept["sha256"], old))
         conn.execute("DELETE FROM evidence WHERE id = ?", (old,))
     conn.execute("UPDATE evidence SET tags = ? WHERE id = ?", (json.dumps(sorted(tags)), keep))
+    _from_the_chat(conn, kept, rows)
     reindex(conn, keep)
     return keep
+
+
+def _from_the_chat(conn: sqlite3.Connection, kept: sqlite3.Row, rows: Sequence[sqlite3.Row]) -> None:
+    """#986: a paper of a mail that was sent in the chat too is one they sent, with the place of that sending: the copy
+    asks the journal by its update."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_paper'").fetchone() is None:
+        return  # an older migration merges
+    sent = min((row for row in rows if row["channel"] == "telegram"), key=lambda row: row["received_at"], default=None)
+    if kept["channel"] != "mail" or sent is None:
+        return
+    place = ("channel", "chat_id", "message_id", "update_id", "message_date")
+    conn.execute(
+        f"UPDATE evidence SET {', '.join(f'{name} = ?' for name in place)} WHERE id = ?",
+        (*(sent[name] for name in place), kept["id"]),
+    )
+    conn.execute("DELETE FROM mail_paper WHERE evidence_id = ?", (kept["id"],))
 
 
 def reindex(conn: sqlite3.Connection, record_id: str) -> None:

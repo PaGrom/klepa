@@ -1617,6 +1617,63 @@ SCHEMA_V64: tuple[str, ...] = (
 )
 
 
+# #986: a paper kept out of a person's mail, what the mail said of it, and until when it waits for whose it is; and what
+# this person answered for a sender the mail service vouches for, and a kind of paper.
+SCHEMA_V65: tuple[str, ...] = (
+    """CREATE TABLE mail_paper (
+        evidence_id TEXT PRIMARY KEY REFERENCES evidence(id),
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        sender TEXT,
+        shown TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('bill', 'receipt', 'ticket', 'contract', 'certificate', 'other')),
+        created_at REAL NOT NULL,
+        asked_at REAL,
+        settled_at REAL)""",
+    "CREATE INDEX mail_paper_waiting ON mail_paper(person_id) WHERE settled_at IS NULL",
+    """CREATE TABLE mail_answer (
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        sender TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        shared INTEGER NOT NULL CHECK (shared IN (0, 1)),
+        at REAL NOT NULL,
+        PRIMARY KEY (person_id, sender, kind))""",
+)
+
+
+def _v65(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V65:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (65)")
+
+
+# #1173, #1174: the accounts of a person in a module, by number; a number that worked once is not used again. Nothing of
+# what was linked stands here. `upto`: up to where the person was told what is new; `pending`: a call that told more,
+# which counts once an answer of its run has reached them.
+SCHEMA_V66: tuple[str, ...] = (
+    """CREATE TABLE module_account (
+        module_id TEXT NOT NULL,
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        number INTEGER NOT NULL,
+        since REAL NOT NULL,
+        gone_at REAL,
+        upto TEXT,
+        told_at REAL,
+        pending_upto TEXT,
+        pending_at REAL,
+        pending_run TEXT,
+        PRIMARY KEY (module_id, person_id, number))""",
+)
+
+
+def _v66(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V66:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (66)")
+
+
 def _v64(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V64:
@@ -1717,6 +1774,164 @@ SCHEMA_V31_DROP: tuple[str, ...] = (
     "ALTER TABLE reminder_firing DROP COLUMN done_by",
     "ALTER TABLE reminder_firing DROP COLUMN done_at",
 )
+
+
+# #638: the rounds: what each looked at, asked, found and sent, for whom, when, and what a person set; rounds/store.py
+# says how long it stays. `picture` goes when its round ends; `marked_*` is from when it had read a stranger's words.
+# `about`, `key` and `plan` are a matter's own key ("item:12"), never its number, which each picture gives anew
+SCHEMA_V67: tuple[str, ...] = (
+    """CREATE TABLE round (
+        id INTEGER PRIMARY KEY,
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        slot TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('queued','picking','running','done','failed','skipped')),
+        why TEXT,
+        picture TEXT,
+        near_sha TEXT,
+        marked_at REAL,
+        marked_step INTEGER,
+        host_message_id INTEGER,
+        run_id TEXT,
+        calls INTEGER NOT NULL DEFAULT 0,
+        outside INTEGER NOT NULL DEFAULT 0,
+        requests INTEGER NOT NULL DEFAULT 0,
+        bytes INTEGER NOT NULL DEFAULT 0,
+        ending TEXT CHECK (ending IN ('bring','leave','look_again')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        queued_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL,
+        UNIQUE (person_id, slot))""",
+    """CREATE TABLE round_matter (
+        round_id INTEGER NOT NULL REFERENCES round(id),
+        key TEXT NOT NULL,
+        number TEXT NOT NULL,
+        came TEXT NOT NULL CHECK (came IN ('shown','looked','told','left','waiting')),
+        at REAL NOT NULL,
+        PRIMARY KEY (round_id, key))""",
+    """CREATE TABLE round_question (
+        id INTEGER PRIMARY KEY,
+        round_id INTEGER NOT NULL REFERENCES round(id),
+        tool TEXT NOT NULL,
+        about TEXT,
+        words TEXT,
+        state TEXT NOT NULL CHECK (state IN ('offered','asked','refused')),
+        why TEXT,
+        at REAL NOT NULL)""",
+    """CREATE TABLE round_again (
+        id INTEGER PRIMARY KEY,
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        about TEXT NOT NULL,
+        set_by TEXT NOT NULL CHECK (set_by IN ('klepa','person')),
+        at REAL NOT NULL,
+        because TEXT NOT NULL,
+        questions TEXT NOT NULL,
+        times INTEGER NOT NULL DEFAULT 1,
+        state TEXT NOT NULL CHECK (state IN ('waiting','done','dropped')),
+        round_id INTEGER,
+        made_at REAL NOT NULL)""",
+    """CREATE TABLE find (
+        id INTEGER PRIMARY KEY,
+        round_id INTEGER NOT NULL REFERENCES round(id),
+        person_id TEXT NOT NULL,
+        about TEXT NOT NULL,
+        sort TEXT NOT NULL,
+        text TEXT,
+        until REAL,
+        do TEXT,
+        source TEXT,
+        interest_id INTEGER,
+        also TEXT,
+        state TEXT NOT NULL CHECK (state IN ('waiting','sent','dropped')),
+        why TEXT,
+        outbox_key TEXT,
+        pressed TEXT,
+        made_at REAL NOT NULL,
+        sent_at REAL)""",
+    """CREATE TABLE taste (
+        id INTEGER PRIMARY KEY,
+        person_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('matter','sender','sort')),
+        value TEXT NOT NULL,
+        find_id INTEGER,
+        at REAL NOT NULL,
+        undone_at REAL)""",
+    """CREATE TABLE round_interest (
+        id INTEGER PRIMARY KEY,
+        person_id TEXT NOT NULL,
+        words TEXT NOT NULL,
+        chat_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        at REAL NOT NULL,
+        ended_at REAL)""",
+    """CREATE TABLE round_pref (
+        person_id TEXT PRIMARY KEY REFERENCES member(person_id),
+        given_at REAL,
+        on_since REAL,
+        times TEXT NOT NULL DEFAULT '["11:00","18:00"]',
+        days TEXT NOT NULL DEFAULT '[1,2,3,4,5,6,7]',
+        without TEXT NOT NULL DEFAULT '[]',
+        off_why TEXT CHECK (off_why IN ('word','owner','restore')),
+        told_at REAL)""",
+    """CREATE TABLE round_mark (
+        person_id TEXT NOT NULL,
+        module_id TEXT NOT NULL,
+        account TEXT NOT NULL,
+        newest TEXT,
+        at REAL NOT NULL,
+        since REAL,
+        PRIMARY KEY (person_id, module_id, account))""",
+    """CREATE TABLE module_seen (
+        person_id TEXT NOT NULL,
+        module_id TEXT NOT NULL,
+        number TEXT NOT NULL,
+        sender TEXT,
+        seen_by TEXT NOT NULL CHECK (seen_by IN ('turn','round')),
+        round_id INTEGER NOT NULL DEFAULT 0,
+        at REAL NOT NULL,
+        PRIMARY KEY (person_id, module_id, number, seen_by, round_id))""",
+    """CREATE TABLE when_words (
+        kind TEXT NOT NULL CHECK (kind IN ('note','fact')),
+        ref TEXT NOT NULL,
+        person_id TEXT NOT NULL,
+        words TEXT,
+        state TEXT NOT NULL CHECK (state IN ('waiting','words','hardly')),
+        tries INTEGER NOT NULL DEFAULT 0,
+        run_id INTEGER,
+        at REAL NOT NULL,
+        PRIMARY KEY (kind, ref, person_id))""",
+    """CREATE TABLE when_run (
+        id INTEGER PRIMARY KEY,
+        person_id TEXT NOT NULL,
+        given TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('queued','running','done','failed')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        host_message_id INTEGER,
+        queued_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL)""",
+    """CREATE TABLE round_pick (
+        round_id INTEGER NOT NULL REFERENCES round(id),
+        person_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        ref TEXT NOT NULL,
+        plan TEXT NOT NULL,
+        plan_sha TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('waiting','told','left')),
+        at REAL NOT NULL,
+        PRIMARY KEY (person_id, kind, ref, plan))""",
+    "CREATE INDEX round_question_round ON round_question(round_id)",
+    "CREATE INDEX find_round ON find(round_id)",
+    "CREATE INDEX find_person ON find(person_id, made_at)",
+    "CREATE INDEX round_pick_round ON round_pick(round_id)",
+)
+
+
+def _v67(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V67:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (67)")
 
 
 def migrate(conn: sqlite3.Connection) -> int:
@@ -2052,6 +2267,15 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 64:
         _v64(conn)
         current = 64
+    if current < 65:
+        _v65(conn)
+        current = 65
+    if current < 66:
+        _v66(conn)
+        current = 66
+    if current < 67:
+        _v67(conn)
+        current = 67
     if current < 68:
         _v68(conn)
         current = 68

@@ -99,6 +99,7 @@ class ProcessingConfig:
     textutil: Path = Path("/usr/bin/textutil")  # macOS's: Word, RTF, OpenDocument and HTML documents as text
     pdfseparate: Path = HOMEBREW_BIN / "pdfseparate"  # #126: poppler's, a PDF's pages copied out one by one
     pdfunite: Path = HOMEBREW_BIN / "pdfunite"  # and joined again, without drawing them
+    pdfinfo: Path = HOMEBREW_BIN / "pdfinfo"  # #986: whether a PDF of a mail holds a program, before it is kept
     gone: tuple[str, ...] = ()  # keys of the OCR that is gone (#191, #480), which an older config may still have
 
 
@@ -453,6 +454,7 @@ def _processing(raw: object) -> ProcessingConfig | None:
         textutil=program("textutil", Path("/usr/bin/textutil")),
         pdfseparate=program("pdfseparate", poppler / "pdfseparate"),
         pdfunite=program("pdfunite", poppler / "pdfunite"),
+        pdfinfo=program("pdfinfo", poppler / "pdfinfo"),
         gone=tuple(key for key in _GONE_PROCESSING if key in raw),
     )
 
