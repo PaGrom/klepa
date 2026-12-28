@@ -315,6 +315,46 @@ async def test_asked_what_modules_there_are_klepa_sends_the_card(linked, hub):
         await hub.call("member", "run", "modules_card", '{"which": "all"}', chat_id=MEMBER, row_id=7)
 
 
+async def test_the_model_hears_what_the_card_offers_to_add(linked, hub, monkeypatch):
+    """Asked for one of them next, she said there is none (#1168)."""
+    monkeypatch.setattr(desk_module, "SHIPPED", SHIPPED)
+    [line] = builtin_lines(MODULES_CARD)
+    assert "for a new one" in line
+    said = await hub.call("owner", "run", "modules_card", '{"which": "all"}', chat_id=OWNER, row_id=7)
+    assert "They can add there: Mail, Weather." in said.text
+
+
+async def test_with_nothing_to_add_the_model_hears_that_too(linked, hub):
+    said = await hub.call("owner", "run", "modules_card", '{"which": "all"}', chat_id=OWNER, row_id=7)
+    assert "nothing more to add" in said.text
+
+
+async def test_who_has_no_links_can_be_told_that_the_owner_turns_them_on(linked, hub):
+    assert hub.not_theirs("member") == ""  # where Core reads no links there is nothing to turn on
+    hub.builtins["links_look"] = linked.desk._asked
+    assert "the owner" in hub.not_theirs("member")
+    assert hub.not_theirs("owner") == ""  # who has the card for it
+    linked.store.give_builtin("links", "member")
+    assert hub.not_theirs("member") == ""
+
+
+@pytest.mark.parametrize("why", ["sandboxed", "_closed"])
+async def test_nobody_is_sent_to_the_owner_where_the_owner_has_no_card(linked, hub, why, monkeypatch):
+    hub.builtins["links_look"] = linked.desk._asked
+    assert hub.not_theirs("member")
+    monkeypatch.setattr(hub, why, why == "_closed")
+    assert "modules_card" not in hub.part("owner")
+    assert hub.not_theirs("member") == ""
+
+
+async def test_the_members_line_counts_only_where_they_get_it(linked, hub, monkeypatch):
+    bare = desk_module.person_cost(search="member" in linked.desk.searchers, modules="")
+    monkeypatch.setattr(desk_module, "TOKEN_BUDGET", bare)
+    assert "member" in linked.desk._over([], ["member"])
+    linked.bot.on_own = None  # Core reads no links here
+    assert linked.desk._over([], ["member"]) == {}
+
+
 async def test_where_core_reads_no_links_the_model_hears_so(linked, hub):
     linked.bot.on_own = None
     said = await hub.call("owner", "run", "modules_card", '{"which": "links"}', chat_id=OWNER, row_id=7)

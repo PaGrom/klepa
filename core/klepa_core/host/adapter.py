@@ -631,6 +631,8 @@ class AdapterServer:
             extra.append(WEB_SEARCH)
         if own is not None and self.modules is not None and (modules := self.modules.part(own)):
             extra.append(MODULE)
+        if own is not None and self.modules is not None:
+            modules += self.modules.not_theirs(own)
         return {
             "ok": True,
             "instruction": self.instruction

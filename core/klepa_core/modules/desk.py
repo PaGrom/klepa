@@ -43,7 +43,7 @@ from ..servicebot import (
 from ..signing import canonical_json
 from ..upgrade_job import running as upgrade_running
 from .budget import TOKEN_BUDGET, module_lines, modules_part, person_cost
-from .builtin import BUILTINS, LINKS, MODULES_CARD, builtin_lines
+from .builtin import BUILTINS, LINKS, MODULES_CARD, NO_LINKS, builtin_lines
 from .bundle import ID, Bundle, BundleRefused, copy_bundle, digest, pinned, read_bundle
 from .card import OWN_MODULES, PROVIDERS, Before, Card, fits
 from .hub import ModuleHub
@@ -419,7 +419,10 @@ class ModuleDesk:
         if not self.bot.queued(key) and not (self.bot.ask(key, text, rows) if rows else self.bot.say(key, text)):
             return Said("There is no service chat yet, so the card cannot be shown.")
         if which == "all":
-            return Said("The card with the modules is in their service chat now, with a button for each one's details.")
+            more = await asyncio.to_thread(self._not_installed, {one.id for one in self.store.all()})
+            titles = ", ".join(one.title for one in more)
+            adds = f"They can add there: {titles}." if more else "There is nothing more to add."
+            return Said(f"The card with the modules is in their service chat now, with buttons. {adds}")
         return Said("The card is in their service chat now. Nothing has changed yet: they choose there with a button.")
 
     async def own_pressed(self, action: str) -> tuple[str, Rows]:
@@ -870,6 +873,9 @@ class ModuleDesk:
             if person_id == self._by_word:
                 own += builtin_lines(MODULES_CARD)
             part = modules_part([modules[one] for one in sorted(modules)], own=own)
+            told = self._by_word not in (None, person_id) and self.bot.on_own is not None
+            if told and LINKS.id not in entries:
+                part += NO_LINKS
             more = person_cost(search=person_id in self.searchers, modules=part) - TOKEN_BUDGET
             if more > 0:
                 over[person_id] = more

@@ -561,6 +561,18 @@ async def test_a_linked_module_offers_its_tools_and_to_unlink(stand):
         await stand.link()
 
 
+async def test_a_second_account_is_not_linked_before_they_said_yes(stand):
+    await stand.link()
+    await stand.send(PASSWORD)
+    first = stand.linked()
+
+    with pytest.raises(ToolRefused, match=r"takes the place of the one linked now.*ask whether to go on"):
+        await stand.link(args='{"address": "other@example.org"}')
+    [line] = [one for one in stand.hub.part("member").splitlines() if one.startswith("demo_unlink")]
+    assert "tell them that and ask" in line
+    assert stand.linked() == first
+
+
 async def test_a_module_that_needs_an_unlinked_one_waits_for_it(stand):
     stand.install("member", id="other", needs=["demo"])
 
