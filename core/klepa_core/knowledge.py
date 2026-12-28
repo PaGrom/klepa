@@ -145,6 +145,31 @@ class Said:
         )
 
 
+def _one_of_a_place(one: Said, other: Said, page: str) -> bool:
+    """Whether two facts of one page are the same value at the same place, whatever each calls the thing and the
+    field: it stands in what both quotes cover."""
+    if (one.kind or "").partition(":")[0] != (other.kind or "").partition(":")[0]:
+        return False
+    if _value_key(one.value, one.kind) != _value_key(other.value, other.kind):
+        return False
+    mine, its = normalize(one.quote), normalize(other.quote)
+    telling = (one.kind or "").startswith("date") or sum(ch.isdigit() for ch in one.value or "") >= TELLING_DIGITS
+    if mine == its or not telling or one.value is None:
+        return mine == its
+    text = normalize(page)
+    shared = [
+        text[max(first, second) : min(first + len(mine), second + len(its))]
+        for first in _places(mine, text) for second in _places(its, text)
+    ]  # fmt: skip
+    if not shared:  # copied with other marks between the words than the page has (`quoted_in`)
+        return mine in its or its in mine
+    return any(_backs(part, one.kind, one.value) for part in shared)
+
+
+def _places(words: str, text: str) -> list[int]:
+    return [found.start() for found in re.finditer(re.escape(words), text)]
+
+
 class KeptOf(NamedTuple):
     """What a person keeps to themselves of their own message (`Knowledge.kept_of`)."""
 
@@ -599,6 +624,11 @@ class Knowledge:
                     "ORDER BY id DESC LIMIT 1",
                     (json.dumps(things.meant), field_kind, space),
                 ).fetchone()
+            twins = []
+            if entity_id is not None and isinstance(source, RecordSource) and as_said.value is not None:
+                twins = self._same_of_the_page(source, space, as_said, str(entity or ""), current, reading)
+            if twins and not reading:  # #1123: the paper was read before the answer: nothing new
+                return told("same", str(twins[0]["key"]), int(twins[0]["version"]))
             equal = current is not None and (
                 _value_key(current["field_value"], field_kind) == _value_key(field_value, field_kind)
                 or _same_day(str(current["field_value"] or ""), str(field_value or ""), repeat or current["repeat"])
@@ -625,6 +655,7 @@ class Knowledge:
                     version = self._kept_again(
                         str(current["key"]), space, source, quote, person, run_id, call_id, asked
                     )
+                    self._join(twins, int(current["id"]), str(current["key"]), version)
                     return told("same", str(current["key"]), version)
             if current is not None and status == "extracted" and current["status"] == "confirmed":
                 known = self.conn.execute(  # the final review's I6: the same conflict once
@@ -650,6 +681,9 @@ class Knowledge:
                 return told("older", str(current["key"]), int(current["version"]))
             result: Status = "remembered"
             key, version, conflict = uuid.uuid4().hex[:16], 1, None
+            if current is None and twins:  # #1123: the answer's fact, in the reading's words; its id holds
+                key, version, result = str(twins[0]["key"]), int(twins[0]["version"]) + 1, "same"
+                repeat, by_core = repeat or twins[0]["repeat"], bool(twins[0]["by_core"])
             if current is not None:
                 if status == "extracted" and current["status"] == "confirmed":
                     conflict, result = int(current["id"]), "conflict"
@@ -683,6 +717,8 @@ class Knowledge:
                     "UPDATE fact SET superseded_by = ? WHERE conflict_with = ? AND superseded_by IS NULL",
                     (row, current["id"]),
                 )
+            if result != "conflict":
+                self._join(twins, row, key, version)
             self.events.log("memory_fact", {"key": key, "version": version, "status": result})
             done = told(result, key, version)
         if (  # stage 4b part 2: a reminder bound to this deadline asks its creator, once this is committed
@@ -697,6 +733,52 @@ class Knowledge:
         ):
             self.date_changed(str(current["key"]), int(current["version"]), key, version, moved)
         return done
+
+    def _same_of_the_page(
+        self, source: RecordSource, space: str, said: Said, about: str, current: sqlite3.Row | None, reading: bool
+    ) -> list[sqlite3.Row]:
+        """#1123: a paper sent into the chat is remembered from by the answer and by its reading, each calling the thing
+        and the field its own way. What the other of the two has from the same place of the page: the same value of the
+        same kind, where the two quotes meet, and the very same quote for a small number, for that comes twice in a
+        sentence. Two facts of one reading, or of one answer, are two; so are those of two members."""
+        if not reading and current is not None:  # it has a value to renew
+            return []
+        found = []
+        for row in self.conn.execute(
+            "SELECT f.*, e.name AS about, EXISTS (SELECT 1 FROM extraction_fact n JOIN extraction x "
+            "ON x.id = n.extraction_id WHERE n.fact_key = f.key AND x.evidence_id = f.source_evidence_id) AS was_read "
+            "FROM fact f JOIN entity e ON e.id = f.entity_id WHERE f.source_kind = 'record' "
+            "AND f.source_evidence_id = ? AND f.source_page = ? AND f.space_id = ? AND f.superseded_by IS NULL "
+            "AND f.status = 'extracted' AND f.conflict_with IS NULL AND f.field_kind IS NOT NULL AND f.id IS NOT ? "
+            "AND NOT EXISTS (SELECT 1 FROM fact c WHERE c.conflict_with = f.id AND c.superseded_by IS NULL) "
+            "AND NOT EXISTS (SELECT 1 FROM keeping k WHERE k.fact_key = f.key AND k.until IS NOT NULL) ORDER BY f.id",
+            (source.evidence_id, source.page, space, None if current is None else current["id"]),
+        ).fetchall():
+            its = Said(row["statement"], row["quote"], row["field_kind"], row["field_value"], row["repeat"])
+            whose = {self.member_called(name) for name in (about, str(row["about"]))} - {None}
+            if bool(row["was_read"]) != reading and len(whose) < 2 and _one_of_a_place(said, its, source.text):
+                found.append(row)
+        return found
+
+    def _join(self, twins: Sequence[sqlite3.Row], row: int, key: str, version: int) -> None:
+        """These facts are this one now, in the caller's transaction: what hung on them hangs on it."""
+        for twin in twins:
+            self.conn.execute("UPDATE fact SET superseded_by = ? WHERE id = ?", (row, twin["id"]))
+            if twin["key"] != key:
+                self.conn.execute(
+                    "UPDATE item SET fact_key = ?, fact_version = ? WHERE fact_key = ?", (key, version, twin["key"])
+                )
+                keeping.joined(self.conn, str(twin["key"]), key)
+            self.events.log("memory_joined", {"key": twin["key"], "into": key})
+
+    def key_now(self, key: str) -> str:
+        """The key this fact has now: one that was joined to another (#1123) is that other."""
+        row = self.conn.execute(
+            "SELECT into_.key FROM fact f JOIN fact into_ ON into_.id = f.superseded_by WHERE f.key = ? "
+            "AND into_.key != f.key AND f.conflict_with IS NULL",
+            (key,),
+        ).fetchone()
+        return key if row is None else self.key_now(str(row[0]))
 
     def _kept_again(
         self,
@@ -1322,7 +1404,8 @@ class Knowledge:
     def current(self, spaces: Sequence[str], key: str) -> sqlite3.Row | None:
         marks = ", ".join("?" * len(spaces))
         row: sqlite3.Row | None = self.conn.execute(
-            f"SELECT * FROM fact WHERE key = ? AND superseded_by IS NULL AND space_id IN ({marks})", (key, *spaces)
+            f"SELECT * FROM fact WHERE key = ? AND superseded_by IS NULL AND space_id IN ({marks})",
+            (self.key_now(key), *spaces),
         ).fetchone()
         return row
 
@@ -1331,6 +1414,9 @@ class Knowledge:
 
     def _hide(self, spaces: Sequence[str], person: str, item: str, *, hidden: bool, detail: str | None = None) -> None:
         kind, _, ident = item.partition(":")
+        if kind == "fact":
+            ident = self.key_now(ident)
+            item = f"fact:{ident}"
         if (keeper := self.keeper(item)) is not None and keeper != person:  # not theirs to know of, nor to bring back
             raise Refused("no such fact")
         if hidden and keeper is not None and detail is None:

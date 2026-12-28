@@ -95,6 +95,20 @@ def back(conn: sqlite3.Connection, key: str) -> None:
     conn.execute("UPDATE keeping SET forgotten_at = NULL WHERE fact_key = ?", (key,))
 
 
+def joined(conn: sqlite3.Connection, key: str, into: str) -> None:
+    """Two facts are one now (#1123): it is kept as the first was, with each way that one was said."""
+    for row in conn.execute("SELECT id, person_id FROM keeping WHERE fact_key = ?", (key,)).fetchall():
+        there = conn.execute(
+            "SELECT id FROM keeping WHERE person_id = ? AND fact_key = ?", (row["person_id"], into)
+        ).fetchone()
+        if there is None:
+            conn.execute("UPDATE keeping SET fact_key = ? WHERE id = ?", (into, row["id"]))
+            continue
+        conn.execute("UPDATE keeping_said SET keeping_id = ? WHERE keeping_id = ?", (there["id"], row["id"]))
+        conn.execute("UPDATE keeping SET until = NULL WHERE id = ?", (there["id"],))
+        conn.execute("DELETE FROM keeping WHERE id = ?", (row["id"],))
+
+
 def opened(conn: sqlite3.Connection, person: str, keys: Collection[str], now: float) -> None:
     """The family has it now, by their word: it holds nothing back any more."""
     conn.execute(

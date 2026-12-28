@@ -2306,6 +2306,9 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if not undo:
         matter_tools._not_by_a_mail(box, caller)  # #1051
     kind, _, key = str(params.get("item", "")).partition(":")
+    if kind == "fact":
+        key = knowledge.key_now(key)
+        params = params | {"item": f"fact:{key}"}
     if kind == "keep":  # #1120
         return _open_lost(box, caller, key, undo=undo)
     kept_back = kind == "fact" and knowledge.keeper(params["item"]) == caller.person_id
