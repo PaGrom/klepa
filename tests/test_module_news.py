@@ -536,3 +536,18 @@ async def test_a_kept_version_survives_a_failed_move(chat, monkeypatch):
 def test_two_single_marks_are_a_double_one(tmp_path, text):
     with pytest.raises(BundleRefused):
         bundle(tmp_path, "0.1.0", v0_1_0=text)
+
+
+async def test_files_that_cannot_be_read_still_get_an_answer(chat, monkeypatch):
+    await chat.has("0.1.0", V1)
+    await chat.offered("0.2.0", V2)
+
+    def broken(*_):
+        raise OSError("disk")
+
+    monkeypatch.setattr(chat.stand.desk, "_bundles", broken)
+    await chat.press("Update")
+    text, labels = chat.last()
+    assert text.startswith("Demo: not updated, 0.1.0 stays.")
+    assert "Update to" not in text
+    assert labels == ["About the module"]

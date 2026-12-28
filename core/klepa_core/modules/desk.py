@@ -289,7 +289,7 @@ class ModuleDesk:
         text = self._say("module_not_updated", title=module.title, old=module.version) + "\n\n" + why
         try:
             bundle = (await asyncio.to_thread(self._bundles, request))[-1]
-        except BundleRefused:
+        except (BundleRefused, OSError):
             return text
         return text + await self._way_back(module, bundle)
 
