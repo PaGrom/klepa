@@ -1,3 +1,5 @@
+import pytest
+
 from klepa_core.host.instruction import LANGUAGES, MAX_CHARS, MODULE, OFFER_ANSWERS, TOOLS, instruction
 from klepa_core.host.tools import TOOLS as CORE_TOOLS
 from klepa_core.modules.budget import TOKEN_BUDGET, WEB_SEARCH_TOOL_TOKENS, tokens
@@ -336,13 +338,28 @@ def test_a_filing_makes_nothing_to_do_of_money_that_goes_by_itself():
     from klepa_core.host.instruction import extractor_instruction, filing_instruction
 
     text = filing_instruction("en")
-    assert "Money that the bank or the payee takes by itself" in text
-    assert "is nothing to pay: no item, bill, period or reminder" in text
-    assert "a paper that does not say how it is paid, is a bill" in text
+    for rule in (
+        "Money to come that the record plainly says is taken by itself",
+        "is no bill: no item, period or reminder",
+        "a bill already there stays until a payment is shown",
+        "The record's other dates (the end of a contract or a trial, a renewal) are added as ever",
+        "In doubt it is a bill",  # one missed is worse than one too many
+        'under an "if"',
+        "how it is paid is not said",
+    ):
+        assert rule in text
     # a filing has the facts alone, so the reading has to keep how it is paid
     read = extractor_instruction("en")
-    assert "When the page says that a payment is taken by itself" in read
-    assert "what must be on the account by then" in read
+    assert "When the page says that a payment to come is taken by itself" in read
+    assert 'with its "if" or "you can"' in read
+    assert "what must be on the account is a fact too, in the page's words" in read
+
+
+@pytest.mark.parametrize("language", sorted(LANGUAGES))
+def test_a_filing_has_room_in_every_language(language):
+    from klepa_core.host.instruction import filing_instruction
+
+    assert len(filing_instruction(language)) <= MAX_CHARS
 
 
 def test_the_extractor_keeps_both_ends_of_a_leg():
