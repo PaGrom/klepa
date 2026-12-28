@@ -2050,6 +2050,7 @@ flowchart TD
 | A member's chat with Klepa's tab, or another topic of it | `agent:m<k>:telegram:direct:<chat>`, `…:thread:<chat>:<topic>` |
 | A reminder's words | `agent:m<k>:klepa-say:<host message>`: the recipient's agent |
 | A reader's background job | `agent:main:klepa-job:<host message>` |
+| A small step of the rounds (#638, switched off) | `agent:rounds:klepa-job:<host message>` |
 | A run that reads a page behind a link | `agent:main:klepa-link:<host message>` |
 | The gate's probes | `agent:main:klepa-probe:<hex>`; the model probe `agent:m<k>:klepa-modelprobe:<hex>` |
 | A chat with no member's agent | `agent:main:telegram:direct:<chat>`, as before |
@@ -2807,7 +2808,7 @@ sequenceDiagram
 Code: `klepa_core/host/jobs.py` (`JobLauncher`), `turns.py` (`job_person`), `sessions.py` (`delete_jobs`). A page's
 reading, a record's extraction, its filing (bills PR 2a, Filing documents below), a week or month summary and a morning's
 bill nudge (bills PR 2b, Bill nudges below) are the reader's units, and so is a look through a member's notes for
-forgotten things (#627, Forgetting a thing below), and a member's day (#1031, Each member's own memory above). They are queued, issued one at a time, and given an
+forgotten things (#627, Forgetting a thing below), a member's day (#1031, Each member's own memory above) and the small steps of the rounds (#638, The rounds below). They are queued, issued one at a time, and given an
 instruction and tools of their own:
 
 - **The launch.** The reader issues the unit's message (kind `reading`) to the reader peer of its space. Core then
@@ -2833,7 +2834,7 @@ instruction and tools of their own:
   a busy provider or an expired login backs off, and is no attempt; a job refused at its start reached no model, and
   counts as one the gateway did not take.
 - **A clean session each time.** Once a unit is settled, before anything else is issued, every
-  `agent:main:klepa-job:` session is deleted with its transcript (`sessions.delete`, no reset, which would make it
+  `klepa-job:` session, on `main` and on `rounds`, is deleted with its transcript (`sessions.delete`, no reset, which would make it
   again), so no unit sees an earlier one's record. The gateway stops a run that is still on before it deletes its
   session, and refuses when it does not stop; then the next unit waits. Core's deletes and its sweep of the archives
   they leave go one at a time, whichever thread asks: the gateway opens an archive just after it made it (#555).
@@ -4956,7 +4957,7 @@ flowchart TD
 
 Code: `klepa_core/rounds/`; `klepa rounds picture` prints what a round of a person would begin with now. Issue #638.
 
-Klepa is to look around by herself: at each person's own times she looks at what is near for them, and tells them one thing worth knowing, or nothing. It is built in steps. **So far there are the picture of now and the clock, and nothing in Core starts either:** no model runs, nobody is told anything, and nothing is written but the empty tables of schema 67.
+Klepa is to look around by herself: at each person's own times she looks at what is near for them, and tells them one thing worth knowing, or nothing. It is built in steps. **So far there are the picture of now, the clock and the two small steps that find what was said long ago, and all of it is off for everybody** (`ROUNDS = False` in `klepa_core/rounds/__init__.py`, which no config changes): no model runs, nobody is told anything, and nothing is written but the empty tables of schema 67. While it is off, the gateway's config and the tools it is given are to the byte what they were.
 
 ```mermaid
 flowchart TD
@@ -4966,19 +4967,32 @@ flowchart TD
     D --> A{"quiet hours, a round or a talk of theirs,<br>a message still to be sent, two sent today,<br>over 60 % of the plan's five hours or not known"}
     A -->|"something is in the way:<br>asked again at the next tick"| D
     A -->|nothing| Q["round: queued"]
-    Q -.->|later steps| R["the run"]
+    W["at night: a run writes beside each remark<br>when it would matter (when_words)"] --> C
+    F --> W
+    Q --> C{"old remarks that share<br>a word with a near plan"}
+    N --> C
+    C -->|"40 at most"| I["pick: a run names up to four<br>pairs of a plan and a remark"]
+    C -->|"none, or the same<br>as at the last look"| B
+    I -->|"or nothing, when it fails<br>or takes over 60 s"| B
+    B -.->|later steps| R["the run: a find is changed, …,<br>needed or nice to have"]
+    R -.-> H{"nice to have, and two<br>of these in seven days?"}
+    H -.->|yes| Z["kept, sent to nobody"]
+    H -.->|no| M["a message"]
     N["items, bills, open to-dos<br>of the next 30 days"] --> O
     F["facts, notes, wishes"] --> O
     O{"Own: did a member say these words<br>themselves, and may this person see them?"} -->|yes| T["the words"]
     O -->|"no: a paper's, a page's, or kept"| K["a field: 'an event, kept'"]
     T --> B["Picture: text and numbers"]
     K --> B
-    B -.->|later steps| R
 ```
 
 - **Whose words** (`own.py`). A round may ask outside, so it begins with nothing of a stranger's in view. The words of a plan or a fact are shown only when a member typed them: a fact when its quote still stands in that member's message, a plan when its telling words stand in what a member wrote in the half hour before it was made, moved to a person or named. A forwarded or a pasted message is nobody's, and three letters somebody typed make no longer word theirs. Everything else is a field that Core words: "an event from a paper", with its day. What somebody keeps to themselves is "an event, kept" for them, and nothing at all for the others, not even that there is something. Every row passes the doors of the person's own turn as well.
 - **What is near** (`near.py`): the things, trips, bills and to-dos of the next 30 days as the [week summary](#month-and-week-summaries) reads them, with their reminders' times, and hints that rules can find: two things at about one time, a thing in the days of a trip, a trip in 14 or 2 days, a paper that runs out within 60 days or during a trip, a bill a fifth above the one before.
-- **Old things that fit** (`old.py`). Of everything a person may see of what was said more than seven days ago, facts and the sentences of the days' notes, Core takes the forty that share the most telling words with a near plan, the rarer a word the more it counts. A few words a model writes beside each remark on when it would matter are to widen that; no step writes them yet, and none is shown. The measure is tested on invented remarks in two languages (`tests/rounds_remarks`): of 36 that matter, 30 on average are among the forty.
+- **Old things that fit** (`old.py`). Of everything a person may see of what was said more than seven days ago, facts and the sentences of the days' notes, Core takes the forty that share the most telling words with a near plan, the rarer a word the more it counts. The words a model wrote beside each remark on when it would matter widen that. The measure is tested on invented remarks in two languages (`tests/rounds_remarks`): of 36 that matter, 30 on average are among the forty.
+- **When it would matter** (`when.py`). "My passport runs out in March" shares no word with "flight to Oslo". So between 04:30 and 07:00, for a person with the mode on, a run is shown up to 60 of their remarks that have no such words yet, the newest first, and writes a few beside each ("trip, flight, border"), or that it will hardly matter. At most five runs a night, one person's remarks in each, none while over 60 % of the plan's five hours is used. Core keeps ten words and 60 characters of letters. A remark two answers left out hardly matters. The words are Core's own: no tool gives them to anybody. They count only while their person may be shown the remark, and go within a minute once they may not; a fact said anew gets new ones.
+- **What fits a plan** (`pick.py`). Nearly all of the forty share a word and nothing else. So before the look a run sees the near plans as they stand in the picture and the forty in mixed order, all numbered, and names up to four pairs. Core lays each beside its plan. It does not run when there is nothing to pick from, nor when plans and remarks are as they were at the person's last look: then that answer stands. It has one try and 60 seconds; without an answer the look goes without old things. A pair that was told or left is not offered again for 30 days, unless the plan changed.
+- **An agent of their own.** Both steps are units of the [background reader](#background-work) on their person's reader peer, one tool each (`pick`, `when_it_matters`), and see no space. They run on the agent `rounds`, with a workspace of its own and without a memory search: on `main` the other jobs' tools were four fifths of the first request. Its sign-in is main's, as a member's agent has it.
+- **Needed or nice to have** (`sorts.py`). In the trials a look told something small that fitted a plan more often than not when nothing old mattered. So what rests on an old remark has one of two sorts, and nothing else may have them. Core alone holds the nice ones to two in seven days for each person; one over that is kept and sent to nobody. The run is told neither the limit nor that it is reached, or it would learn to call a nice thing needed.
 - **The picture** (`picture.py`) is a text of at most 2,500 tokens. Each matter has a number in it, and Core knows what stands behind it, so a run can name a matter without its words. When it is too long, the last lines of the least important part go first, and it says how many.
 - **The clock** (`clock.py`). A round is a row in `round`, one for each person and time, so a restart gives none twice. A look that was set for later goes along with a round of the person's own times when both have come, and one that missed its own time with the next round within a day. While something is in the way the time waits, three hours at most; then the row says what it was, in one word. A Mac that slept past that makes up for nothing. How much of the plan's five hours is used is asked of the gateway (`usage.status`), at most every five minutes, and only the numbers are taken from its answer; when it cannot tell, there is no round.
 - **What stays.** The words of a round go after 30 days and its rows after 60, and the picture with the round's end (`store.py`). A restore of an older copy turns the mode off for everybody and empties every word in these tables but the wishes, for one may have been forgotten since.

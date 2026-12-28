@@ -6,10 +6,13 @@ import re
 
 import pytest
 
+from helpers import OWNER
 from klepa_core.events import EventLog
 from klepa_core.knowledge import Refused
 from klepa_core.rounds.when import MOST_A_RUN, RUNS_A_NIGHT, When
 from rounds_home import CHATS, ZONE, Home, at
+from test_reader import box  # noqa: F401
+from test_tools import issue, signed
 
 NIGHT = "2026-12-29 04:35"
 
@@ -278,3 +281,19 @@ def test_a_restart_begins_a_run_anew(night):
     night.when.recover()
     assert night.runs() == ["queued"]
     assert night.begin() == (run, "owner")
+
+
+def test_the_words_are_told_to_nobody(night, box):  # noqa: F811
+    """They are Core's own: no tool a person's turn may call gives them, though they lead to the remark."""
+    night.fact("My passport runs out in March", days_ago=20)
+    night.tick()
+    run, _ = night.begin()
+    night.answer(run, words="zebracrossing")
+    night.when.over(run, "ok")
+    box.knowledge, box.messages, box.clock = night.knowledge, night.messages, night.clock
+    issue(night.conn, OWNER, "run-1", expires=night.now[0] + 600)
+    asked = [("recall", {}), ("recall", {"about": "zebracrossing"}), ("search", {"query": "zebracrossing"})]
+    for number, (tool, params) in enumerate(asked):
+        said = json.dumps(box.call(tool, signed(tool, params, "run-1", f"call_{number}")), default=str)
+        assert ("passport" in said) == (number == 0), said
+        assert "zebracrossing" not in said

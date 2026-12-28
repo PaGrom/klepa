@@ -172,12 +172,15 @@ class When:
     def next(self, served: Collection[str]) -> tuple[int, str] | None:
         """The run to start now, and whose remarks it holds: somebody's of `served`."""
         for row in self.conn.execute("SELECT * FROM when_run WHERE state = 'queued' ORDER BY id").fetchall():
+            run, person = int(row["id"]), str(row["person_id"])
             if not self._night():
-                self._end(int(row["id"]), "failed")
+                self._end(run, "failed")
+            elif person not in served or self.clock() < self._waits.get(run, 0.0):
+                continue
             elif not self._shown(row):
-                self._end(int(row["id"]), "done")
-            elif str(row["person_id"]) in served and self.clock() >= self._waits.get(int(row["id"]), 0.0):
-                return int(row["id"]), str(row["person_id"])
+                self._end(run, "done")
+            else:
+                return run, person
         return None
 
     def started(self, run: int, message: int) -> None:
