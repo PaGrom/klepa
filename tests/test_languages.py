@@ -28,6 +28,7 @@ from klepa_core.modules import card as card_module
 from klepa_core.modules.bundle import read_bundle
 from klepa_core.modules.card import Card
 from klepa_core.modules.desk import SHIPPED, ships
+from klepa_core.modules.released import RELEASED
 from klepa_core.not_told import NOT_TOLD, without
 from klepa_core.rounds.own import stands_in
 from klepa_core.search import find, index_names, index_pages
@@ -1012,53 +1013,68 @@ def test_the_links_card_is_the_one_the_owner_agreed_to():
     assert ru("module_links_off", person="Анна") == "Готово. Анна: ссылки выключены. Клепа их больше не открывает."
 
 
-FIRST_TOOLS = {"mail": {"search", "read"}, "weather": {"forecast"}}  # of each module's first version: never news
-
-
 def test_every_tool_of_klepas_own_modules_has_words_for_a_person():
-    """#1138: "New: file." told the owner nothing. A new tool needs words in every locale, and a line of what is new."""
+    """#1138: "New: file." told the owner nothing. A new tool needs words in every locale."""
     for language in available_locales():
         say = load_locale(language).service_text
         assert all(say(f"module_tool_{module}_{tool}") for module, tool in card_module.OWN_TOOLS)
-        assert all(say(f"module_card_new_{module}_{tool}") for module, tool in card_module.NEW_TOOLS)
     for folder in (path for path in SHIPPED.iterdir() if (path / "plugin.json").is_file()):
         bundle = read_bundle(folder, forbidden_hosts=())
         tools = {rule.name for rule in bundle.tools}
         assert {(bundle.id, one) for one in tools} <= card_module.OWN_TOOLS
-        assert {(bundle.id, one) for one in tools - FIRST_TOOLS.get(bundle.id, set())} <= card_module.NEW_TOOLS
 
 
-def test_the_update_card_of_the_mail_says_that_there_may_be_several_boxes():
-    """#1173: no new tool, and yet news."""
-    new = card_of("mail", "ru")
-    old = dataclasses.replace(new.bundle, connect=dataclasses.replace(new.bundle.connect, several=False))
-    update = dataclasses.replace(new, old="0.3.0", before=card_module.Before(old, ()))
-    assert update.text().split("\n")[2:] == [
-        "Новое: каждый сможет подключить несколько ящиков, а Клепа сможет сказать, что пришло с тех пор, как её "
-        "спрашивали в прошлый раз."
-    ]
-    assert update.now() == [
-        "Теперь каждый может подключить несколько ящиков, а Клепа может сказать, что пришло с тех пор, как её "
-        "спрашивали в прошлый раз."
-    ]
+def test_every_version_of_klepas_own_modules_says_what_it_brought_in_every_language():
+    """#1226: no new version without its sentence."""
+    for folder in (path for path in SHIPPED.iterdir() if (path / "plugin.json").is_file()):
+        bundle = read_bundle(folder, forbidden_hosts=())
+        assert set(bundle.changes) == set(RELEASED[bundle.id].values())
+        for version, said in bundle.changes.items():
+            assert set(said) == set(available_locales()), (bundle.id, version)
 
 
-def test_the_update_card_of_the_mail_says_what_is_new():
-    new = card_of("mail", "ru")
-    old = dataclasses.replace(new.bundle, tools=tuple(one for one in new.bundle.tools if one.name != "file"))
-    update = dataclasses.replace(new, old="0.2.0", before=card_module.Before(old, ()))
-    assert update.text().split("\n") == [
-        "🧩 Почта: обновить?",
+def update_of(module, old, change, **more):
+    new = card_of(module, "ru")
+    return dataclasses.replace(new, old=old, before=card_module.Before(change(new.bundle), ()), **more)
+
+
+def test_the_update_card_as_the_owner_reads_it():
+    """The mail from 0.2.0, with a version they skipped: its log first, then what Core sees itself."""
+    update = update_of(
+        "mail",
+        "0.2.0",
+        lambda new: dataclasses.replace(
+            new,
+            tools=tuple(one for one in new.tools if one.name != "file"),
+            connect=dataclasses.replace(new.connect, several=False),
+        ),
+        skipped=["0.4.2"],
+    )
+    body = [
+        "Что нового:",
+        "• 0.4.3: Теперь видно, что нового принесла каждая версия.",
+        "• 0.4.2: Если Gmail забрал письмо из другого ящика, Клепа больше не считает его отправителя проверенным. "
+        "(была пропущена)",
+        "• 0.4.1: Почта занимает у Клепы меньше места, и рядом с ней можно включить больше модулей.",
+        "• 0.4.0: Каждый может подключить несколько ящиков и спросить, что пришло с прошлого раза.",
+        "• 0.3.0: Клепа открывает файл из письма, когда о нём спросят.",
         "",
-        "Новое: Клепа сможет открыть файл из письма, когда ты о нём спросишь.",
+        "Что меняется в доступе:",
+        "• новое: открывает файл из письма, когда о нём спросят",
+        "• каждый сможет подключить несколько аккаунтов",
     ]
-    assert "Новое: file." in dataclasses.replace(update, own=False).text()  # a stranger's gets no words of Core's
-    lines = update.details().split("\n")
-    assert [line for line in lines if line.startswith("•")][:3] == [
-        "• ищет письма: по словам, отправителю, дню или только непрочитанные",
-        "• читает письмо и не помечает его прочитанным",
-        "• открывает файл из письма, когда о нём спросят",
-    ]
+    assert update.text().split("\n") == ["🧩 Почта: обновить?", "0.2.0 → 0.4.3", "", *body]
+    assert update.result().split("\n") == ["Готово. Почта: обновлено до 0.4.3.", "", *body]
+    from_the_first = dataclasses.replace(update, old="0.1.0")
+    assert "И ещё 1 изменение: кнопка «О модуле», там «Все изменения»." in from_the_first.text().split("\n")
+
+
+def test_nothing_the_owner_reads_of_an_update_talks_of_a_model():
+    update = update_of("mail", "0.4.2", lambda new: new)
+    ru = load_locale("ru").service_text
+    said = [update.text(), update.result(), update.details("0.4.3"), dataclasses.replace(update, own=False).text()]
+    said.append(ru("module_skipped", title="Почта", version="0.4.3", old="0.4.2"))
+    assert not [one for one in said if "модел" in one.lower()]
 
 
 @pytest.mark.parametrize("module", sorted(path.name for path in SHIPPED.iterdir() if (path / "plugin.json").is_file()))
@@ -1860,11 +1876,10 @@ def test_the_modules_card_as_the_owner_reads_it():
     assert ru("module_does_links") == "Клепа смотрит, что по ссылке, которую ей прислали, и рассказывает."
     assert ru("module_list_on", people="Анна, Пётр") == "Включено: Анна, Пётр"
     assert ru("module_list_off") == "Выключено у всех"
-    assert ru("module_list_more_button", title="Почта") == "Подробнее: Почта"
+    assert ru("module_list_more_button", title="Почта") == "О модуле: Почта"
     assert ru("module_list_can_add") == "Можно добавить:"
     assert ru("module_list_add_button", title="Погода") == "Добавить: Погода"
-    assert ru("module_updated", title="Почта") == "Готово. Почта: обновлено."
-    assert ru("module_card_now_mail_file") == "Теперь Клепа может открыть файл из письма, когда ты о нём спросишь."
+    assert ru("module_updated", title="Почта", version="0.4.3") == "Готово. Почта: обновлено до 0.4.3."
 
 
 @pytest.mark.parametrize(
