@@ -20,6 +20,7 @@ from test_tools import NOW, read_as, store
 
 DAY = 86400.0
 NO_WORDS = "Reminder: something is set for this time, but I can no longer say what it is."
+THIRD = 303
 messages = iter(range(100, 10_000))
 
 
@@ -319,14 +320,15 @@ def test_the_answer_of_a_mark_does_not_say_it_either(home):
         assert answer["text"] == "dentist"
 
 
-def test_another_who_cancels_it_does_not_say_it_to_its_author(home):
+@pytest.mark.parametrize(("text", "left"), [("dentist, room 7", "dentist"), ("room 7", "something I can no longer")])
+def test_another_who_cancels_it_does_not_say_it_to_its_author(home, text, left):
     room = knows(home)
-    plan = plans(home)
+    plan = plans(home, text)
     forgets(home, room)
     call(home, "drop", {"id": plan["id"]}, says(home, MEMBER, "drop the dentist"))
     rows = home[0].conn.execute("SELECT payload FROM outbound WHERE chat_id = ?", (OWNER,)).fetchall()
     told = [json.loads(row[0])["text"] for row in rows]
-    assert any("dentist" in one for one in told)
+    assert any(left in one for one in told)
     assert not any("room" in one for one in told)
 
 
@@ -776,3 +778,37 @@ def test_who_takes_the_familys_fact_away_after_keeping_it_hears_for_whom(home):
     said = first.get("say", "") + then.get("say", "")
     assert "from now on \u201cdentist\u201d) for Member" in said
     assert "for Owner" not in said
+
+
+def keeps_the_room(home, who=OWNER):
+    run = says(home, who, "The dentist is in room 7, and that is only for me")
+    mine = {"statement": "The dentist is in room 7", "quote": "The dentist is in room 7", "about": "dentist"}
+    return run, call(home, "remember", mine | {"private": True}, run)
+
+
+@pytest.mark.parametrize("kept", [False, True])
+@pytest.mark.parametrize("author", [OWNER, MEMBER])
+def test_who_has_it_forgotten_does_not_hear_that_another_keeps_it(home, kept, author):
+    room = knows(home)
+    plan = plans(home, who=author)
+    if kept:
+        keeps_the_room(home)
+    said = forgets(home, room, who=MEMBER).get("say", "")
+    if not kept or author == MEMBER:  # else nothing is said at all (#1178)
+        assert f"{plan['id']} (\u201cdentist, room 7\u201d, from now on \u201cdentist\u201d)" in said
+    assert ") for " not in said
+    assert "Owner" not in said
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_nor_does_who_keeps_it_hear_that_a_third_keeps_it_too(home, kept):
+    home[0].members[THIRD] = "third"
+    home[0].names["third"] = "Olga"
+    room = knows(home)
+    plans(home)
+    home[0].conn.execute("UPDATE reminder SET recipients = ?", (json.dumps([*home[0].members.values()]),))
+    if kept:
+        keeps_the_room(home, THIRD)
+    run, first = keeps_the_room(home)
+    then = call(home, "forget", {"item": room}, run)
+    assert ") for Member, Olga" in first.get("say", "") + then.get("say", "")
