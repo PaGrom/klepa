@@ -14,7 +14,7 @@ from hub_stand import CUT, HEAD, FakeProcess
 from klepa_core.host.tools import ToolRefused
 from klepa_core.modules import hub as hub_module
 from klepa_core.modules.accounts import MOST, Mark
-from klepa_core.modules.budget import ACCOUNTS_CHARS, accounts_line
+from klepa_core.modules.budget import ACCOUNTS_CHARS, NAME_CHARS, accounts_line
 from klepa_core.modules.bundle import pinned, read_bundle
 from klepa_core.modules.link import WAIT_SECONDS
 from klepa_core.modules.mailserver import Found
@@ -104,7 +104,7 @@ async def test_what_the_model_is_told_of_them(stand):
     await stand.link_box("ann")
     part = stand.hub.part("member")
     assert "demo_look(place?: text, new?: true|false)" in part
-    assert "demo_link(address: text, server?: text): Links a further account." in part
+    assert "demo_link(address: text, server?: text): Links a further account" in part
     assert "demo_unlink():" in part
     assert "takes this one's place" not in part
     assert "ann@example.org" not in part
@@ -116,6 +116,56 @@ async def test_what_the_model_is_told_of_them(stand):
     assert "demo_unlink(account: text)" in part
     assert "demo: 2 accounts are linked: ann@example.org, work@example.org." in part
     assert "example.org" not in stand.hub.part("owner")
+
+
+def told_with(stand, tool, other):
+    """As a module of the interface 1.3 has it."""
+    row = json.loads(stand.conn.execute("SELECT tools FROM module").fetchone()["tools"])
+    row[tool]["told_with"] = other
+    stand.conn.execute("UPDATE module SET tools = ?", (json.dumps(row),))
+
+
+async def test_a_tool_told_of_with_an_answer_is_not_in_every_prompt(stand):
+    await stand.link_box("ann")
+    told_with(stand, "read", "look")
+    assert "demo_read" not in stand.hub.part("member")
+    answer = await stand.look()
+    line = "demo_read(id: text): Reads one."
+    assert answer.text == f"{hub_module.NEXT}{line}\n{HEAD}mail of ann"
+    assert line not in (await stand.look(tool="demo_read", id="1.1")).text  # it works, whoever knows of it
+
+
+async def test_several_accounts_tell_of_it_once(two):
+    told_with(two, "read", "look")
+    line = "demo_read(id: text): Reads one."
+    text = (await two.look()).text
+    assert text.startswith(f"{hub_module.NEXT}{line}\n{HEAD}")
+    assert text.count(line) == 1  # not for each account
+
+
+async def test_an_answer_that_is_none_tells_of_no_tool(stand):
+    await stand.link_box("ann")
+    told_with(stand, "read", "look")
+    stand.boxes["ann"] = Answer("no such place", error=True)
+    assert "demo_read" not in (await stand.look()).text
+
+
+async def test_a_long_address_is_shortened_in_the_prompt_and_can_be_named_so(stand):
+    long = "ann-" + "x" * 50
+    await stand.link_box(long)
+    await stand.link_box("work")
+    part = stand.hub.part("member")
+    short = f"{long}@example.org"[: NAME_CHARS - 3] + "..."
+    assert f"{short}, work@example.org." in part
+    for name in (short, f"{long}@example.org"):
+        assert (await stand.look(account=name)).text.endswith(f"mail of {long}")
+
+
+async def test_two_that_look_alike_when_shortened_must_be_named_whole(stand):
+    for end in "ab":
+        await stand.link_box("ann-" + "x" * 50 + end)
+    with pytest.raises(ToolRefused, match=r"xa@example\.org, .*xb@example\.org"):
+        await stand.look(account=("ann-" + "x" * 50)[: NAME_CHARS - 3] + "...")
 
 
 async def test_the_same_mailbox_is_not_linked_twice(two):

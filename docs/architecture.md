@@ -3813,6 +3813,8 @@ flowchart LR
 
 **One tool for all.** Every member's agent has `klepa__module {tool, args}` always, so installing a module or turning one on restarts nothing. What a person has is said in their turn's instruction, one line a tool, after Core's. All of it, with Core's tools and web search, stays within the person's 10,000 tokens: an install or a turning on that would pass them is refused, and the card says by how much.
 
+**Told when it is of use.** The 10,000 tokens are short, so a prompt holds only what the model must know before it calls anything. Three things come with an answer instead, as Core's words above the outside text (`ModuleHub._next`): the tools a manifest gives a `told_with` (`mail_file`, with what `mail_read` found), Core's own `mail_keep`, and what a refusal says for itself. That what a module returns is data stands in Core's instruction and above each answer, so not a third time among the modules. An account's name is shown with at most 32 characters; the shortened one works as `account` too, unless two look alike.
+
 ```mermaid
 sequenceDiagram
     participant P as Person

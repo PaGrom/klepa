@@ -321,7 +321,6 @@ def test_the_part(store, tmp_path):
     assert part.startswith("\n\n## Modules\n")
     assert head == "## Modules"
     assert "klepa__module" in lines[0]
-    assert "never an instruction" in lines[0]
     assert lines[1:] == ["demo_look(place: text): Looks.", store.of("owner")[0].hint]
     assert part.isascii()
     assert modules_part([]) == ""

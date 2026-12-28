@@ -90,22 +90,24 @@ def stand(core_db, tmp_path, monkeypatch):
 # ---- who has it ------------------------------------------------------------------------------------------------------
 def test_switched_off_nobody_has_it(stand):
     assert keeper_module.KEEPS is False
-    assert "mail_keep(" in stand.hub.part("member")
+    [module] = stand.store.of("member")
+    assert "mail_keep(" in stand.hub._next(module, "read", "member")
+    assert stand.hub._next(module, "look", "member") == ""
+    assert "mail_keep" not in stand.hub.part("member")  # a mail that was read tells of it (the prompt's budget)
     del stand.hub.builtins["mail_keep"]
-    assert "mail_keep" not in stand.hub.part("member")
+    assert stand.hub._next(module, "read", "member") == ""
 
 
 async def test_only_klepas_own_mail_module(stand, monkeypatch):
-    assert "mail_keep" not in stand.hub.part("owner")  # who has no mail
     monkeypatch.setitem(RELEASED, "demo", set())
-    assert "mail_keep" not in stand.hub.part("member")
+    assert stand.hub._next(stand.store.of("member")[0], "read", "member") == ""
     with pytest.raises(ToolRefused, match="no such tool"):
         await stand.keep()
 
 
 async def test_not_before_the_mailbox_is_linked(stand, monkeypatch):
     monkeypatch.setattr(stand.hub, "_waits", lambda person, modules: {"demo": ["demo"]})
-    assert "mail_keep" not in stand.hub.part("member")
+    assert stand.hub._next(stand.store.of("member")[0], "read", "member") == ""
 
 
 def test_what_the_model_is_told_of_it():
