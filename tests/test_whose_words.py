@@ -136,6 +136,8 @@ READERS = {
     "move/apply.py": "the same, written",
     "host/replies.py": "the message a person replies to, in the same chat",
     "host/intake.py": "the same",
+    "daynotes.py": "compares: what a wish to forget takes from the notes",
+    "rounds/own.py": "shows it to who said it; for another, and for what is kept, compares",
 }
 
 
