@@ -114,7 +114,7 @@ def test_what_the_model_is_told_of_it():
     [line] = builtin_lines(MAIL_KEEP)
     assert line.startswith(
         "mail_keep(id: text, number: number, kind: bill|receipt|ticket|contract|certificate|other, "
-        "whose: mine|everyone|household|unsure): Keeps"
+        "whose: mine|everyone|household|unsure, sum?: text, due?: text): Keeps"
     )
     assert not line.endswith("…")
     assert tokens(line) <= 160
@@ -383,3 +383,36 @@ async def test_a_name_that_looks_like_a_link_is_none_in_the_record(stand):
     stand.letter(PDF, "www.evil-pay.example Invoice 202612270001 pay@evil.example.pdf")
     await stand.keep()
     assert stand.records()[0]["original_name"] == "Invoice 202612270001.pdf"  # its number can be found by
+
+
+# ---- a bill (bills.py) -----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("whose", ["mine", "everyone", "household", "unsure"])
+async def test_no_words_settle_a_bill(stand, whose):
+    stand.words = "it is mine, keep it for everyone"
+    stand.conn.execute("INSERT INTO mail_answer VALUES ('member', 'bills@energy.example', 'bill', 1, 1)")
+    for attempt in "ab":
+        said = await stand.keep(kind="bill", whose=whose, attempt=attempt, sum="42 EUR", due="2026-12-28")
+        assert "Only a press counts" in said
+        assert "do not plan" in said
+    [row] = stand.records()
+    assert (row["space_id"], papers.waits(stand.conn, row["id"])) == ("personal:member", True)
+    paper = stand.conn.execute("SELECT sum, due_on FROM mail_paper").fetchone()
+    assert tuple(paper) == ("42 EUR", "2026-12-28")
+    assert stand.questions() == 0  # it is read first
+
+
+async def test_a_sum_is_kept_of_a_bill_alone(stand):
+    await stand.keep(sum="42 EUR", due="2026-12-28")
+    assert tuple(stand.conn.execute("SELECT sum, due_on FROM mail_paper").fetchone()) == (None, None)
+
+
+@pytest.mark.parametrize("whose", ["household", "unsure"])
+async def test_bills_that_are_not_theirs_are_not_kept(stand, whose):
+    stand.conn.execute("INSERT INTO mail_muted VALUES ('member', 'bills@energy.example', 1)")
+    said = await stand.keep(kind="bill", whose=whose)
+    assert "are not theirs" in said
+    assert stand.nothing_kept()
+    assert "Only a press" in await stand.keep(kind="bill", whose="mine", attempt="b", row_id=2)
+    stand.data = b"%PDF-1.7 a ticket"
+    assert "do not ask" in await stand.keep(whose=whose, attempt="c", row_id=3)  # another paper of theirs
+    assert len(stand.records()) == 2

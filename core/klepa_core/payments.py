@@ -59,6 +59,13 @@ def _numbers(text: str) -> dict[str, bool]:
     return found
 
 
+def sum_in(text: str, given: str) -> bool:
+    """`given` is one sum of money and nothing else, and the text has its number."""
+    [*numbers] = _numbers(given).items()
+    left = re.sub(_CURRENCY, "", _NUMBER.sub("", given))
+    return len(numbers) == 1 and numbers[0][1] and not left.strip() and numbers[0][0] in _numbers(text)
+
+
 def sums(conn: sqlite3.Connection, records: Collection[str]) -> dict[str, set[str]]:
     """The sums each record gives, by what is known of it: a number of a fact's value that the value or its quote
     writes like money."""

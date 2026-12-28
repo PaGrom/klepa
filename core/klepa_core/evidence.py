@@ -334,6 +334,7 @@ class EvidenceStore:
         until then it is theirs. With these bytes there already, in this space, or the family's, or waiting, it is
         that one, but for one they have for themselves and is to be the family's now."""
         digest = await asyncio.to_thread(sha256_of, source)
+        key = papers.free_key(self.conn, key)
         existing = self.by_ingest_key(key) or self._has_it(person_id, digest, space_id)
         if existing is not None:
             return existing, False
@@ -368,7 +369,7 @@ class EvidenceStore:
                 )
                 self.conn.execute(
                     "INSERT INTO mail_paper(evidence_id, person_id, sender, shown, subject, kind, created_at, "
-                    "settled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "settled_at, sum, due_on) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         evidence_id,
                         person_id,
@@ -378,6 +379,8 @@ class EvidenceStore:
                         paper.kind,
                         now,
                         None if waits else now,
+                        paper.sum,
+                        paper.due_on,
                     ),
                 )
                 index_names(self.conn, evidence_id, name, None)

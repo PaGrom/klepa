@@ -30,6 +30,7 @@ KEEPS = False  # until bills and receipts are ready (#986, D2): then everybody w
 A_DAY = 20
 DAY = 86_400.0
 NAME_CHARS = 80
+GIVEN_CHARS = 40
 MESSAGES_KEPT = 200  # which file "for everyone" was of; far more messages than have a turn at a time
 
 MINE = "Kept: it is theirs alone."
@@ -38,6 +39,14 @@ ASKED = (
     "Kept. Klepa's own message with two buttons asks them whose it is, so do not ask too. What is in it, its dates "
     "among them, counts once they chose. If they say it in words instead, call mail_keep again with the same id and "
     "number."
+)
+BILL = (
+    "Kept. Klepa's own message asks them with buttons whether this bill is theirs, so do not ask too. Only a press "
+    "counts, no words. Until then do not plan it or remind of it."
+)
+MUTED = (
+    "Not kept: they said that bills of this sender are not theirs. If they ask for it, call mail_keep again with "
+    "whose: mine."
 )
 HERE = "It is here already: "
 DAY_FULL = f"{A_DAY} files a day are the most Klepa keeps from a mail." + LEFT
@@ -135,7 +144,9 @@ class Keeper:
         if self._today(person) >= A_DAY:  # another call kept one meanwhile
             return Said(DAY_FULL)
         written = letter(told.get("headers", ""), self.hub.mail_server(person, file[0]))
-        shared = self.whose.decide(person, written.sender, kind, says, by_word)
+        if kind == "bill" and says not in ("mine", "everyone") and self.whose.muted(person, written.sender):
+            return Said(MUTED)
+        shared = None if kind == "bill" else self.whose.decide(person, written.sender, kind, says, by_word)
         space = "shared" if shared else f"personal:{person}"
         row, new = await self.evidence.ingest_mail(
             papers.key_of(person, space, written.message_id, file[1], digest),
@@ -144,12 +155,16 @@ class Keeper:
             name=_name(told.get("name", ""), ending),
             mime=MIMES[ending],
             source=taken,
-            paper=papers.Paper(written.sender, written.display or written.address, written.subject, kind),
+            paper=papers.Paper(
+                written.sender, written.display or written.address, written.subject, kind, *_of_a_bill(args)
+            ),
             waits=shared is None,
         )
         if not new:
             return Said(HERE + _whose(row))
         self.jobs.add(str(row["id"]), reader)
+        if kind == "bill":  # asked about when it is read (bills.py)
+            return Said(BILL)
         if shared is None:
             self.whose.ask(str(row["id"]))
             return Said(ASKED)
@@ -160,12 +175,14 @@ class Keeper:
     def _answered(self, row: sqlite3.Row, says: str, by_word: bool, row_id: int, file: tuple[str, int]) -> Said:
         """One that waits: only the person's words settle it, whatever the model takes it for this time."""
         evidence_id = str(row["id"])
-        if says != "mine" and not by_word:
-            self.whose.ask(evidence_id)
-            return Said(ASKED)
         paper = self.evidence.conn.execute(
             "SELECT person_id, sender, kind FROM mail_paper WHERE evidence_id = ?", (evidence_id,)
         ).fetchone()
+        if paper["kind"] == "bill":
+            return Said(BILL)
+        if says != "mine" and not by_word:
+            self.whose.ask(evidence_id)
+            return Said(ASKED)
         self.whose.decide(str(paper["person_id"]), paper["sender"], str(paper["kind"]), says, by_word)
         self.whose.settle(evidence_id, by_word, "words")
         if by_word:
@@ -186,6 +203,13 @@ class Keeper:
 
 def _whose(row: sqlite3.Row) -> str:
     return "for all in the family." if row["space_id"] == "shared" else "it is theirs alone."
+
+
+def _of_a_bill(args: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    if args["kind"] != "bill":
+        return None, None
+    given = [str(args.get(one) or "").strip()[:GIVEN_CHARS] for one in ("sum", "due")]
+    return given[0] or None, given[1] or None
 
 
 def _name(name: str, ending: str) -> str:

@@ -108,9 +108,10 @@ def test_an_answer_is_for_that_person_sender_and_kind(stand):
         assert stand.decide("household", **other) is None
 
 
-def test_a_bill_is_theirs_unasked(stand):
-    assert stand.decide("household", kind="bill") is False
-    assert stand.decide("unsure", kind="bill") is False
+async def test_a_bill_has_a_question_of_its_own(stand, tmp_path):
+    await asked(stand, tmp_path, paper=papers.Paper(SENDER, "Rail", "s", "bill"))
+    stand.whose.step()
+    assert stand.outbound() == []
 
 
 # ---- the question ----------------------------------------------------------------------------------------------------

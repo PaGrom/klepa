@@ -80,6 +80,7 @@ from .links.desk import LinkDesk
 from .links.desk import forget_old as forget_old_looks
 from .links.reader import LinkReader
 from .modules import keeper, link, mailserver
+from .modules.bills import Bills
 from .modules.builtin import LINKS
 from .modules.desk import ModuleDesk, forbidden_hosts
 from .modules.hub import ModuleHub
@@ -812,6 +813,7 @@ def _papers(
     """#986: a file of a person's mail kept as a paper of theirs, and the question whose it is."""
     people = {member.telegram_id: member.person_id for member in cfg.members}
     whose = Whose(conn, outbox, cfg.locale, people, events)
+    whose.bills = Bills(whose, jobs, evidence.incoming_dir, ZoneInfo(cfg.timezone))
     attachments.whose_pressed, gatekeeper.on_kept = whose.pressed, whose.closed
     messages = host.tools.messages
     ids = {person: telegram_id for telegram_id, person in people.items()}

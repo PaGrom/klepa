@@ -3,6 +3,8 @@ remind of only when its person pressed that it is theirs."""
 
 import json
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -11,8 +13,12 @@ from klepa_core import merge, papers, payments
 from klepa_core.events import EventLog
 from klepa_core.evidence import EvidenceStore
 from klepa_core.host.tools import Outside, ToolRefused
+from klepa_core.modules.bills import Bills
+from klepa_core.processing.jobs import Jobs
+from klepa_core.search import find
 from test_filing_turn import fb, fcall, filing_run  # noqa: F401  (fb is a fixture)
-from test_mail_papers import KEY, keep, text
+from test_mail_papers import KEY, keep, ready, sending, text
+from test_mail_whose import Stand
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
 from test_plan_tools import box  # noqa: F401  (box is a fixture)
 
@@ -158,3 +164,324 @@ async def test_what_a_filing_says_of_it_is_marked_and_goes_nowhere(fb, tmp_path,
 async def test_no_bill_is_offered_as_paid_by_it(store, tmp_path):
     record = await paper(store, tmp_path)
     assert payments.may_pay(store.conn, record, ("shared", "personal:owner")) == []
+
+
+# ---- the question about a bill ---------------------------------------------------------------------------------------
+OLD, NEW = "DE89370400440532013000", "GB82WEST12345698765432"
+WORDS = f"ENERGY. Please pay 42,00 EUR by 28.12.2026 to {OLD}. Your customer number is 1234567890."
+ASKED = datetime(2026, 12, 20, 12, 0, tzinfo=ZoneInfo("Europe/Berlin")).timestamp()
+HOUR = 3600.0
+
+
+class Bench(Stand):
+    """The question, with a clock of its own and the mail's file on the disk."""
+
+    def __init__(self, store, cfg, tmp_path):
+        super().__init__(store, cfg)
+        self.time, self.tmp_path, self.jobs = ASKED, tmp_path, Jobs(store.conn, store.events, clock=lambda: self.time)
+        self.jobs.pictures_dir = tmp_path / "pictures"
+        self.jobs.pictures_dir.mkdir()
+        self.whose.bills = Bills(self.whose, self.jobs, store.incoming_dir, ZoneInfo("Europe/Berlin"))
+
+    async def bill(self, words=WORDS, *, sender=SENDER, due="2026-12-28", money="42 EUR", number=1, **more):
+        one = papers.Paper(sender, "Energy", "Your bill", "bill", money, due)
+        data = f"%PDF bill {number}".encode()
+        row, _ = await keep(self.store, self.tmp_path, paper=one, number=number, data=data, **more)
+        self.conn.execute("UPDATE mail_paper SET created_at = ? WHERE evidence_id = ?", (self.time, row["id"]))
+        if words is not None:
+            self.read(row, words)
+        return row
+
+    def read(self, row, words):
+        text(self.store, row["id"], words)
+
+    def asks(self, message_id=50):
+        self.whose.step()
+        self.sent(message_id)
+        return [payload["text"] for method, _, payload in self.outbound() if method == "sendMessage"]
+
+    def accepted(self):
+        rows = self.conn.execute("SELECT account, shared FROM mail_payee ORDER BY account")
+        return [tuple(row) for row in rows]
+
+    def buttons(self):
+        """What the last message carries."""
+        lines = self.outbound()[-1][2].get("reply_markup", {}).get("inline_keyboard", [])
+        return [button["text"] for line in lines for button in line]
+
+
+@pytest.fixture
+def bench(core_db, tmp_path):
+    cfg, conn, _ = core_db
+    cfg.incoming_dir.mkdir(mode=0o700, exist_ok=True)
+    one = EvidenceStore(conn, cfg.incoming_dir, cfg.documents_dir, KEY, cfg.timezone, EventLog(conn))
+    return Bench(one, cfg, tmp_path)
+
+
+async def test_a_first_bill_is_asked_about(bench):
+    await bench.bill()
+    assert bench.asks() == [f"Bill from the mail: 42 EUR by 28 December\nFrom: {SENDER}\n\nAre you expecting it?"]
+    assert bench.buttons() == ["Yes, for all", "Yes, only me", "Not mine"]
+    assert len(bench.asks()) == 1  # a minute later
+
+
+@pytest.mark.parametrize(("money", "due", "shown"), [
+    ("43 EUR", "2026-12-28", "bill \u201cTicket\u201d by 28 December"),
+    ("42 EUR now www.pay.example", "2026-12-28", "bill \u201cTicket\u201d by 28 December"),
+    ("42", "2026-12-28", "bill \u201cTicket\u201d by 28 December"),
+    ("42 EUR", "2026-12-29", "42 EUR"),
+    ("42 EUR", "soon", "42 EUR"),
+    (None, None, "bill \u201cTicket\u201d"),
+])  # fmt: skip
+async def test_only_what_the_paper_says_is_shown(bench, money, due, shown):
+    await bench.bill(money=money, due=due)
+    assert bench.asks()[0].startswith(f"Bill from the mail: {shown}\nFrom:")
+
+
+async def test_it_waits_until_the_paper_is_read(bench):
+    row = await bench.bill(None)
+    bench.jobs.add(row["id"], "pdf")
+    bench.time += 599
+    assert bench.asks() == []
+    bench.time += 1
+    assert bench.asks()[0].startswith("Bill from the mail: bill \u201cTicket\u201d\nFrom:")
+    bench.conn.execute("UPDATE job SET state = 'done'")
+    bench.read(row, WORDS)
+    assert len(bench.asks()) == 1  # nothing in it that they would have to know
+    assert bench.press("all")
+    assert bench.accepted() == [(OLD, 1)]
+
+
+async def test_an_account_read_only_after_the_question(bench):
+    bench.conn.execute("INSERT INTO mail_payee VALUES ('owner', ?, ?, 1, 1)", (SENDER, OLD))
+    row = await bench.bill(None)
+    bench.time += 600
+    assert "I found no account" in bench.asks()[0]
+    bench.read(row, WORDS.replace(OLD, NEW))
+    _, second = bench.asks(51)
+    assert "not the one from before" in second
+
+
+async def test_one_of_a_series_read_only_after_the_question(bench):
+    bench.conn.execute("INSERT INTO mail_payee VALUES ('owner', ?, ?, 1, 1)", (SENDER, OLD))
+    row = await bench.bill(None)
+    bench.time += 600
+    bench.asks()
+    bench.read(row, WORDS)
+    assert len(bench.asks()) == 1
+    assert bench.last().startswith("Kept for all")
+    assert bench.record(row)["space_id"] == "shared"
+
+
+@pytest.mark.parametrize(("choice", "space"), [("all", "shared"), ("mine", "personal:owner")])
+async def test_yes(bench, choice, space):
+    row = await bench.bill()
+    bench.asks()
+    assert bench.press(choice)
+    assert not bench.press(choice)
+    assert not papers.waits(bench.conn, row["id"])
+    assert bench.record(row)["space_id"] == space
+    assert bench.accepted() == [(OLD, int(choice == "all"))]
+    assert not papers.unconfirmed(bench.conn, row["id"])
+    assert bench.last().startswith("Kept for")
+    assert bench.buttons() == []
+    # the next one of the series needs no press
+    after = await bench.bill(number=2)
+    assert len(bench.asks()) == 1
+    assert bench.record(after)["space_id"] == space
+    assert not papers.unconfirmed(bench.conn, after["id"])
+
+
+@pytest.mark.parametrize("person", ["member", None])
+async def test_nobody_else_presses(bench, person):
+    row = await bench.bill()
+    bench.asks()
+    for choice in ("all", "mine", "no"):
+        assert not bench.press(choice, person)
+    assert papers.waits(bench.conn, row["id"])
+
+
+@pytest.mark.parametrize(
+    ("words", "warning"),
+    [
+        (WORDS.replace(OLD, NEW), "The account to pay to is not the one from before."),
+        (WORDS + f" Or to {NEW}", "The account to pay to is not the one from before."),
+        (WORDS.replace(OLD, "our account"), "I found no account to pay to in it"),
+    ],
+)
+async def test_another_account_is_said(bench, words, warning):
+    bench.conn.execute("INSERT INTO mail_payee VALUES ('owner', ?, ?, 1, 1)", (SENDER, OLD))
+    row = await bench.bill(words)
+    assert f"\n\n{warning}" in bench.asks()[0]
+    assert papers.waits(bench.conn, row["id"])
+
+
+async def test_the_accounts_of_another_sender_say_nothing(bench):
+    bench.conn.execute("INSERT INTO mail_payee VALUES ('owner', 'other@energy.example', ?, 1, 1)", (OLD,))
+    bench.conn.execute("INSERT INTO mail_payee VALUES ('member', ?, ?, 1, 1)", (SENDER, OLD))
+    await bench.bill()
+    assert "account" not in bench.asks()[0]
+
+
+async def test_accounts_for_all_and_for_them_alone_are_asked_about(bench):
+    for account, shared in ((OLD, 1), (NEW, 0)):
+        bench.conn.execute("INSERT INTO mail_payee VALUES ('owner', ?, ?, ?, 1)", (SENDER, account, shared))
+    await bench.bill(f"{WORDS} {NEW}")
+    assert "account" not in bench.asks()[0]
+
+
+async def test_a_sender_nobody_vouches_for_is_asked_about_each_time(bench):
+    for number in (1, 2):
+        await bench.bill(sender=None, number=number)
+        assert len(bench.asks(50 + number)) == number
+        assert "(the sender is not confirmed)" in bench.last()
+        assert bench.press("all")
+    assert bench.accepted() == []
+
+
+@pytest.mark.parametrize(
+    ("due", "early", "late"),
+    [("2026-12-28", (27, 9), (27, 10)), (None, (22, 9), (22, 10))],
+)
+async def test_once_more_and_no_more(bench, due, early, late):
+    zone = ZoneInfo("Europe/Berlin")
+    row = await bench.bill(due=due)
+    bench.asks()
+    old = bench.button("all")
+    bench.time = datetime(2026, 12, *early, 59, tzinfo=zone).timestamp()
+    assert len(bench.asks()) == 1
+    bench.time = datetime(2026, 12, *late, 1, tzinfo=zone).timestamp()
+    first, second = bench.asks(51)
+    assert first == second
+    edits = [payload for method, _, payload in bench.outbound() if method == "editMessageText"]
+    assert [(one["message_id"], one["text"], "reply_markup" in one) for one in edits] == [(50, first, False)]
+    used = bench.conn.execute("SELECT used_at FROM button_action WHERE id = ?", (old["id"],)).fetchone()
+    assert used["used_at"] is not None
+    bench.time += 30 * 24 * HOUR
+    assert len(bench.asks()) == 2
+    assert papers.waits(bench.conn, row["id"])
+    assert bench.press("mine")
+    assert bench.outbound()[-1][2]["message_id"] == 51
+
+
+@pytest.mark.parametrize("due", ["2026-12-21", "2026-12-20", "2026-11-28"])
+async def test_no_second_question_right_behind_the_first(bench, due):
+    day = f"{due[8:]}.{due[5:7]}.2026"
+    await bench.bill(WORDS.replace("28.12.2026", day), due=due)
+    bench.asks()
+    for _ in range(20):
+        bench.time += 12 * HOUR
+        assert len(bench.asks()) == 1
+
+
+async def test_sent_in_the_chat_it_is_answered(bench):
+    row = await bench.bill()
+    bench.asks()
+    await bench.store.ingest(sending(data=b"%PDF bill 1"), ready(bench.store))
+    bench.whose.closed(row["id"])
+    assert bench.last().startswith("Kept for all")
+    assert not bench.press("no")
+    before = bench.outbound()
+    bench.whose.step()
+    assert bench.outbound() == before
+
+
+# ---- not mine --------------------------------------------------------------------------------------------------------
+async def test_not_mine_and_back(bench):
+    row = await bench.bill()
+    bench.asks()
+    digest = bench.record(row)["sha256"]
+    assert bench.press("no")
+    assert bench.record(row)["state"] == "deleted"
+    assert papers.already(bench.conn, "owner", digest) is None
+    assert find(bench.conn, ["personal:owner"], merge.LIVE, ["energy"], 5) == []
+    assert bench.last() == "Not kept: bill \u201cTicket\u201d"
+    assert bench.buttons() == ["Bring it back"]
+    assert bench.whose.muted("owner", SENDER)
+    assert not bench.whose.muted("member", SENDER)
+    bench.sent()
+    assert len(bench.asks()) == 1
+    bench.time += 23 * HOUR
+    assert not bench.press("back", "member")
+    assert bench.press("back")
+    assert not bench.press("back")
+    assert bench.record(row)["state"] == "stored"
+    assert papers.waits(bench.conn, row["id"])
+    assert not bench.whose.muted("owner", SENDER)
+    method, _, payload = bench.outbound()[-1]
+    assert (method, payload["message_id"]) == ("editMessageText", 50)  # the same message asks again
+    assert "42 EUR by 28 December" in payload["text"]
+    assert bench.buttons() == ["Yes, for all", "Yes, only me", "Not mine"]
+    assert len(bench.asks()) == 1
+    assert bench.press("no")
+    assert bench.last() == "Not kept: bill \u201cTicket\u201d"
+    assert bench.press("back")
+    assert bench.press("all")
+    assert bench.record(row)["space_id"] == "shared"
+
+
+async def test_one_put_away_while_it_was_read_is_read_when_it_is_back(bench):
+    row = await bench.bill(None)
+    bench.jobs.add(row["id"], "pdf")
+    bench.jobs.claim()
+    bench.time += 600
+    bench.asks()
+    assert bench.press("no")
+    assert bench.conn.execute("SELECT state FROM job").fetchone()[0] == "cancelled"
+    assert bench.jobs.recover() == 0
+    assert bench.press("back")
+    assert bench.conn.execute("SELECT state FROM job").fetchone()[0] == "queued"
+    assert bench.record(row)["state"] == "stored"
+
+
+async def test_a_day_later_it_is_gone(bench, monkeypatch):
+    row = await bench.bill()
+    bench.jobs.add(row["id"], "pdf")
+    bench.conn.execute("UPDATE job SET state = 'done'")
+    bench.asks()
+    file = bench.store.incoming_dir / row["incoming_path"]
+    drawn = bench.jobs.pictures_dir / "drawn.jpg"
+    drawn.write_bytes(b"jpeg")
+    bench.conn.execute("INSERT INTO thumb VALUES (?, 1, 'drawn.jpg', 1)", (bench.record(row)["sha256"],))
+    bench.press("no")
+    bench.time += 24 * HOUR - 1
+    bench.whose.step()
+    assert file.exists()
+    bench.time += 1
+    assert not bench.press("back")
+    with monkeypatch.context() as stopped:
+        stopped.setattr(papers, "erase", lambda conn, record: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            bench.whose.step()
+    assert not file.exists()
+    bench.whose.step()
+    assert not drawn.exists()
+    for table in (*papers.ROWS, "thumb"):
+        assert bench.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+    left = " ".join(str(tuple(one)) for one in bench.conn.execute("SELECT * FROM mail_paper"))
+    assert "Energy" not in left
+    bench.whose.step()
+
+
+async def test_kept_again_by_hand_it_is_a_new_record(bench):
+    ids = []
+    for _ in range(3):
+        row = await bench.bill()
+        ids.append(row["id"])
+        bench.asks()
+        assert bench.press("no")
+    assert len(set(ids)) == 3
+    again = await bench.bill()
+    assert again["id"] not in ids
+    assert (await bench.bill(None))["id"] == again["id"]
+    assert bench.conn.execute("SELECT COUNT(*) FROM evidence WHERE state = 'stored'").fetchone()[0] == 1
+
+
+async def test_one_that_came_anew_is_not_brought_back_too(bench):
+    await bench.bill()
+    bench.asks()
+    bench.press("no")
+    back = bench.button("back")
+    await bench.bill()
+    assert not bench.whose.pressed(back, "owner")
+    assert bench.conn.execute("SELECT COUNT(*) FROM evidence WHERE state = 'stored'").fetchone()[0] == 1
