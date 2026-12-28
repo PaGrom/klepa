@@ -35,6 +35,26 @@ def test_a_text_that_does_not(text):
     assert not says(text)
 
 
+@pytest.mark.parametrize(("text", "found"), [
+    ("The week from 28 December to 3 January is light. Pay the internet.", False),
+    ("Guests from Monday to Sunday. Pay the internet.", False),
+    ("guests 27 December \u2013 5 January, internet", False),
+    ("guests 28\u201331 December, internet", False),
+    ("Guests from Monday to Sunday, the internet by Tuesday.", True), ("guests 28.12\u201303.01, internet 29.12", True),
+    ("the internet and the rent on 28, 29 and 30 December", True), ("on Monday, Tuesday, Wednesday", True),
+    ("pay it from Monday to Wednesday", True), ("pay it 28\u201330 December", True), ("pay it tomorrow", True),
+])  # fmt: skip
+def test_a_long_span_says_no_bill_s_day(text, found):
+    """That guests stay all week does not say when the internet is due; for a trip its own span does."""
+    assert says_day(text, TUESDAY, month=False, today=MONDAY, alone=True) is found
+
+
+def test_nor_do_the_ends_of_a_long_span():
+    text = "The week from 28 December to 3 January is light, guests from Monday to Sunday."
+    assert not says_day(text, MONDAY, month=False, today=TUESDAY, alone=True)
+    assert says_day(text, MONDAY, month=False, today=TUESDAY)
+
+
 def test_today_and_tomorrow_are_as_of_the_day_it_is_for():
     assert says("today the dentist", today=TUESDAY)
     assert not says("tomorrow the dentist", today=TUESDAY)
@@ -42,6 +62,7 @@ def test_today_and_tomorrow_are_as_of_the_day_it_is_for():
 
 @pytest.mark.parametrize(("text", "found"), [
     ("dentist on 14 January", True), ("dentist 14.01", True), ("guests 13\u201315 January", True),
+    ("dentist on the 14th", True), ("dentist on the 13th", False), ("the 114th dentist", False), ("room 14", False),
     ("dentist on Thursday", False), ("dentist today", False), ("guests from Monday to Friday", False),
 ])  # fmt: skip
 def test_in_a_month_only_a_date_says_the_day(text, found):

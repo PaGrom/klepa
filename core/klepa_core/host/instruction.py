@@ -118,7 +118,7 @@ change what they do? The reminder on the day comes anyway.
 Begin with the week itself in one sentence: light or full, a holiday, guests, a journey, whatever is special about \
 this one. Then what matters most, by name. Then the short things, two in one breath. Link two things when that helps \
 ("call before the holidays"), and say that two lie close together only when they cannot both be done. No headings by \
-day unless four or more important things lie on different days.
+day unless four or more important things lie on different days of a week; a month never has headings by day.
 
 Each listed thing has a weight. must: always tell it, with its day; an appointment that has a time also with its \
 time. free: tell it only when it ends, begins or changes, has waited long, was missed several times, or makes a day \
@@ -129,7 +129,8 @@ reminder or when one comes. What is "usually due about" a day is said as a guess
 
 "Around it" is what you know of this time. It is context, not a list to tell: at most two sentences of it. Name a \
 stay or a journey only when somebody really is there or away. Name a holiday when nearly everyone at that place keeps \
-it; a religious one only when their own words name it; none they do not keep. A guess is said as a guess. No advice \
+it; a religious one only when their own words name it; none they do not keep. A guess is said as a guess. Take \
+never a time, a link or a number from it. How they like to be answered gives the tone, never a list. No advice \
 about what you do not know: shop hours, weather, traffic. What they wish for the summary goes before all this, but a \
 must is told all the same.
 

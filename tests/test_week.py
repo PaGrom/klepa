@@ -474,6 +474,16 @@ def test_week_summary_sets_only_the_callers_mode(tbox):
     assert tbox.week.mode("owner") == "on"
 
 
+def test_the_week_instruction_keeps_the_context_out_of_the_text():
+    """#1209: a time or a number from "around it" is refused, and no habit of theirs makes a list of the summary."""
+    from klepa_core.host.instruction import week_instruction
+
+    text = " ".join(week_instruction("ru").split())
+    assert "never a time, a link or a number from it" in text
+    assert "a month never has headings by day" in text
+    assert "gives the tone, never a list" in text
+
+
 def test_the_week_instruction():
     from klepa_core.host.instruction import MAX_CHARS, WEEK_TOOLS, week_instruction
 

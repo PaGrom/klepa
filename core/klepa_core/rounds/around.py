@@ -42,15 +42,16 @@ class Arounds:
     def make(self, person: str, start: date, end: date, items: Sequence[WeekItem]) -> str:
         """`items`: what the summary lists, and the events that lie over the whole period. A part with nothing in it is
         left out."""
-        unsaid, told = Unsaid(self.conn, person, self.own.clock()), self._told_facts(items)
+        unsaid, out = Unsaid(self.conn, person, self.own.clock()), self._kept_out()
+        told = self._told_facts(items)
         parts = {
             "Going on, from plans": [
                 f"- {one_line(item.text, LINE_CHARS)}: already on, until {_said(item.until)}"
                 for item in items if item.weight == "around" and item.until is not None
             ],
             "Going on, from papers (days of one paper; somebody may be there or away in between, or nothing goes on)":
-                self._papers(person, start, end, unsaid, told),
-            "Birthdays": self._birthdays(person, start, end, unsaid, told),
+                self._papers(person, start, end, unsaid, told, out),
+            "Birthdays": self._birthdays(person, start, end, unsaid, told | out),
             "What they wrote in the last seven days": self._notes(person),
             "What they wish for the summary": [
                 f"- {one_line(wish, WORDS_CHARS)}" for wish in self.knowledge.wishes(person)
@@ -64,18 +65,24 @@ class Arounds:
         return "\n\n".join([*found, f"The family's time zone: {self.zone.key}."])
 
     def _told_facts(self, items: Sequence[WeekItem]) -> set[str]:
-        """The facts that what is listed was made from: their days are told already."""
+        """The facts that what is listed was made from, whose days are told already, and those of what is done. A
+        dropped plan's stay: that was a no to a reminder, not to knowing."""
         numbers = {  # a bill's is its period's
             int(found[1]) for item in items if not item.id.startswith(("p", "lp")) and (found := _ITEM.match(item.id))
         }
         return {
-            str(row[0])
-            for number in numbers
-            for row in self.conn.execute("SELECT fact_key FROM item WHERE id = ? AND fact_key IS NOT NULL", (number,))
+            str(row["fact_key"])
+            for row in self.conn.execute("SELECT id, fact_key, state FROM item WHERE fact_key IS NOT NULL")
+            if row["id"] in numbers or row["state"] == "done"
         }
 
+    def _kept_out(self) -> set[str]:
+        """The facts of what a person took out of the summaries: neither the plan nor its day is in one."""
+        rows = self.conn.execute("SELECT fact_key FROM item WHERE in_summary = 0 AND fact_key IS NOT NULL")
+        return {str(row[0]) for row in rows}
+
     # ---- from papers -------------------------------------------------------------------------------------------------
-    def _papers(self, person: str, start: date, end: date, unsaid: Unsaid, told: set[str]) -> list[str]:
+    def _papers(self, person: str, start: date, end: date, unsaid: Unsaid, told: set[str], out: set[str]) -> list[str]:
         """The days of papers under their open things: guests on a ticket whose flights nobody wants to be reminded of
         are no plan, and still they are there. What goes on is one paper with a day in the period, or with one before
         and one after it: days of two papers may have nothing to do with each other."""
@@ -89,7 +96,8 @@ class Arounds:
                 if paper in seen or self.own.paper_kept(paper, but=person):
                     continue
                 seen.add(paper)
-                days, gap = _going_on(self._days_of(person, paper), start, end, told)
+                known = [one for one in self._days_of(person, paper) if str(one[1]["key"]) not in out]
+                days, gap = _going_on(known, start, end, told)
                 lines = [
                     f"{_said(day)}: {text}" for day, row in days
                     if (text := self._line(unsaid, str(row["statement"]), float(row["created_at"]), paper=True))

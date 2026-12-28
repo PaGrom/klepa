@@ -243,7 +243,6 @@ async def test_a_background_job_goes_to_the_agent_rpc_on_a_session_of_its_own(cf
     ]
     async with ChannelCore(cfg, monkeypatch, fake_tg) as s:
         with closing(sqlite3.connect(cfg.core_db_path)) as conn, conn:
-            conn.execute("DELETE FROM week_summary")  # on a Monday Core has queued (or dropped) one itself
             conn.execute(
                 "INSERT INTO week_summary(person_id, week_start, items, template, state, queued_at) "
                 "VALUES ('member', ?, ?, 'TEMPLATE', 'queued', 1)",

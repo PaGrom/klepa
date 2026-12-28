@@ -1028,6 +1028,15 @@ def test_a_forgotten_wish_leaves_the_others_and_comes_back_by_undo(memory):
     assert sorted(knowledge.wishes("owner")) == ["no training", "tell me about the car"]
 
 
+def test_a_wish_said_again_and_then_brought_back_is_given_once(memory):
+    knowledge, _, _ = memory
+    gone = wish(knowledge, "no training")
+    knowledge.forget(["personal:owner"], "owner", f"habit:{gone}")
+    wish(knowledge, "no training", message=2)
+    knowledge.restore(["personal:owner"], "owner", f"habit:{gone}")
+    assert knowledge.wishes("owner") == ["no training"]
+
+
 def test_a_wish_forgotten_and_said_again_holds(memory):
     knowledge, _, _ = memory
     knowledge.forget(["personal:owner"], "owner", f"habit:{wish(knowledge, 'no training')}")

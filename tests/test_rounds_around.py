@@ -172,6 +172,35 @@ def test_a_day_that_a_listed_thing_tells_is_not_given_twice(home):
     assert ("2026-12-27" in line, "2026-12-30" in line, "2027-01-05" in line) == (True, False, True)
 
 
+@pytest.mark.parametrize(("field", "value"), [("state", "done"), ("in_summary", 0)])
+def test_what_is_done_or_kept_out_of_the_summary_does_not_come_back_as_a_date(home, field, value):
+    """The form was handed in; of the other thing they said "not in my summary"."""
+    home.paper("letter")
+    key = home.day("letter", "2026-12-30", "The form must be handed in by 2026-12-30")
+    thing = home.matter("School form", "letter")
+    made = home.plan("hand in the form", "2026-12-30", kind="due", source="document", said=False, fact=(key, 1),
+                     matter=thing)  # fmt: skip
+    birth = birthday(home, "Olga", "1987-12-30")
+    party = home.plan("Olga's birthday", "2026-12-30", fact=(birth, 1))
+    home.conn.execute(f"UPDATE item SET {field} = ? WHERE id IN (?, ?)", (value, made, party))
+    assert (home.papers(), home.part("Birthdays")) == ([], [])
+
+
+def test_a_flight_that_was_there_and_is_over_still_says_that_they_came(home):
+    home.stay()
+    made = home.plan("their flight", "2026-12-27", source="document", said=False,
+                     fact=(home.key("field_value", "2026-12-27"), 1))  # fmt: skip
+    home.conn.execute("UPDATE item SET state = 'done' WHERE id = ?", (made,))
+    assert len(home.papers()) == 1
+
+
+def test_a_stay_whose_one_end_they_keep_out_of_the_summary_is_not_told(home):
+    home.stay()
+    home.plan("their flight home", "2027-01-05", source="document", said=False, in_summary=0,
+              fact=(home.key("field_value", "2027-01-05"), 1))  # fmt: skip
+    assert home.papers() == []
+
+
 def test_a_bill_in_the_list_is_not_taken_for_the_plan_of_its_number(home):
     """A bill's line has the number of its period, not of its plan."""
     thing = home.stay(days=("2026-12-27", "2026-12-30", "2027-01-05"))

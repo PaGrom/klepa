@@ -9,7 +9,7 @@ from __future__ import annotations
 import functools
 import itertools
 import re
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from datetime import date, timedelta
 
 from .knowledge import normalize
@@ -18,6 +18,7 @@ from .rounds.own import _bare, _said_as
 
 WEEK_CHARS, MONTH_CHARS, MUST_CHARS = 700, 1200, 80  # a summary's length, and for each thing past the fifth
 FEW_MUSTS = 5
+LONG_SPAN = 3  # days between the ends of a span that says no single day of it
 LONG_DIGITS = 5  # a number to call or to pay to, not a year or a room
 _DASH = "[-\u2010-\u2015]"
 _WORD = re.compile(r"\w+")
@@ -40,24 +41,40 @@ def most_chars(month: bool, musts: int) -> int:
 
 
 # ---- a day -----------------------------------------------------------------------------------------------------------
-def says_day(text: str, day: date, *, month: bool, today: date) -> bool:
+def says_day(text: str, day: date, *, month: bool, today: date, alone: bool = False) -> bool:
     """A date in any form Core knows, one of a span or of a list too; in a week also the weekday, "today" and
-    "tomorrow". In a month a weekday says nothing: there are four of them."""
+    "tomorrow"; in a month the number alone ("the 14th"), but no weekday, for there are four of each. `alone`: a span of
+    more than three days does not say it, nor do its ends: that guests stay from Monday to Sunday is no bill's day."""
     text = _plain(text)
-    if any(first <= day <= last for first, last in _spans(text, list(_dates(text, day)))):
+    spans = _spans(text, list(_dates(text, day)))
+    if any(first <= day <= last for first, last in _single(spans, lambda a, b: (b - a).days, alone)):
         return True
     if month:
-        return False
+        return str(day.day) in {each[1] for each in _of_month().finditer(text)}
     found = set(_WORD.findall(text))
-    near = {"today": today, "tomorrow": today + timedelta(days=1)}
+    near = {
+        "today": today, "tomorrow": today + timedelta(days=1), "after_tomorrow": today + timedelta(days=2)
+    }  # fmt: skip
     if any(near[key] == day and found & day_joins()[key] for key in near):
         return True
     numbers = weekday_numbers()
     named = [(each.start(), each.end(), at := numbers[each[0]], at) for each in _weekday().finditer(text)]
     return any(
         day.weekday() in {(first + step) % 7 for step in range((last - first) % 7 + 1)}
-        for first, last in _spans(text, named)
+        for first, last in _single(_spans(text, named), lambda a, b: (b - a) % 7, alone)
     )
+
+
+def _single[Day](
+    spans: Iterator[tuple[int, int, Day, Day]], days: Callable[[Day, Day], int], alone: bool
+) -> list[tuple[Day, Day]]:
+    """What is named, `alone` without the long spans and what stands within the words of one."""
+    named = list(spans)
+    long = [(start, end) for start, end, first, last in named if alone and days(first, last) >= LONG_SPAN]
+    return [
+        (first, last) for start, end, first, last in named
+        if not any(since <= start and end <= until for since, until in long)
+    ]  # fmt: skip
 
 
 def _plain(text: str) -> str:
@@ -71,6 +88,13 @@ def _either(words: Collection[str]) -> str:
 @functools.cache
 def _weekday() -> re.Pattern[str]:
     return re.compile(rf"\b{_either(weekday_numbers())}(?!\w)")
+
+
+@functools.cache
+def _of_month() -> re.Pattern[str]:
+    """A number that is a day of the month: "the 14th", with a dash and an ending, or with the language's own word."""
+    ending = rf"(?:{_DASH}[^\W\d_]{{1,3}}|st|nd|rd|th|\s+{_either(day_joins()['of_month'])})(?!\w)"
+    return re.compile(rf"(?<![\w.:-])(\d{{1,2}}){ending}")
 
 
 @functools.cache
@@ -137,13 +161,14 @@ def _date(day: int, month: int, year: int | None, near: date) -> date | None:
     return min(found, key=lambda one: abs((one - near).days), default=None)
 
 
-def _spans[Day](text: str, named: Sequence[tuple[int, int, Day, Day]]) -> Iterator[tuple[Day, Day]]:
-    """Each day or span named, and what lies between two that stand next to each other as the ends of one."""
-    for _, end, first, last in named:
-        yield first, last
-        for start, _, _, until in named:
+def _spans[Day](text: str, named: Sequence[tuple[int, int, Day, Day]]) -> Iterator[tuple[int, int, Day, Day]]:
+    """Each day or span named, with where it stands, and what lies between two that stand next to each other as the
+    ends of one."""
+    for begin, end, first, last in named:
+        yield begin, end, first, last
+        for start, stop, _, until in named:
             if end <= start and _to().fullmatch(text, end, start):
-                yield first, until
+                yield begin, stop, first, until
 
 
 # ---- a thing ---------------------------------------------------------------------------------------------------------

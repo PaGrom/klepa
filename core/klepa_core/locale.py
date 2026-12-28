@@ -811,6 +811,7 @@ def plural_category(rule: str, n: int) -> str:
 # what the words of a request for somebody with no name are told by (`called.asks`)
 ASKS = ("at_once", "alone", "every", "again", "them", "self", "past", "noun", "refusing", "until", "forget", "can",
         "polite", "tell", "also", "about", "without", "noting")  # fmt: skip
+_DAY_JOINS = ("today", "tomorrow", "to", "and", "after_tomorrow", "of_month")  # of `day_parts` (#1209)
 
 
 @dataclass(frozen=True)
@@ -844,6 +845,8 @@ class Locale:
     tomorrow: tuple[str, ...] = ()
     to: tuple[str, ...] = ()  # #1209: what joins the ends of a span of days
     also: tuple[str, ...] = ()  # #1209: what joins two days
+    after_tomorrow: tuple[str, ...] = ()
+    of_month: tuple[str, ...] = ()  # #1209: the word after a day's number that makes it a day of the month
     pointing: tuple[str, ...] = ()  # #728: words that point at something
     birth: tuple[str, ...] = ()  # #680: how the words of a birthday begin
     short_names: tuple[str, ...] = ()  # #786: names that are one person's, each group in one line
@@ -1027,13 +1030,16 @@ def weekday_numbers() -> dict[str, int]:
 
 @functools.cache
 def day_joins() -> dict[str, frozenset[str]]:
-    """#1209: every locale's words for "today" and "tomorrow", and what joins days: "to" a span, "and" two of them."""
+    """#1209: every locale's words for "today", "tomorrow" and the day after it, what joins days: "to" a span, "and" two
+    of them, and what makes a number a day of the month."""
     locales = [load_locale(code) for code in available_locales()]
     return {
         "today": frozenset(word for locale in locales for word in locale.today),
         "tomorrow": frozenset(word for locale in locales for word in locale.tomorrow),
         "to": frozenset(word for locale in locales for word in locale.to),
         "and": frozenset(word for locale in locales for word in locale.also),
+        "after_tomorrow": frozenset(word for locale in locales for word in locale.after_tomorrow),
+        "of_month": frozenset(word for locale in locales for word in locale.of_month),
     }
 
 
@@ -1149,7 +1155,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         )
     ):
         raise fail("day_parts.weekdays must be seven lists of lower-case words, from Monday")
-    joining = {key: (raw.get("day_parts") or {}).get(key) or [] for key in ("today", "tomorrow", "to", "and")}
+    joining = {key: (raw.get("day_parts") or {}).get(key) or [] for key in _DAY_JOINS}
     for key, some in joining.items():  # #1209
         if not isinstance(some, list) or not all(is_text(word) and word == word.lower() for word in some):
             raise fail(f"day_parts.{key} must be a list of lower-case words")
@@ -1246,6 +1252,8 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         tomorrow=tuple(joining["tomorrow"]),
         to=tuple(joining["to"]),
         also=tuple(joining["and"]),
+        after_tomorrow=tuple(joining["after_tomorrow"]),
+        of_month=tuple(joining["of_month"]),
         birth=tuple(birth),
         short_names=tuple(names.get("short") or []),
         name_endings={letter: tuple(those.split()) for letter, those in endings.items()},

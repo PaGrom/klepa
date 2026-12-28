@@ -928,6 +928,7 @@ weekdays = [  # from Monday
 # a day by where it stands, what joins the ends of a span, and what joins two days (#1209)
 today = ["danas", "данас"]
 tomorrow = ["sutra", "сутра"]
+after_tomorrow = ["prekosutra", "прекосутра"]
 to = ["do", "до"]
 and = ["i", "и"]
 words = [

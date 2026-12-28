@@ -879,6 +879,8 @@ weekdays = [  # from Monday
 # a day by where it stands, what joins the ends of a span, and what joins two days (#1209)
 today = ["сьогодні"]
 tomorrow = ["завтра"]
+after_tomorrow = ["післязавтра"]
+of_month = ["числа", "число"]
 to = ["по", "до"]
 and = ["і", "й", "та"]
 words = [

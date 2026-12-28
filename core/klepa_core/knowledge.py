@@ -1443,7 +1443,8 @@ class Knowledge:
 
     def wishes(self, person: str) -> list[str]:
         """What they wish for the week's and month's summary (#1209), the newest first."""
-        return [str(row["value"]) for row in self.habits(person) if row["kind"] == "summary"][:WISHES]
+        wishes = [str(row["value"]) for row in self.habits(person) if row["kind"] == "summary"]
+        return list(dict.fromkeys(wishes))[:WISHES]  # one said again and then brought back stands there twice
 
     # ---- disclosure -------------------------------------------------------------------------------------------------
     def disclose(self, *, person: str, run_id: str | None, tool: str, kind: str, item: str, space: str) -> None:

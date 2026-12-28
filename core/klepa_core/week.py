@@ -705,7 +705,9 @@ class Week:
         today, how = self._today(), "its date" if month else "its weekday or its date"
         dayless = {
             item.id for item in musts
-            if item.say_day is not None and not says_day(text, item.say_day, month=month, today=today)
+            if item.say_day is not None and not says_day(
+                text, item.say_day, month=month, today=today, alone=item.id.startswith("p")
+            )
         }  # fmt: skip
         if bills := [item.id for item in musts if item.id in dayless and item.id.startswith("p")]:
             wrong.append(f"text: a bill needs its day, as {how}: " + ", ".join(bills))

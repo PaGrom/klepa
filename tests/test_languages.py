@@ -1952,6 +1952,20 @@ def test_a_week_says_the_day_in_every_language(text, day):
     assert says_day(text, wanted, month=False, today=date(2026, 12, 28))
 
 
+@pytest.mark.parametrize(("text", "found"), [
+    ("интернет до 14 числа", True), ("интернет до 14-го", True), ("інтернет до 14 числа", True),
+    ("гости с 1 по 31 января, интернет", False), ("интернет до 13 числа", False), ("14 человек", False),
+])  # fmt: skip
+def test_a_month_says_a_bill_s_day_by_its_number(text, found):
+    assert says_day(text, date(2027, 1, 14), month=True, today=date(2027, 1, 1), alone=True) is found
+
+
+@pytest.mark.parametrize("text", ["послезавтра аренда", "післязавтра оренда", "prekosutra kirija", "прекосутра кирија"])
+def test_a_week_says_the_day_after_tomorrow(text):
+    assert says_day(text, date(2026, 12, 30), month=False, today=date(2026, 12, 28))
+    assert not says_day(text, date(2026, 12, 29), month=False, today=date(2026, 12, 28))
+
+
 @pytest.mark.parametrize(("text", "day"), [
     ("во вторник и четверг", 30), ("28 и 30 декабря", 29), ("с 30 по 31 декабря", 29), ("29 января", 29),
     ("в среду", 29), ("29-го", 29), ("на этой неделе", 29), ("завтрак", 29), ("ove nedelje", 29),
