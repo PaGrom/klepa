@@ -5132,6 +5132,39 @@ flowchart TD
     TP --> N
 ```
 
+## The rounds
+
+Code: `klepa_core/rounds/`; `klepa rounds picture` prints what a round of a person would begin with now. Issue #638.
+
+Klepa is to look around by herself: at each person's own times she looks at what is near for them, and tells them one thing worth knowing, or nothing. It is built in steps. **So far there are the picture of now and the clock, and nothing in Core starts either:** no model runs, nobody is told anything, and nothing is written but the empty tables of schema 67.
+
+```mermaid
+flowchart TD
+    P["round_pref: whose mode is on,<br>their times and days"] --> D
+    G["round_again: a look<br>that was set for later"] --> D
+    D{"Clock.tick: a time that came<br>and has no row yet"} -->|"more than three hours ago"| S["round: skipped, and why"]
+    D --> A{"quiet hours, a round or a talk of theirs,<br>a message still to be sent, two sent today,<br>over 60 % of the plan's five hours or not known"}
+    A -->|"something is in the way:<br>asked again at the next tick"| D
+    A -->|nothing| Q["round: queued"]
+    Q -.->|later steps| R["the run"]
+    N["items, bills, open to-dos<br>of the next 30 days"] --> O
+    F["facts, notes, wishes"] --> O
+    O{"Own: did a member say these words<br>themselves, and may this person see them?"} -->|yes| T["the words"]
+    O -->|"no: a paper's, a page's, or kept"| K["a field: 'an event, kept'"]
+    T --> B["Picture: text and numbers"]
+    K --> B
+    B -.->|later steps| R
+```
+
+- **Whose words** (`own.py`). A round may ask outside, so it begins with nothing of a stranger's in view. The words of a plan or a fact are shown only when a member typed them: a fact when its quote still stands in that member's message, a plan when its telling words stand in what a member wrote in the half hour before it was made, moved to a person or named. A forwarded or a pasted message is nobody's, and three letters somebody typed make no longer word theirs. Everything else is a field that Core words: "an event from a paper", with its day. What somebody keeps to themselves is "an event, kept" for them, and nothing at all for the others, not even that there is something. Every row passes the doors of the person's own turn as well.
+- **What is near** (`near.py`): the things, trips, bills and to-dos of the next 30 days as the [week summary](#month-and-week-summaries) reads them, with their reminders' times, and hints that rules can find: two things at about one time, a thing in the days of a trip, a trip in 14 or 2 days, a paper that runs out within 60 days or during a trip, a bill a fifth above the one before.
+- **Old things that fit** (`old.py`). Of everything a person may see of what was said more than seven days ago, facts and the sentences of the days' notes, Core takes the forty that share the most telling words with a near plan, the rarer a word the more it counts. A few words a model writes beside each remark on when it would matter are to widen that; no step writes them yet, and none is shown. The measure is tested on invented remarks in two languages (`tests/rounds_remarks`): of 36 that matter, 30 on average are among the forty.
+- **The picture** (`picture.py`) is a text of at most 2,500 tokens. Each matter has a number in it, and Core knows what stands behind it, so a run can name a matter without its words. When it is too long, the last lines of the least important part go first, and it says how many.
+- **The clock** (`clock.py`). A round is a row in `round`, one for each person and time, so a restart gives none twice. A look that was set for later goes along with a round of the person's own times when both have come, and one that missed its own time with the next round within a day. While something is in the way the time waits, three hours at most; then the row says what it was, in one word. A Mac that slept past that makes up for nothing. How much of the plan's five hours is used is asked of the gateway (`usage.status`), at most every five minutes, and only the numbers are taken from its answer; when it cannot tell, there is no round.
+- **What stays.** The words of a round go after 30 days and its rows after 60, and the picture with the round's end (`store.py`). A restore of an older copy turns the mode off for everybody and empties every word in these tables but the wishes, for one may have been forgotten since.
+
+`klepa rounds picture --config PATH --person ID` works on copies of the two databases in memory: it can be used while Core runs, and changes nothing. It shows the owner's own picture alone: what the others wrote and wish is not the owner's to read.
+
 ## Workflows
 
 Code: `klepa_core/workflows.py` (`Workflows`, `Runner`), `klepa_core/workflow_buttons.py`, the `workflows` and `offer_workflow` tools in `klepa_core/host/tools.py`; design `2026-12-06-klepa-stage5-workflows-design.md` (the owner's choices of 2026-12-06). Stage 5.

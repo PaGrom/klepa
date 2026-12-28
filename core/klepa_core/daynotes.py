@@ -20,19 +20,20 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from datetime import time as clock_time
 from pathlib import Path
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from . import notes
-from .dayfilter import NEAR_SECONDS, Message, Sentence, offered
+from .dayfilter import NEAR_SECONDS, Message, Sentence, offered, sentences
 from .db import transaction
 from .durable import replace_atomically
 from .events import EventLog
 from .forgetting import IN_FORCE, Forgetting
 from .host.messages import OwnMessages
-from .knowledge import Refused, normalize
+from .knowledge import Refused, Said, normalize
 from .locale import saying_words
 from .privacy import DAY_NOTES, PrivacyJournal
-from .still_says import naming_words
+from .still_says import gives_away, naming_words
 
 DAY_AT = clock_time(4, 10)  # after the talks began anew at four
 BEGINS = clock_time(4)
@@ -70,6 +71,12 @@ def _names(text: str) -> set[str]:
 
 def _within(some: set[str], others: set[str]) -> bool:
     return all(any(one.startswith(other) or other.startswith(one) for other in others) for one in some)
+
+
+class Noted(NamedTuple):
+    ref: str  # the message's row in the ledger, and the sentence's number in it
+    day: date
+    text: str
 
 
 class DayNotes:
@@ -475,6 +482,55 @@ class DayNotes:
                 break
             kept.append(line)
         return "\n".join([f"## What this member said on {day:%A}, {day.day} {day:%B}", MORNING, *kept])
+
+    def standing(self, person: str) -> list[Noted]:
+        """#638: the sentences of all their notes, as far as they still stand: in the file, from which a wish to forget
+        takes its lines, and in the person's own message. None at all while such a wish is not carried out."""
+        agent = self._agent(person)
+        if agent is None or not self._wanted(person) or self.forgetting.notes_off(agent):
+            return []
+        wishes = self.conn.execute(
+            "SELECT * FROM note_forget WHERE agent = ? AND state != 'undone' ORDER BY id", (agent,)
+        ).fetchall()
+        if any(wish["state"] in ("waiting", "asked") for wish in wishes):
+            return []
+        unwanted = [said for wish in wishes for said in self._forgotten(wish)]  # one a look may have missed
+        found = []
+        for row in self.conn.execute(
+            "SELECT * FROM day_note WHERE person_id = ? AND state = 'done' AND lines > 0 ORDER BY day", (person,)
+        ).fetchall():
+            day = date.fromisoformat(row["day"])
+            lines = "\n".join(self._noted(agent, day))
+            given = json.loads(row["given"] or "[]")
+            for number in json.loads(row["named"] or "[]"):
+                message, nth = given[number - 1]
+                text = self._sentence(person, int(message), int(nth))
+                if text is None or f'"{text}"' not in lines:
+                    continue
+                if not any(gives_away(text, "", wish, ()) for wish in unwanted):
+                    found.append(Noted(f"{message}.{nth}", day, text))
+        return found
+
+    def _forgotten(self, wish: sqlite3.Row) -> list[Said]:
+        kind, _, key = str(wish["item"]).partition(":")
+        if wish["words"] is not None or kind != "fact":
+            return [Said(str(wish["words"]), "")] if wish["words"] else []
+        rows = self.conn.execute(
+            "SELECT statement, quote, field_kind, field_value, repeat FROM fact WHERE key = ?", (key,)
+        )
+        return [Said(*row) for row in rows]
+
+    def _sentence(self, person: str, row: int, nth: int) -> str | None:
+        """One sentence of the person's message, as the ledger's row holds it."""
+        chat = self.members[person]
+        carrier = self.conn.execute(
+            "SELECT message_id FROM host_message WHERE id = (SELECT COALESCE(joined_to, id) FROM host_message "
+            "WHERE id = ? AND chat_id = ? AND sender_id = ?)",
+            (row, chat, chat),
+        ).fetchone()
+        parts = [] if carrier is None else self.own.own_parts(chat, int(carrier["message_id"]), chat)
+        said = next((sentences(text) for part, text, _ in parts if part == row), [])
+        return said[nth] if nth < len(said) else None
 
     def _noted(self, agent: str, day: date) -> list[str]:
         path = self.host_dir / f"workspace-{agent}" / "memory" / f"{day.isoformat()}-day.md"

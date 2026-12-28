@@ -29,6 +29,7 @@ from klepa_core.modules.bundle import read_bundle
 from klepa_core.modules.card import Card
 from klepa_core.modules.desk import SHIPPED, ships
 from klepa_core.not_told import NOT_TOLD, without
+from klepa_core.rounds.own import stands_in
 from klepa_core.search import find, index_names, index_pages
 from klepa_core.set_before import Unsaid, of_said
 from klepa_core.spaces import is_private_caption
@@ -1910,3 +1911,19 @@ def test_what_goes_out_of_a_plan_with_a_dose_a_sum_or_a_secret(said, about, valu
     fact = Said(said, said, None if value is None else "number", value)
     one = of_said(fact, () if about is None else (about,), (), kept=value is None, persons=("Анна", "Ana"))
     assert set_before.without(text, one, ()) == left
+
+
+@pytest.mark.parametrize(
+    ("text", "said", "same"),
+    [
+        ("Стоматолог, Соня", "запиши Соню к стоматологу на вторник", True),
+        ("Поездка к Миле", "мы едем к Миле, поездку уже оплатили", True),
+        ("Подписка продлена", "про это под вопросом", False),
+        ("Подарки на рынке", "купи подарок, рынок возле вокзала", True),
+        ("Sastanak u školi", "imam sastanak u skoli", True),
+        ("Poklon za majku", "pokloni su za majke", True),
+    ],
+)
+def test_a_russian_or_serbian_word_in_another_form_is_the_same_word(text, said, same):
+    """#638: a plan's words are the family's own when a member said them, in whatever form."""
+    assert stands_in(text, said) is same
