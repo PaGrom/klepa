@@ -233,6 +233,8 @@ READERS = {
     "workflows.py": "whether there is a text",
     "search.py": "the index; `host/tools.py` looks at the words before they are shown",
     "evidence.py": "the page of a photo, for the PDF made of it",
+    "modules/bills.py": "compares: the question to the person whose mail it came in names the sum and the day only when "
+    "the bill has them",
     "merge.py": "the index, and two records made one",
     "retention.py": "whether there is a text",
     "restore.py": "the text put back",
