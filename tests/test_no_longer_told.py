@@ -186,6 +186,17 @@ def test_what_is_held_back_while_its_keeper_is_asked_is_not_told_meanwhile(fb, f
     assert "cabinet 12" in block(fb, OWNER)
 
 
+def test_who_sent_the_letter_in_is_kept_from_nothing_of_it(fb):  # noqa: F811
+    """As in the letter itself (#1108)."""
+    fb[0].knowledge.journal.clock = lambda: iso(NOW)
+    letter(fb, sender="member")
+    for chat in (MEMBER, OWNER):
+        sent(fb, "This week: cabinet 12", chat=chat, key=f"week_summary:{chat}")
+    assert "cabinet 12" in block(fb)
+    call(fb, "remember", MINE | {"private": True})
+    assert "cabinet 12" in block(fb)
+
+
 def test_a_keeper_is_told_it_though_they_called_it_otherwise(fb):  # noqa: F811
     fb[0].knowledge.journal.clock = lambda: iso(NOW)
     letter(fb, FACT)

@@ -14,15 +14,18 @@ from collections.abc import Callable, Collection
 from datetime import datetime
 from typing import NamedTuple
 
-from .. import held, keeping
-from ..kept import names_day
-from ..knowledge import KEPT, Said
-from ..matters import KEPT_OUT, item_visible
-from ..not_told import NOT_TOLD, _names_its_day, _pieces, without
-from ..originals import READABLE
-from ..still_says import _iso, tells
+from . import held, keeping
+from .kept import names_day
+from .knowledge import KEPT, KEPT_AND_FORGOTTEN, Said
+from .matters import KEPT_OUT, item_visible
+from .not_told import NOT_TOLD, _names_its_day, _pieces, without
+from .originals import READABLE
+from .still_says import _iso, tells
 
-_SAID = "SELECT statement, quote, field_kind, field_value, repeat FROM fact"
+_SAID = "SELECT statement, quote, field_kind, field_value, repeat, key, source_evidence_id, entity_id FROM fact"
+FORGOTTEN = "forgotten"  # by the reader, or by whoever had the family forget it
+KEEPS = "kept"  # another keeps from the reader what the family had, or holds of a paper of the family's
+PRIVATE = "private"  # another said it in their own chat for themselves alone: the family never had it
 _DAY = re.compile(r"\d{4}-\d\d-\d\d")
 _DAY_IN_ANY_YEAR = re.compile(r"(?:\d{4}|-)-\d\d-\d\d")
 _NUMBER = re.compile(r"(?<![\d/-])(?<!\d[.,:])\d+(?:[.,:]\d+)*(?![/-]?\d)")  # "7", "89,90" and "15:30", each whole
@@ -90,37 +93,82 @@ def _known(conn: sqlite3.Connection, person: str, gone: _Gone) -> str:
     return "\n".join(str(row[0]) for row in rows)
 
 
+class One(NamedTuple):
+    """A way something was said that a reader is not to be told any more."""
+
+    since: float
+    fact: Said
+    thing: str | None  # what it is about: an entity's id
+    how: str
+    key: str | None = None  # of the fact, when it is hidden or held itself
+
+
 def _since(conn: sqlite3.Connection, person: str, at: float, now: float) -> _Gone:
     """What this person was told by then and is not to be told now."""
-    keys = {key for key, people in held.back(conn, now).items() if people - {person}}  # #1039: a day at most
-    papers = []
+    hidden = [one for one in gone(conn, person, now) if one.since >= at]
+    facts = [one.fact for one in hidden if one.how != PRIVATE]
+    private = [one.fact for one in hidden if one.how == PRIVATE]
+    keys = {one.key for one in hidden if one.key is not None}
+    return _Gone(keys, list(dict.fromkeys(facts)), list(dict.fromkeys(private)))
+
+
+def gone(conn: sqlite3.Connection, person: str, now: float) -> list[One]:
+    """All that this person may have been told once and is not to be told now, each way it was said, and since when. A
+    fact held back (#1039) was told until just now: a day at most."""
+    keys = {key: (now, KEEPS) for key, people in held.back(conn, now).items() if people - {person}}
+    papers: dict[str, float] = {}
     for one in conn.execute(
         "SELECT item, action, space_id, person_id, detail, at, MAX(seq) FROM privacy_journal "
         "WHERE item LIKE 'fact:%' OR item LIKE 'record:%' GROUP BY item"
     ).fetchall():
         kind, _, ident = str(one["item"]).partition(":")
-        if one["action"] != "hide" or datetime.fromisoformat(one["at"]).timestamp() < at:
+        if one["action"] != "hide":
             continue
+        since, others = datetime.fromisoformat(one["at"]).timestamp(), one["person_id"] != person
         if kind == "record":
-            papers += [ident] if one["person_id"] != person else []  # made private: theirs to hear
+            papers |= {ident: since} if others else {}  # made private: theirs to hear
         elif one["space_id"] in ("shared", f"personal:{person}") and (
-            one["person_id"] != person or one["detail"] != KEPT  # kept from the others, and theirs to hear
+            others or one["detail"] != KEPT  # kept from the others, and theirs to hear
         ):
-            keys.add(ident)
+            kept = others and one["detail"] in (KEPT, KEPT_AND_FORGOTTEN)
+            keys[ident] = (max(since, keys.get(ident, (0.0, ""))[0]), KEEPS if kept else FORGOTTEN)
     ways = conn.execute(
         f"{_SAID} WHERE key IN (SELECT value FROM json_each(?)) "
         "OR source_evidence_id IN (SELECT value FROM json_each(?))",
-        (json.dumps(sorted(keys)), json.dumps(papers)),
+        (json.dumps(sorted(keys)), json.dumps(sorted(papers))),
     ).fetchall()
+    found = []
+    for row in ways:
+        fact, thing = Said(*row[:5]), row["entity_id"]
+        if row["key"] in keys:
+            since, how = keys[row["key"]]
+            found.append(One(since, fact, thing, how, str(row["key"])))
+        if row["source_evidence_id"] in papers:
+            found.append(One(papers[row["source_evidence_id"]], fact, thing, KEEPS))
     kept = conn.execute(
         f"SELECT {keeping.WORDS}, EXISTS (SELECT 1 FROM evidence e WHERE e.id = s.evidence_id "
-        f"AND e.space_id = 'shared') AS familys {keeping.FROM} WHERE s.statement IS NOT NULL AND s.quote IS NOT NULL "
-        "AND k.person_id != ? AND MAX(k.since, COALESCE(k.forgotten_at, 0)) >= ?",
-        (person, at),
+        "AND e.space_id = 'shared') AS familys, MAX(k.since, COALESCE(k.forgotten_at, 0)) AS since, "
+        "(SELECT f.entity_id FROM fact f WHERE f.key = k.fact_key ORDER BY f.id DESC LIMIT 1) AS thing, "
+        "s.id, k.person_id "
+        f"{keeping.FROM} WHERE s.statement IS NOT NULL AND s.quote IS NOT NULL AND k.person_id != ?",
+        (person,),
     ).fetchall()
-    facts = [Said(*row) for row in ways] + [Said(*row[:5]) for row in kept if row["familys"]]
-    private = [Said(*row[:5]) for row in kept if not row["familys"]]
-    return _Gone(keys, list(dict.fromkeys(facts)), list(dict.fromkeys(private)))
+    theirs = _given(conn, person)
+    return found + [
+        One(float(row["since"]), Said(*row[:5]), row["thing"], KEEPS if row["familys"] else PRIVATE)
+        for row in kept if row["id"] not in theirs
+    ]  # fmt: skip
+
+
+def _given(conn: sqlite3.Connection, person: str) -> set[str]:
+    """The ways said of a paper that this person sent in, or another than its keeper before it was kept (#1108)."""
+    rows = conn.execute(
+        "SELECT s.id, k.person_id, s.evidence_id AS record, (SELECT MIN(o.at) FROM keeping_said o "
+        f"WHERE o.keeping_id = s.keeping_id AND o.evidence_id = s.evidence_id) AS since {keeping.FROM} "
+        "WHERE s.evidence_id IS NOT NULL AND k.person_id != ?",
+        (person,),
+    ).fetchall()
+    return {str(row["id"]) for row in rows if keeping.given(conn, person, row)}
 
 
 def _goes_whole(conn: sqlite3.Connection, person: str, key: str, facts: Collection[str]) -> bool:

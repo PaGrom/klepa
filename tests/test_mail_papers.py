@@ -364,7 +364,8 @@ def test_schema_65_adds_the_papers_of_mails(tmp_path, make_config):
         older.setattr(db, "_v65", lambda conn: None)
         older.setattr(db, "_v66", lambda conn: None)
         older.setattr(db, "_v67", lambda conn: None)
-        assert db.migrate(conn) == 67
+        older.setattr(db, "_v68", lambda conn: None)
+        assert db.migrate(conn) == 68
     db.seed(conn, make_config())
     assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 64
     db.migrate(conn)

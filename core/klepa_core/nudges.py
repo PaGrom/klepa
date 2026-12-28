@@ -92,7 +92,7 @@ class Nudges:
                 continue
             for item in due:  # a bill filed minutes ago is told of first (#726); the nudge waits for nothing
                 self.reminders.before_firing(item, self.clock())
-            texts = {item: self._text(item) for item in due}
+            texts = {item: self._text(person, item) for item in due}
             template = self._fitted([self.line(texts[i], due[i]) for i in due])
             with transaction(self.conn):
                 cursor = self.conn.execute(
@@ -116,8 +116,10 @@ class Nudges:
         """The daily job's form of `queue`."""
         self.queue(day)
 
-    def _text(self, item: int) -> str:
-        return str(self.conn.execute("SELECT text FROM item WHERE id = ?", (item,)).fetchone()[0])
+    def _text(self, person: str, item: int) -> str:
+        """The bill's words for this person (#1153)."""
+        row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+        return self.reminders.named_to(person, row, str(row["text"]))
 
     def _doubt(self, periods: Sequence[int], before: float | None = None) -> sqlite3.Row | None:
         """What a silent filing was not sure of about one of a bill's periods (#851): the oldest not asked yet, one a

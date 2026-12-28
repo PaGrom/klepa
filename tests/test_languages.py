@@ -5,6 +5,7 @@ from datetime import date, datetime
 
 import pytest
 
+from klepa_core import set_before
 from klepa_core.called import (
     asks,
     asks_for,
@@ -22,7 +23,7 @@ from klepa_core.called import (
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.kept import day_word, span, timeless, times
 from klepa_core.knowledge import Said
-from klepa_core.locale import available_locales, load_locale
+from klepa_core.locale import NUMBERED, available_locales, load_locale
 from klepa_core.modules import card as card_module
 from klepa_core.modules.bundle import read_bundle
 from klepa_core.modules.card import Card
@@ -30,8 +31,10 @@ from klepa_core.modules.desk import SHIPPED, ships
 from klepa_core.not_told import NOT_TOLD, without
 from klepa_core.rounds.own import stands_in
 from klepa_core.search import find, index_names, index_pages
+from klepa_core.set_before import Unsaid, of_said
 from klepa_core.spaces import is_private_caption
 from klepa_core.still_says import gives_away, keeps_it_to_themselves, of_a_present, says_more
+from test_memory_tools import OWNER, call, turn
 from test_moved_by_a_filing import filing, texts, there
 from test_notice_after_chat import chat  # noqa: F401  (fixture)
 from test_plan_tools import box, mem  # noqa: F401  (fixtures)
@@ -1827,6 +1830,93 @@ def test_the_modules_card_as_the_owner_reads_it():
     assert ru("module_list_add_button", title="Погода") == "Добавить: Погода"
     assert ru("module_updated", title="Почта") == "Готово. Почта: обновлено."
     assert ru("module_card_now_mail_file") == "Теперь Клепа может открыть файл из письма, когда ты о нём спросишь."
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        ("стоматолог, кабинет 7", "стоматолог"),
+        ("стоматолог в 7 кабинете", "стоматолог"),
+        ("стоматолог, кабинет №7, взять полис", "стоматолог, взять полис"),
+        ("стоматолог, кабинет номер 7", "стоматолог"),
+        ("стоматолог, 7 этаж", "стоматолог, 7 этаж"),
+        ("врач, каб. 7, взять полис", "врач, взять полис"),
+        ("врач, 7-й кабинет", "врач"),
+        ("врач в кабинете 7 в 9", "врач в 9"),
+        ("врач, кабинет 7 в 9:30", "врач, в 9:30"),
+        ("врач, кабинет 7 в понедельник", "врач, в понедельник"),
+        ("врач, кабинет 7 до понедельника", "врач, до понедельника"),
+        ("врач, не в кабинете 7 а в 9", "врач"),
+        ("lekar, soba 7 u 9", "lekar, u 9"),
+        ("лікар, кабінет 7 о 9:30", "лікар, о 9:30"),
+        ("врач не в кабинете 7, а в 9", "врач"),
+        ("КТ, кабинет 7", "КТ"),
+        ("не в кабинете 7, врач", "врач"),
+        ("врач не в кабинете 7, паспорт", "врач, паспорт"),
+        ("lekar nije u sobi 7, knjižica", "lekar, knjižica"),
+        ("лікар не в кабінеті 7, поліс", "лікар, поліс"),
+        ("lekar, soba Br. 7", "lekar"),
+        ("сделать КТ в кабинете 7", "сделать КТ"),
+        ("CT, soba 7", "CT"),
+        ("КТ, кабінет 7", "КТ"),
+        ("врач Ли кабинет 7", "врач Ли"),
+        ("lekar Li soba 7", "lekar Li"),
+        ("лікар Лі кабінет 7", "лікар Лі"),
+        ("врач больше не в кабинете 7, а в 9", "врач"),
+        ("врач, кабинет 7 на 2 этаже", "врач, на 2 этаже"),
+        ("от врача из кабинета 7 забрать справку", "от врача забрать справку"),
+        ("zubar nije u sobi 7, nego u 9", "zubar"),
+        ("не забыть полис к врачу в кабинет 7", "не забыть полис к врачу"),
+        ("не есть 6 часов до врача в кабинете 7", "не есть 6 часов до врача"),
+        ("zubar u sobi 7 u 9", "zubar u 9"),
+        ("ne zaboraviti knjižicu za zubara u sobi 7", "ne zaboraviti knjižicu za zubara"),
+        ("лікар у кабінеті 7 о 9", "лікар о 9"),
+        ("lekar, soba br. 7", "lekar"),
+        ("Феликс: 7 класс, собрание", "Феликс: 7 класс, собрание"),
+        ("встать рядом 7 минут", "встать рядом 7 минут"),
+        ("стоматолог в 7:30", "стоматолог в 7:30"),
+        ("zubar, soba 7", "zubar"),
+        ("зубар у соби 7", "зубар"),
+        ("стоматолог у кабінеті 7", "стоматолог"),
+    ],
+)
+def test_a_plan_in_another_language_than_the_forgotten_fact_loses_the_number_too(mem, text, left):  # noqa: F811
+    """#1153: a letter's room stands in the family's memory in the letter's words, the plan in the person's."""
+    turn(mem, OWNER, "tells", "The dentist is in room 7", 10)
+    room = {"statement": "The dentist is in room 7", "quote": "The dentist is in room 7", "about": "dentist"}
+    fact = call(mem, "remember", room, "tells")["fact"]
+    turn(mem, OWNER, "forgets", "forget that", 11)
+    call(mem, "forget", {"item": fact}, "forgets")
+    assert Unsaid(mem[0].conn, "owner", mem[0].clock()).left(text, 0) == left
+
+
+def test_every_language_has_words_for_what_a_number_is_the_number_of():
+    for code in available_locales():
+        words = load_locale(code).own_words
+        assert all(words[kind] for kind in NUMBERED if kind != "row" or code != "sr")
+
+
+@pytest.mark.parametrize(
+    ("said", "about", "value", "text", "left"),
+    [
+        ("Ибупрофен давать по 5 мл", "ибупрофен", "5", "ибупрофен 5 мл утром и 3 мл вечером", "ибупрофен"),
+        ("Ибупрофен давать по 5 мл", "ибупрофен", "5", "не больше 5 мл ибупрофена", "ибупрофена"),
+        ("Ибупрофен давать по 5 мл", "ибупрофен", "5", "ибупрофен 5 мл после еды", "ибупрофен после еды"),
+        ("Прививка стоит 100 евро", "прививка", "100", "не забыть 100 евро и карту на прививку",
+         "не забыть и карту на прививку"),
+        ("Прививка стоит 100 евро", "прививка", "100", "автобус 100 на прививку", "автобус 100 на прививку"),
+        ("Я беременна", None, None, "врач, беременна", "врач"),
+        ("Анна любит молоко и хлеб", "Анна", None, "купить молоко и хлеб", "купить молоко и хлеб"),
+        ("Ana voli mleko i hleb", "Ana", None, "kupiti mleko i hleb", "kupiti mleko i hleb"),
+        ("Анна любить молоко і хліб", "Анна", None, "купити молоко і хліб", "купити молоко і хліб"),
+        ("Moj sin ima upalu pluća", "sin", None, "sin: upala pluća, lekar", "sin, lekar"),
+        ("Я боюсь стоматолога", "стоматолог", None, "Феликса к стоматологу", "Феликса к стоматологу"),
+    ],
+)  # fmt: skip
+def test_what_goes_out_of_a_plan_with_a_dose_a_sum_or_a_secret(said, about, value, text, left):
+    fact = Said(said, said, None if value is None else "number", value)
+    one = of_said(fact, () if about is None else (about,), (), kept=value is None, persons=("Анна", "Ana"))
+    assert set_before.without(text, one, ()) == left
 
 
 @pytest.mark.parametrize(
