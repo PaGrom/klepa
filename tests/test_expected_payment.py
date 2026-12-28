@@ -199,7 +199,7 @@ def test_core_names_a_guess_as_about_that_day(ahead):
 def test_the_week_says_it_too(ahead):
     [item] = ahead.week.items("owner", ahead.today, date(2027, 2, 20), left=False)
     assert item.expected
-    assert WeekItem.from_data(item.as_data()) == item
+    assert WeekItem.from_data(item.as_data(stored=True)) == item
     text = ahead.week.template("owner", [item], ahead.today)
     assert ahead.locale.text("week_expected").format(text="heating") in text
     assert ahead.locale.text("week_deadline").format(text="heating") not in text

@@ -631,7 +631,7 @@ def test_the_days_of_a_repeat_are_stored_and_read_again(wk):
 
     item(wk.conn, "water the ferns", day="2026-12-30", rule=EVERY_THREE)
     [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
-    data = only.as_data()
+    data = only.as_data(stored=True)
     assert (data["every_days"], data["days"]) == (3, ["2027-01-11", "2027-01-14", "2027-01-17"])
     assert WeekItem.from_data(json.loads(json.dumps(data))) == only
 
@@ -644,3 +644,94 @@ def test_a_summary_queued_before_the_days_were_kept_says_no_vague_rhythm(wk):
     del data["every_days"], data["days"]
     wk.conn.execute("UPDATE week_summary SET items = ? WHERE id = ?", (json.dumps([data]), summary))
     assert f"- f{made} | often | repeats | water the ferns" in wk.turn_text(summary)
+
+
+# ---- the weights (#1209, the design's rules 1 to 10) -----------------------------------------------------------------
+WEEKLY = {"kind": "weekly", "weekdays": [2]}
+MONTHLY = {"kind": "monthly", "day": 13}
+
+
+def weighed(week, start=MONDAY, end=SUNDAY, *, month=False):
+    return [
+        (each.weight, None if each.say_day is None else each.say_day.isoformat())
+        for each in week.items("owner", start, end, left=True, month=month)
+    ]
+
+
+@pytest.mark.parametrize(("made", "weight", "said"), [
+    # 2: what repeats every week or more often is a habit, a to-do and one left over too
+    ({"rule": {"kind": "daily"}, "day": "2027-01-01"}, "free", None),
+    ({"rule": EVERY_THREE, "day": "2027-01-11", "kind": "due", "todo": True}, "free", None),
+    ({"rule": WEEKLY, "at": "10:00"}, "free", None),
+    ({"rule": {"kind": "weeks", "every": 1}, "kind": "due", "todo": True}, "free", None),
+    # 3 to 5: an event over several days, by its first day, else by its last, else only around it
+    ({"day": "2027-01-12", "end": "2027-01-14"}, "must", "2027-01-12"),
+    ({"day": "2027-01-12", "end": "2027-01-20"}, "must", "2027-01-12"),
+    ({"day": "2027-01-05", "end": "2027-01-13"}, "must", "2027-01-13"),
+    ({"day": "2027-01-05", "end": "2027-01-20"}, "around", None),
+    # 6 and 7: what must be done within some days, in their last week and before
+    ({"day": "2027-01-01", "end": "2027-01-15", "kind": "due", "todo": True}, "must", "2027-01-15"),
+    ({"day": "2027-01-12", "end": "2027-01-31", "kind": "due", "todo": True}, "free", None),
+    # 8: anything else with a day
+    ({"at": "14:30"}, "must", "2027-01-13"),
+    ({"kind": "due", "todo": True}, "must", "2027-01-13"),
+    ({"rule": {"kind": "weeks", "every": 2}}, "must", "2027-01-13"),
+    ({"rule": MONTHLY}, "must", "2027-01-13"),
+    ({"rule": {"kind": "yearly", "month": 1, "day": 13}}, "must", "2027-01-13"),
+    # 9: left over from before
+    ({"day": "2027-01-06", "kind": "due", "todo": True}, "must", None),
+    ({"day": "2027-01-01", "end": "2027-01-08", "kind": "due", "todo": True}, "must", None),
+    # 10: no day of its own
+    ({"day": None, "kind": "due", "todo": True}, "free", None),
+    ({"kind": "task", "todo": True}, "free", None),
+])  # fmt: skip
+def test_the_weight_and_the_day_of_each_kind(wk, made, weight, said):
+    item(wk.conn, "a thing", **made)
+    assert weighed(wk) == [(weight, said)]
+
+
+def test_a_bill_must_be_told_with_its_day_and_an_old_one_without(wk):
+    bill = item(wk.conn, "pay rent", kind="due", day="2026-12-14", rule={"kind": "monthly", "day": 14}, todo=True,
+                nudge=1, source="document")  # fmt: skip
+    for day in (date(2027, 1, 14), date(2026, 12, 14)):
+        periods.add_row(wk.conn, bill, day, day, "one", "filing", AT_NINE)
+    assert weighed(wk) == [("must", "2027-01-14"), ("must", None)]
+
+
+def test_a_bills_day_that_only_the_repeat_gives_is_not_asked_for(wk, monkeypatch):
+    bill = item(wk.conn, "pay rent", kind="due", day="2026-12-14", rule={"kind": "monthly", "day": 14}, todo=True,
+                nudge=1, source="document")  # fmt: skip
+    periods.add_row(wk.conn, bill, date(2027, 1, 14), date(2027, 1, 14), "one", "filing", AT_NINE)
+    monkeypatch.setattr("klepa_core.week.expected", lambda conn, row: True)
+    assert weighed(wk) == [("must", None)]
+
+
+@pytest.mark.parametrize("rule", [WEEKLY, {"kind": "weeks", "every": 1}])
+def test_a_weekly_to_do_left_over_is_still_a_habit(wk, rule):
+    item(wk.conn, "water the plants", day="2027-01-06", rule=rule, kind="due", todo=True, end="2027-01-08")
+    assert weighed(wk) == [("free", None)]
+
+
+def test_in_a_month_a_weekly_thing_is_a_habit_and_a_monthly_one_is_not(core_db):
+    week = make_week(core_db, clock=nine("2027-01-01"))
+    item(week.conn, "gym", day="2027-01-06", rule=WEEKLY)
+    item(week.conn, "rent", day="2026-12-13", rule=MONTHLY)
+    assert weighed(week, date(2027, 1, 1), date(2027, 1, 31), month=True) == [("free", None), ("must", "2027-01-13")]
+
+
+def test_a_day_already_past_is_not_asked_for(core_db):
+    """A month sent on the 3rd: what was due on the 1st is still to do, and its day helps nobody."""
+    week = make_week(core_db, clock=nine("2027-01-03"))
+    item(week.conn, "renew the permit", day="2027-01-01", kind="due", todo=True)
+    item(week.conn, "conference", day="2026-12-30", end="2027-01-02")
+    assert weighed(week, date(2027, 1, 1), date(2027, 1, 31), month=True) == [("must", None), ("must", None)]
+
+
+def test_the_weights_are_stored_and_the_chats_answer_knows_none(wk):
+    from klepa_core.week import WeekItem
+
+    item(wk.conn, "dentist", at="14:30")
+    [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
+    assert WeekItem.from_data(json.loads(json.dumps(only.as_data(stored=True)))) == only
+    assert not {"weight", "say_day"} & only.as_data().keys()
+    assert WeekItem.from_data(only.as_data()).weight == ""  # as a row of the version before

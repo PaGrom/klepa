@@ -66,8 +66,13 @@ class WeekItem:
     expected: bool = False  # a bill's day that only the repeat gives (#1046)
     every: int = 0  # an often item that comes every so many days (#1209)
     days: tuple[date, ...] = ()  # the days an often item comes on, when not every day: a month's next one (#1209)
+    # #1209, for a summary, from fields alone: must be told, free, or around (it lies over the whole period, and only
+    # says what the time is like); "" in a row of a version before
+    weight: str = ""
+    say_day: date | None = None  # the day its text must have
 
-    def as_data(self) -> dict[str, object]:
+    def as_data(self, *, stored: bool = False) -> dict[str, object]:
+        """`stored`: in a summary's row, with what only its writing needs."""
         return {
             "id": self.id,
             "kind": self.kind,
@@ -81,6 +86,8 @@ class WeekItem:
             **({"expected": True} if self.expected else {}),
             **({"every_days": self.every} if self.every else {}),
             **({"days": [day.isoformat() for day in self.days]} if self.days else {}),
+            **({"weight": self.weight} if stored and self.weight else {}),
+            **({"say_day": self.say_day.isoformat()} if stored and self.say_day is not None else {}),
         }
 
     @staticmethod
@@ -99,6 +106,8 @@ class WeekItem:
             bool(data.get("expected", False)),
             int(str(data.get("every_days") or 0)),
             tuple(date.fromisoformat(str(each)) for each in _listed(data.get("days"))),
+            str(data.get("weight") or ""),
+            _iso(data.get("say_day")),
         )
 
 
@@ -116,6 +125,11 @@ def _iso(value: object) -> date | None:
 def _weekly(rule: Rule) -> bool:
     """Every week: once at the top of a month, by its day in a week (#608)."""
     return (rule.kind in ("weekly", "weeks") and rule.every == 1) or (rule.kind == "days" and rule.every == OFTEN_DAYS)
+
+
+def _habit(rule: Rule | None) -> bool:
+    """What comes every week or more often: a reminder tells it anyway (#1209)."""
+    return rule is not None and rule.kind != "once" and (often(rule) or _weekly(rule))
 
 
 def taken_off(conn: sqlite3.Connection, item: sqlite3.Row) -> bool:
@@ -223,7 +237,9 @@ class Week:
         if taken_off(self.conn, row):
             return []
         if kind == "task" or (row["todo"] and first is None):
-            return [] if last is not None and last < start else [WeekItem(f"o{ident}", "open", start, None, text)]
+            return [] if last is not None and last < start else [
+                WeekItem(f"o{ident}", "open", start, None, text, weight="free")
+            ]  # fmt: skip
         if first is None:
             return []
         if row["nudge"]:
@@ -239,13 +255,15 @@ class Week:
             of_week = len(self._days(rule, first, monday, end, last))
             if by_day and of_week <= FEW_DAYS:
                 at = str(row["at_time"]) if row["at_time"] else times[0] if times else None
-                return [WeekItem(f"e{ident}@{day.isoformat()}", "event", day, at, text, times=times) for day in days]
+                return [WeekItem(f"e{ident}@{day.isoformat()}", "event", day, at, text, times=times, weight="free")
+                        for day in days]  # fmt: skip
             weekdays = _weekdays(rule, first) if (_weekly(rule) or rule.kind == "weekly") and not _daily(rule) else ()
             every = 0 if weekdays or _daily(rule) else rule.every
             # what the rhythm alone leaves open, or would say of days before the first (#1209)
             said = days if (every or first > max(start, today) if month else of_week < 7) else []
             found = [WeekItem(f"f{ident}", "often", days[0], None, text, last, times, _daily(rule), weekdays,
-                              every=every, days=tuple(said[:1] if month else said))] if days else []  # fmt: skip
+                              every=every, days=tuple(said[:1] if month else said),
+                              weight="free")] if days else []  # fmt: skip
             return found + self._left(ident, text, rule, first, start, last, todo=bool(row["todo"]) or kind == "due",
                                       left=left and not event and month and not often(rule))  # fmt: skip
         at = str(row["at_time"]) if event and row["at_time"] else None
@@ -254,12 +272,16 @@ class Week:
                 return []
             if last < start:  # a due span that ended unfinished is left over at its end (R5.1)
                 if left and not event and (row["todo"] or kind == "due") and not self._done(ident, last):
-                    return [WeekItem(f"l{ident}@{last.isoformat()}", "left", last, None, text)]
+                    return [WeekItem(f"l{ident}@{last.isoformat()}", "left", last, None, text, weight="must")]
                 return []
             day = max(first, start)
             mark = "e" if event else "d"
+            tells = first if event and first >= start else last if last <= end else None  # the day it is about
+            weight = "must" if tells is not None else "around" if event else "free"
             return [WeekItem(f"{mark}{ident}@{day.isoformat()}", "event" if event else "due", day,
-                             at if day == first else None, text, last)]  # fmt: skip
+                             at if day == first else None, text, last, weight=weight,
+                             say_day=self._ahead(tells))]  # fmt: skip
+        habit = _habit(rule)
         found = [
             WeekItem(
                 f"{'e' if event else 'd'}{ident}@{day.isoformat()}",
@@ -267,7 +289,9 @@ class Week:
                 day,
                 at,
                 text,
-                expected=guessed(self.conn, row, day),
+                expected=(guess := guessed(self.conn, row, day)),
+                weight="free" if habit else "must",
+                say_day=None if habit or guess else self._ahead(day),
             )
             for day in self._days(rule, first, start, end, last)
             if not self._done(ident, day)
@@ -284,8 +308,13 @@ class Week:
         if before and not self._done(ident, before[-1]):  # the latest time only: a newer one lapses an older
             item = self.conn.execute("SELECT * FROM item WHERE id = ?", (ident,)).fetchone()
             late = guessed(self.conn, item, before[-1])
-            return [WeekItem(f"l{ident}@{before[-1].isoformat()}", "left", before[-1], None, text, expected=late)]
+            return [WeekItem(f"l{ident}@{before[-1].isoformat()}", "left", before[-1], None, text, expected=late,
+                             weight="free" if _habit(rule) else "must")]  # fmt: skip
         return []
+
+    def _ahead(self, day: date | None) -> date | None:
+        """A day already past helps nobody: what was to be done on it is told without it."""
+        return None if day is None or day < self._today() else day
 
     def _bill(self, ident: int, text: str, start: date, end: date, *, left: bool) -> list[WeekItem]:
         """A nudged bill by its open periods: those of the time, and every earlier one unpaid (R2.6: no cut)."""
@@ -299,9 +328,10 @@ class Week:
             named = f"{text} ({clean(str(row['label']))})" if row["label"] else text
             guess = expected(self.conn, row)
             if day >= start:
-                found.append(WeekItem(f"p{row['id']}", "due", day, None, named, expected=guess))
+                found.append(WeekItem(f"p{row['id']}", "due", day, None, named, expected=guess, weight="must",
+                                      say_day=None if guess else self._ahead(day)))  # fmt: skip
             elif left:
-                found.append(WeekItem(f"lp{row['id']}", "left", day, None, named, expected=guess))
+                found.append(WeekItem(f"lp{row['id']}", "left", day, None, named, expected=guess, weight="must"))
         return found
 
     def _days(self, rule: Rule | None, first: date, start: date, end: date, last: date | None) -> list[date]:
