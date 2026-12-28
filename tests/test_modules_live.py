@@ -279,7 +279,9 @@ def rows_with(cfg, secrets=SECRETS):
     for path in databases(cfg):
         if path.name.endswith(("-wal", "-shm", "-journal")):
             continue
-        if path.suffix == ".seal":  # OpenClaw's note beside a store it has checked: JSON, gone again after a start
+        # OpenClaw's note beside a store it has checked: JSON, gone again after a start. And the lock of its copies of
+        # the plugins: from 2026.12.20 on nobody else can open it while the gateway lives, so its bytes are read
+        if path.suffix == ".seal" or path.name == "owner.sqlite":
             with contextlib.suppress(FileNotFoundError):
                 if any(secret in path.read_bytes() for secret in secrets):
                     found.add(path.name)
