@@ -724,6 +724,7 @@ COUNT_FIELDS: dict[str, tuple[str, ...]] = {
     "dates": ("n",),
     "birthdays": ("n",),
     "accounts": ("n",),
+    "mailboxes": ("n",),
 }
 _CODE = re.compile(r"^[a-z]{2,3}$")
 

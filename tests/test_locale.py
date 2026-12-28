@@ -292,6 +292,7 @@ paid = { one = "{n} {month}", other = "{n} {month}" }
 dates = { one = "{n}", other = "{n}" }
 birthdays = { one = "{n}", other = "{n}" }
 accounts = { one = "{n} account", other = "{n} accounts" }
+mailboxes = { one = "{n} mailbox", other = "{n} mailboxes" }
 
 [progress]
 reading = "reading {done} of {total} {of_units}"

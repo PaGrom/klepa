@@ -261,9 +261,9 @@ def test_the_first_link_of_an_older_core_has_a_mark_too(store):
 def test_schema_67_adds_the_accounts(tmp_path, make_config):
     conn = db.connect(tmp_path / "older.db")
     with pytest.MonkeyPatch.context() as older:
-        older.setattr(db, "_v67", lambda conn: None)
+        older.setattr(db, "_v66", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
-    assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] < 67
-    assert db.migrate(conn) == 67
+    assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] < 66
+    assert db.migrate(conn) == 66
     conn.execute("INSERT INTO module_account(module_id, person_id, number, since) VALUES ('mail', 'owner', 1, 1)")

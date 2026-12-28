@@ -534,6 +534,13 @@ async def test_the_owners_list_says_how_many_and_the_update_what_is_new(service_
     assert "@" not in text
 
 
+async def test_of_mail_the_owners_list_counts_mailboxes(service_stand, monkeypatch):  # noqa: F811
+    desk = service_stand.desk
+    monkeypatch.setattr(desk.store, "accounts", lambda module, person: {1: "linked", 2: "linked"})
+    assert "(2 mailboxes)" in desk._on_for(["member"], "mail")
+    assert "(2 accounts)" in desk._on_for(["member"], "demo")
+
+
 def test_the_longest_line_of_accounts_is_in_the_budget():
     longest = [f"{n}{'a' * 63}@{'b' * 100}" for n in range(MOST)]
     assert len(accounts_line(SimpleNamespace(id="mail"), longest)) + 1 <= ACCOUNTS_CHARS

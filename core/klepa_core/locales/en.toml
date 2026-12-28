@@ -280,6 +280,7 @@ paid = { one = ", {n} of them is paid{month} already", other = ", {n} of them ar
 dates = { one = "{n} date", other = "{n} dates" }
 birthdays = { one = "{n} birthday", other = "{n} birthdays" }
 accounts = { one = "{n} account", other = "{n} accounts" }
+mailboxes = { one = "{n} mailbox", other = "{n} mailboxes" }
 
 # #680: how the words that call a day a birthday begin; lower case
 [birthday]

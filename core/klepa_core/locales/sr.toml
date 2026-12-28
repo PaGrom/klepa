@@ -280,6 +280,7 @@ paid = { one = ", {n} od njih je već plaćen{month}", few = ", {n} od njih su v
 dates = { one = "{n} datum", few = "{n} datuma", other = "{n} datuma" }
 birthdays = { one = "{n} rođendan", few = "{n} rođendana", other = "{n} rođendana" }
 accounts = { one = "{n} nalog", few = "{n} naloga", other = "{n} naloga" }
+mailboxes = { one = "{n} sanduče", few = "{n} sandučeta", other = "{n} sandučića" }
 
 # #680: how the words that call a day a birthday begin; lower case
 [birthday]

@@ -362,8 +362,8 @@ def test_schema_65_adds_the_papers_of_mails(tmp_path, make_config):
     conn = db.connect(tmp_path / "older.db")
     with pytest.MonkeyPatch.context() as older:
         older.setattr(db, "_v65", lambda conn: None)
-        older.setattr(db, "_v67", lambda conn: None)
-        assert db.migrate(conn) == 67
+        older.setattr(db, "_v66", lambda conn: None)
+        assert db.migrate(conn) == 66
     db.seed(conn, make_config())
     assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 64
     db.migrate(conn)

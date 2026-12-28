@@ -367,11 +367,11 @@ class ModuleDesk:
 
     def _on_for(self, people: Collection[str], module_id: str = "") -> str:
         """Beside who has linked more than one account, how many: never which, as this is the owner's chat."""
-        names = []
+        names, unit = [], "mailboxes" if module_id == "mail" else "accounts"
         for person_id, name in self.names.items():
             if person_id in people:
                 linked = len(self.store.accounts(module_id, person_id)) if module_id else 0
-                names.append(f"{name} ({self.cfg.locale.count('accounts', linked)})" if linked > 1 else name)
+                names.append(f"{name} ({self.cfg.locale.count(unit, linked)})" if linked > 1 else name)
         return self._say("module_list_on", people=", ".join(names)) if names else self._say("module_list_off")
 
     def _does(self, module: Installed) -> tuple[list[str], str]:

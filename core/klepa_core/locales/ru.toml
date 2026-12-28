@@ -280,6 +280,7 @@ paid = { one = ", {n} из них уже оплачен{month}", few = ", {n} и
 dates = { one = "{n} дату", few = "{n} даты", many = "{n} дат" }
 birthdays = { one = "{n} день рождения", few = "{n} дня рождения", many = "{n} дней рождения" }
 accounts = { one = "{n} аккаунт", few = "{n} аккаунта", many = "{n} аккаунтов" }
+mailboxes = { one = "{n} ящик", few = "{n} ящика", many = "{n} ящиков" }
 
 # #680: how the words that call a day a birthday begin; lower case
 [birthday]
