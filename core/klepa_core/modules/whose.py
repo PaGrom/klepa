@@ -11,6 +11,7 @@ import asyncio
 import re
 import secrets
 import sqlite3
+import textwrap
 import time
 import unicodedata
 from collections.abc import Callable, Mapping
@@ -31,7 +32,7 @@ WAIT_SECONDS = 86_400.0
 STEP_SECONDS = 60.0
 BUTTON_SECONDS = 30 * 86_400.0  # longer than any wait: what counts is whether the paper still waits
 NAME_CHARS = 60
-LINE_CHARS = 120
+LINE_CHARS = 300  # as long as a filing may write one
 _ON_ITS_WAY = ("PENDING", "SENDING", "RETRY_WAIT")
 _LINKED = re.compile(r"\S*://\S*|\S+@\S+|\bwww\.\S*", re.IGNORECASE)
 _NUMBER = re.compile(r"\+?\d[\d ()./-]{5,}\d")
@@ -273,7 +274,9 @@ def says(locale: Locale, conn: sqlite3.Connection, evidence_id: str, line: str) 
     """What a model wrote after it read a paper of a mail, for a message of Klepa's: marked as the letter's."""
     row = conn.execute("SELECT sender, shown FROM mail_paper WHERE evidence_id = ?", (evidence_id,)).fetchone()
     sender = locale.text("mail_unknown") if row is None else sent_by(locale, row)
-    return locale.text("mail_says").format(sender=sender, line=unfollowed(line)[:LINE_CHARS].strip())
+    return locale.text("mail_says").format(
+        sender=sender, line=textwrap.shorten(unfollowed(line), LINE_CHARS, placeholder="\u2026")
+    )
 
 
 def _key(evidence_id: str) -> str:

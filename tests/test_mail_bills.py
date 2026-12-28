@@ -166,13 +166,14 @@ async def test_what_a_filing_says_of_it_is_marked_and_goes_nowhere(fb, tmp_path,
     kept = EvidenceStore(conn, tmp_path / "in", tmp_path / "docs", KEY, "Europe/Berlin", EventLog(conn))
     record = await paper(kept, tmp_path, one=papers.Paper(sender, "", "", "ticket"))
     filing_run(conn, record)
-    line = "Your flight is on 28.12.2026. Pay at https://pay.example/x or call +49 30 12345678 " + "now " * 40
+    line = "Your flight is on 28.12.2026. Pay at https://pay.example/x or call +49 30 12345678 " + "now " * 50
     fcall(fb, "say_filed", {"line": line})
     said = conn.execute("SELECT said FROM filing").fetchone()[0]
     assert said.startswith(f"From the mail, {shown}: Your flight is on 28.12.2026")
     assert "pay.example" not in said
     assert "12345678" not in said
-    assert len(said) <= len(f"From the mail, {shown}: ") + 120
+    assert said.endswith(("now", "now\u2026"))
+    assert len(said) <= len(f"From the mail, {shown}: ") + 300
 
 
 async def test_no_bill_is_offered_as_paid_by_it(store, tmp_path):

@@ -268,6 +268,15 @@ async def test_core_stopped_after_the_row_asks_all_the_same(stand, monkeypatch):
     assert "do not ask" in keeper_module.ASKED
 
 
+@pytest.mark.parametrize("whose", ["household", "mine"])
+async def test_after_a_receipt_the_model_does_not_ask_what_was_paid_with_it(stand, whose):
+    """The filing asks that itself: two messages would ask one thing."""
+    stand.letter(PDF, "Receipt.pdf")
+    assert keeper_module.RECEIPT in await stand.keep(kind="receipt", whose=whose)
+    stand.letter(PDF + b"x", "Ticket.pdf")
+    assert keeper_module.RECEIPT not in await stand.keep(kind="ticket", whose=whose)
+
+
 async def test_a_sender_nobody_vouches_for(stand):
     stand.letter(PDF, "Ticket.pdf", results=("mx.google.com; dmarc=fail header.from=energy.example",))
     await stand.keep()

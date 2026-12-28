@@ -40,6 +40,7 @@ ASKED = (
     "among them, counts once they chose. If they say it in words instead, call mail_keep again with the same id and "
     "number."
 )
+RECEIPT = " If it pays a bill, Klepa sees to that in a message of her own, so do not ask about it or mark the bill."
 BILL = (
     "Kept. Klepa's own message asks them with buttons whether this bill is theirs, so do not ask too. Only a press "
     "counts, no words. Until then do not plan it or remind of it."
@@ -167,10 +168,10 @@ class Keeper:
             return Said(BILL)
         if shared is None:
             self.whose.ask(str(row["id"]))
-            return Said(ASKED)
-        if shared and by_word:
+        elif shared and by_word:
             self._gave(row_id, file)
-        return Said(ALL if shared else MINE)
+        kept = ASKED if shared is None else ALL if shared else MINE
+        return Said(kept + (RECEIPT if kind == "receipt" else ""))
 
     def _answered(self, row: sqlite3.Row, says: str, by_word: bool, row_id: int, file: tuple[str, int]) -> Said:
         """One that waits: only the person's words settle it, whatever the model takes it for this time."""
