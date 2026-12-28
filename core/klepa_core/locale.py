@@ -842,7 +842,11 @@ class Locale:
     saying: tuple[str, ...] = ()  # #1031: words of a wish to forget that name nothing
     units: tuple[str, ...] = ()  # #1031: what a sum or a measure is counted in
     day_glue: tuple[str, ...] = ()  # #943: small words that stand before a day or an hour
-    weekdays: tuple[str, ...] = ()  # and more forms of the weekdays, the short ones too
+    weekdays: tuple[tuple[str, ...], ...] = ()  # and more forms of each weekday from Monday, the short ones too
+    today: tuple[str, ...] = ()  # #1209: a day by where it stands
+    tomorrow: tuple[str, ...] = ()
+    to: tuple[str, ...] = ()  # #1209: what joins the ends of a span of days
+    also: tuple[str, ...] = ()  # #1209: what joins two days
     pointing: tuple[str, ...] = ()  # #728: words that point at something
     birth: tuple[str, ...] = ()  # #680: how the words of a birthday begin
     short_names: tuple[str, ...] = ()  # #786: names that are one person's, each group in one line
@@ -1008,9 +1012,32 @@ def day_glue() -> frozenset[str]:
 @functools.cache
 def weekday_words() -> frozenset[str]:
     """#943: every locale's weekdays, in their forms and short."""
+    return frozenset(weekday_numbers())
+
+
+@functools.cache
+def weekday_numbers() -> dict[str, int]:
+    """#1209: each form of a weekday in every locale to its day, 0 for Monday (as `month_words`)."""
+    words: dict[str, int] = {}
+    for locale in (load_locale(code) for code in available_locales()):
+        named = [day.strip().lower() for day in locale.texts["week_weekdays"].split(",")]
+        forms = [[name] for name in named] if not locale.weekdays else [
+            [name, *more] for name, more in zip(named, locale.weekdays, strict=True)
+        ]  # fmt: skip
+        words.update((word, number) for number, those in enumerate(forms) for word in those)
+    return words
+
+
+@functools.cache
+def day_joins() -> dict[str, frozenset[str]]:
+    """#1209: every locale's words for "today" and "tomorrow", and what joins days: "to" a span, "and" two of them."""
     locales = [load_locale(code) for code in available_locales()]
-    named = {day.strip().lower() for locale in locales for day in locale.texts["week_weekdays"].split(",")}
-    return frozenset(named.union(*(locale.weekdays for locale in locales)))
+    return {
+        "today": frozenset(word for locale in locales for word in locale.today),
+        "tomorrow": frozenset(word for locale in locales for word in locale.tomorrow),
+        "to": frozenset(word for locale in locales for word in locale.to),
+        "and": frozenset(word for locale in locales for word in locale.also),
+    }
 
 
 @functools.cache
@@ -1116,8 +1143,19 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     if not isinstance(day_glue, list) or not all(is_text(word) and word == word.lower() for word in day_glue):
         raise fail("day_parts.before must be a list of lower-case words")
     weekdays = (raw.get("day_parts") or {}).get("weekdays") or []
-    if not isinstance(weekdays, list) or not all(is_text(word) and word == word.lower() for word in weekdays):
-        raise fail("day_parts.weekdays must be a list of lower-case words")
+    if (
+        not isinstance(weekdays, list)
+        or len(weekdays) not in (0, 7)
+        or not all(
+            isinstance(forms, list) and all(is_text(word) and word == word.lower() for word in forms)
+            for forms in weekdays
+        )
+    ):
+        raise fail("day_parts.weekdays must be seven lists of lower-case words, from Monday")
+    joining = {key: (raw.get("day_parts") or {}).get(key) or [] for key in ("today", "tomorrow", "to", "and")}
+    for key, some in joining.items():  # #1209
+        if not isinstance(some, list) or not all(is_text(word) and word == word.lower() for word in some):
+            raise fail(f"day_parts.{key} must be a list of lower-case words")
     progress = raw.get("progress") or {}
     for key, fields in PROGRESS_FIELDS.items():
         template = progress.get(key)
@@ -1206,7 +1244,11 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         own_words={key: tuple(words_of) for key, words_of in own.items()},
         day_parts=tuple(day_parts),
         day_glue=tuple(day_glue),
-        weekdays=tuple(weekdays),
+        weekdays=tuple(tuple(forms) for forms in weekdays),
+        today=tuple(joining["today"]),
+        tomorrow=tuple(joining["tomorrow"]),
+        to=tuple(joining["to"]),
+        also=tuple(joining["and"]),
         birth=tuple(birth),
         short_names=tuple(names.get("short") or []),
         name_endings={letter: tuple(those.split()) for letter, those in endings.items()},
