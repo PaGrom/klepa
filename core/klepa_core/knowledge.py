@@ -154,7 +154,9 @@ def _one_of_a_place(one: Said, other: Said, page: str) -> bool:
         return False
     mine, its = normalize(one.quote), normalize(other.quote)
     telling = (one.kind or "").startswith("date") or sum(ch.isdigit() for ch in one.value or "") >= TELLING_DIGITS
-    if mine == its or not telling or one.value is None:
+    if one.value is None or other.value is None:
+        return False
+    if mine == its or not telling:
         return mine == its
     text = normalize(page)
     shared = [
@@ -628,6 +630,9 @@ class Knowledge:
             if entity_id is not None and isinstance(source, RecordSource) and as_said.value is not None:
                 twins = self._same_of_the_page(source, space, as_said, str(entity or ""), current, reading)
             if twins and not reading:  # #1123: the paper was read before the answer: nothing new
+                self.conn.execute(  # and theirs too: no new text of the paper takes it away (`retire_extracted`)
+                    "UPDATE extraction_fact SET created = 0 WHERE fact_key = ?", (twins[0]["key"],)
+                )
                 return told("same", str(twins[0]["key"]), int(twins[0]["version"]))
             equal = current is not None and (
                 _value_key(current["field_value"], field_kind) == _value_key(field_value, field_kind)
@@ -669,7 +674,8 @@ class Knowledge:
             if isinstance(source, RecordSource) and not asked:  # who asks for just this has it, whatever was forgotten
                 read = Said(statement, quote, field_kind, field_value, repeat)
                 for gone in self._put_out(source.evidence_id, space):
-                    if _comes_back(Said(*gone[2:]), read, reading=reading):
+                    was = Said(*gone[2:])
+                    if _comes_back(was, read, reading=reading) or _one_of_a_place(was, read, source.text):
                         return told("forgotten", str(gone["key"]), int(gone["version"]))
             # rule 13: an older document never replaces a newer one's value (the final review's C2)
             if (
@@ -769,6 +775,7 @@ class Knowledge:
                     "UPDATE item SET fact_key = ?, fact_version = ? WHERE fact_key = ?", (key, version, twin["key"])
                 )
                 keeping.joined(self.conn, str(twin["key"]), key)
+                keeping.journalled(self.conn, self.journal)
             self.events.log("memory_joined", {"key": twin["key"], "into": key})
 
     def key_now(self, key: str) -> str:

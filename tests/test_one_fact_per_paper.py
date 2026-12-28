@@ -39,9 +39,9 @@ def talk(mem):  # noqa: F811
     return mem
 
 
-def said(mem, *facts, record="new", **more):  # noqa: F811
+def said(mem, *facts, record="new", run_id="run-1", **more):  # noqa: F811
     """The answer in the chat remembers these from the paper."""
-    return [call(mem, "remember", fact | {"record": record} | more) for fact in facts]
+    return [call(mem, "remember", fact | {"record": record} | more, run_id=run_id) for fact in facts]
 
 
 def read(mem, *facts, record="new", space="shared", number=1):  # noqa: F811
@@ -228,6 +228,52 @@ def test_a_forgotten_fact_of_the_answer_does_not_come_back_by_the_reading(talk):
     [done] = read(talk, READ)
     assert done["status"] == "forgotten"
     assert now(talk) == []
+
+
+@pytest.mark.parametrize("answer_first", [True, False])
+@pytest.mark.parametrize(("mine", "its"), [(SAID, READ), (SAID_DAY, READ_DAY)])
+def test_what_was_forgotten_does_not_come_back_by_the_answer(talk, answer_first, mine, its):
+    """Forgotten in the reading's words, it is known in the answer's: by the value and its place."""
+    if answer_first:
+        said(talk, mine)
+    [done] = read(talk, its)
+    if not answer_first:
+        said(talk, mine)
+    call(talk, "forget", {"item": done["fact"]})
+    turn(talk, OWNER, "run-2", "what does the paper say?", 11)
+    [again] = said(talk, mine, run_id="run-2")
+    assert again["status"] == "forgotten"
+    assert now(talk) == []
+
+
+def test_another_value_of_a_forgotten_ones_sentence_is_kept(talk):
+    [done] = read(talk, READ)
+    call(talk, "forget", {"item": done["fact"]})
+    [day] = said(talk, SAID_DAY | {"quote": "New passport number 550199. Valid until 20.12.2036."})
+    assert day["status"] == "remembered"
+
+
+def test_what_the_answer_found_known_is_not_taken_away_by_a_reading_of_new_text(talk):
+    read(talk, READ_DAY)
+    said(talk, SAID_DAY)
+    read(talk, READ, number=2)
+    assert sorted(now(talk)) == sorted(BOTH)
+
+
+def test_all_older_values_of_a_joined_fact_go_from_the_notes(talk):
+    """A thing doubled before: the answer's had an older value of its own, joined with the new one."""
+    old = {"statement": "The number is 550144", "quote": "Passport number 550144", "value": "550144"}
+    [first] = said(talk, SAID | old, record="old")
+    talk[0].conn.execute("UPDATE fact SET statement = 'as it was once' WHERE key = ?", (first["fact"][5:],))
+    read_document(talk[0], "mid", text="Passport number 550177")
+    mid = {"statement": "It is 550177", "quote": "Passport number 550177", "value": "550177"}
+    [known] = read(talk, READ | mid, record="mid")
+    talk[0].conn.execute("UPDATE evidence SET received_at = '2026-06-01T10:00:00Z' WHERE id = 'mid'")
+    assert said(talk, SAID)[0]["status"] == "updated"
+    assert read(talk, READ)[0]["fact"] == known["fact"]
+    words, values = Forgetting.said(talk[0].knowledge, {"item": known["fact"], "words": None})
+    assert "as it was once" in words
+    assert set(values) == {"550199", "550177", "550144"}
 
 
 def test_an_id_that_never_was_is_refused(talk):

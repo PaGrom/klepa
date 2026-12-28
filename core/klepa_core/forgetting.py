@@ -409,13 +409,18 @@ class Forgetting:
         if thing["words"] is not None:
             return str(thing["words"]), [str(thing["words"])]
         if kind == "fact":
-            rows = self.conn.execute(
-                # with what was joined to it (#1123): the notes may have it in those words
-                "SELECT statement AS said, field_value AS value, quote FROM fact WHERE key = :key OR (conflict_with "
-                "IS NULL AND superseded_by IN (SELECT id FROM fact WHERE key = :key)) "
-                "ORDER BY superseded_by IS NOT NULL, id DESC LIMIT :most",
-                {"key": ident, "most": VERSIONS},
+            joined = self.conn.execute(  # to it (#1123): the notes may have it in those words
+                "SELECT DISTINCT key FROM fact WHERE key != :key AND conflict_with IS NULL "
+                "AND superseded_by IN (SELECT id FROM fact WHERE key = :key) ORDER BY id DESC",
+                {"key": ident},
             ).fetchall()
+            rows = [
+                row for key in (ident, *(str(one["key"]) for one in joined)) for row in self.conn.execute(
+                    "SELECT statement AS said, field_value AS value, quote FROM fact WHERE key = ? "
+                    "ORDER BY superseded_by IS NOT NULL, version DESC LIMIT ?",
+                    (key, VERSIONS),
+                )
+            ]  # fmt: skip
         else:
             rows = self.conn.execute("SELECT value AS said, value, quote FROM habit WHERE id = ?", (ident,)).fetchall()
         texts = []
