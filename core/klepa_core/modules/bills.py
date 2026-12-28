@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta, tzinfo
 from pathlib import Path
 
-from .. import papers
+from .. import filing, papers
 from ..buttons import BILL_ACTION, callback_data
 from ..db import transaction
 from ..kept import day_word, names_day
@@ -46,6 +46,13 @@ class Bills:
         for row in self._rows("p.kind = 'bill' AND p.settled_at IS NULL AND p.refused_at IS NULL"):
             if row["person_id"] in self.whose.chats:
                 self._look(row, now)
+        for row in self._rows(
+            "p.held_at IS NOT NULL AND p.accepted_at IS NULL AND p.settled_at IS NOT NULL AND p.again_at IS NULL "
+            "AND e.state != 'deleted' AND NOT EXISTS (SELECT 1 FROM filing f WHERE f.evidence_id = p.evidence_id "
+            "AND f.state IN ('queued', 'running'))"
+        ):
+            if row["person_id"] in self.whose.chats:
+                self._ask_held(row, now)
         for row in self.conn.execute(  # Core stopped after they sent it in the chat, before it said so here
             "SELECT DISTINCT outbound_key FROM button_action WHERE used_at IS NULL AND substr(outbound_key, 1, ?) = ?",
             (len(BILL_ACTION), BILL_ACTION),
@@ -100,22 +107,14 @@ class Bills:
         return moment - first >= APART_SECONDS and now >= moment
 
     # ---- what they said yes to before --------------------------------------------------------------------------------
-    def _accepted(self, row: sqlite3.Row) -> dict[str, bool]:
-        """The accounts they pressed yes for in bills of this sender, and whether for all."""
-        rows = self.conn.execute(
-            "SELECT account, shared FROM mail_payee WHERE person_id = ? AND sender = ?",
-            (row["person_id"], row["sender"]),
-        ).fetchall()
-        return {str(one["account"]): bool(one["shared"]) for one in rows}
-
     def _of_a_series(self, row: sqlite3.Row, found: frozenset[str]) -> bool | None:
         """Whose the bills with all of these accounts are; None: it is no such bill, so they are asked."""
-        accepted = self._accepted(row)
+        accepted = _accepted(self.conn, row)
         whose = {accepted.get(account) for account in found}
         return next(iter(whose)) if len(whose) == 1 else None
 
     def _warning(self, row: sqlite3.Row, found: frozenset[str]) -> str | None:
-        accepted = self._accepted(row)
+        accepted = _accepted(self.conn, row)
         if not accepted or (found and found <= accepted.keys()):
             return None
         return "mail_bill_other_account" if found else "mail_bill_no_account"
@@ -126,28 +125,53 @@ class Bills:
         evidence_id, chat = str(row["evidence_id"]), self.whose.chats[str(row["person_id"])]
         asked = self._asks(row, text)
         with transaction(self.conn):
-            markup, ids = self._drawn(("all", "mine", "no"))
-            key = into or self._new_key(evidence_id)
+            choices = ("all", "mine", "no")
             if into is None:
                 for earlier in self._open(evidence_id):
                     self._disarm(earlier)
-                self.outbox.enqueue_text(key, chat, asked, reply_markup=markup)
+                self._send(evidence_id, chat, asked, choices, now)
             else:
-                self._rewrite(key, asked, markup)
-            self._arm(key, chat, evidence_id, ids, now)
+                markup, ids = self._drawn(choices)
+                self._rewrite(into, asked, markup)
+                self._arm(into, chat, evidence_id, ids, now)
             self.conn.execute(
                 "UPDATE mail_paper SET again_at = CASE WHEN asked_at IS NULL THEN again_at ELSE ?1 END, "
                 "asked_at = COALESCE(asked_at, ?1) WHERE evidence_id = ?2",
                 (now, evidence_id),
             )
 
+    def _ask_held(self, row: sqlite3.Row, now: float) -> None:
+        """Once: a paper kept as another kind has something to pay in it."""
+        evidence_id, text = str(row["evidence_id"]), self._text(str(row["evidence_id"])) or ""
+        found = accounts(text)
+        paper = self._until(row, text, self.whose.named(row))
+        head = self.locale.text("mail_held").format(paper=paper, sender=self.whose.sender(row))
+        warning = self._warning(row, found)
+        asked = [head, *([] if warning is None else [self.locale.text(warning)]), self.locale.text("mail_held_ask")]
+        with transaction(self.conn):
+            self._send(evidence_id, self.whose.chats[str(row["person_id"])], "\n\n".join(asked), ("yes", "stay"), now)
+            self.conn.execute(
+                "UPDATE mail_paper SET again_at = ?, payees = ? WHERE evidence_id = ?",
+                (now, json.dumps(sorted(found)), evidence_id),
+            )
+
+    def _send(self, evidence_id: str, chat: int, text: str, choices: tuple[str, ...], now: float) -> None:
+        key, (markup, ids) = self._new_key(evidence_id), self._drawn(choices)
+        self.outbox.enqueue_text(key, chat, text, reply_markup=markup)
+        self._arm(key, chat, evidence_id, ids, now)
+
+    def _until(self, row: sqlite3.Row, text: str | None, bill: str) -> str:
+        due, today = _due(row, text), datetime.fromtimestamp(self.clock(), self.zone).date()
+        if due is None:
+            return bill
+        day = day_word(self.locale, due, today, plain=True)
+        return self.locale.text("mail_bill_until").format(bill=bill, day=day)
+
     def _asks(self, row: sqlite3.Row, text: str | None) -> str:
-        words, today = self.locale.text, datetime.fromtimestamp(self.clock(), self.zone).date()
+        words = self.locale.text
         given = str(row["sum"] or "").strip()
         bill = given if text is not None and sum_in(text, given) else self.whose.named(row)
-        due = _due(row, text)
-        if due is not None:
-            bill = words("mail_bill_until").format(bill=bill, day=day_word(self.locale, due, today, plain=True))
+        bill = self._until(row, text, bill)
         warning = self._warning(row, frozenset() if text is None else accounts(text))
         head = words("mail_bill").format(bill=bill, sender=self.whose.sender(row))
         return "\n\n".join([head, *([] if warning is None else [words(warning)]), words("mail_bill_ask")])
@@ -213,10 +237,12 @@ class Bills:
         """False: it is no question of theirs, or it was answered before."""
         choice, _, evidence_id = str(button["action"]).removeprefix(BILL_ACTION).partition(":")
         row = next(iter(self._rows("p.evidence_id = ?", evidence_id)), None)
-        if row is None or person_id is None or row["person_id"] != person_id:
+        if row is None or person_id is None or row["person_id"] != person_id or button["used_at"] is not None:
             return False
         if choice == "back":
             return self._bring_back(row, str(button["outbound_key"]))
+        if choice in ("yes", "stay"):
+            return self._told_of_held(row, choice == "yes", str(button["outbound_key"]))
         if row["refused_at"] is not None or row["settled_at"] is not None:
             return False
         if choice in ("all", "mine"):
@@ -236,6 +262,22 @@ class Bills:
                 self.whose.spent(key)
                 self._rewrite(key, told.format(paper=self.whose.named(row)), None)
         self.whose.events.log("mail_paper_settled", {"evidence_id": evidence_id, "shared": shared, "how": how})
+        return True
+
+    def _told_of_held(self, row: sqlite3.Row, yes: bool, key: str) -> bool:
+        evidence_id, now = str(row["evidence_id"]), self.clock()
+        if row["held_at"] is None or row["accepted_at"] is not None or row["state"] == "deleted":
+            return False
+        with transaction(self.conn):
+            if yes:
+                self.conn.execute("UPDATE mail_paper SET accepted_at = ? WHERE evidence_id = ?", (now, evidence_id))
+                if row["sender"] is not None:
+                    self._knows(row, row["space_id"] == "shared", now)
+                filing.again(self.conn, evidence_id, now)
+            self.whose.spent(key)
+            told = self.locale.text(f"mail_held_told_{'yes' if yes else 'stay'}")
+            self._rewrite(key, told.format(paper=self.whose.named(row)), None)
+        self.whose.events.log("mail_held_answered", {"evidence_id": evidence_id, "yes": yes})
         return True
 
     def _knows(self, row: sqlite3.Row, shared: bool, now: float) -> None:
@@ -315,6 +357,21 @@ class Bills:
                 self.conn.execute("DELETE FROM thumb WHERE sha256 = ?", (digest,))
             papers.erase(self.conn, evidence_id)
         self.whose.events.log("mail_bill_erased", {"evidence_id": evidence_id})
+
+
+def _accepted(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, bool]:
+    """The accounts they pressed yes for in bills of this paper's sender, and whether for all."""
+    rows = conn.execute(
+        "SELECT account, shared FROM mail_payee WHERE person_id = ? AND sender = ?", (row["person_id"], row["sender"])
+    ).fetchall()
+    return {str(one["account"]): bool(one["shared"]) for one in rows}
+
+
+def is_of_a_series(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    """Of a `mail_paper`: it has accounts, and they said yes to all of them in bills of its sender."""
+    pages = conn.execute("SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (row["evidence_id"],))
+    found = accounts("\n".join(str(page["text"]) for page in pages.fetchall()))
+    return bool(found) and found <= _accepted(conn, row).keys()
 
 
 def _due(row: sqlite3.Row, text: str | None) -> date | None:

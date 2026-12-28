@@ -42,6 +42,24 @@ def waiting(record: str) -> str:
     return _WAITING.format(record=record)
 
 
+def held(record: str) -> str:
+    """In SQL: the record of that column is a paper of a mail whose filing found something to pay in it, and its person
+    did not say yes to that."""
+    return (
+        f"EXISTS (SELECT 1 FROM mail_paper h WHERE h.evidence_id = {record} AND h.held_at IS NOT NULL "
+        "AND h.accepted_at IS NULL)"
+    )
+
+
+def filed_again(conn: sqlite3.Connection, evidence_id: str) -> bool:
+    """Its filing began once before they said yes to what is to be paid in it: what that one added is there."""
+    found = conn.execute(
+        "SELECT 1 FROM mail_paper WHERE evidence_id = ? AND held_at IS NOT NULL AND accepted_at IS NOT NULL",
+        (evidence_id,),
+    )
+    return found.fetchone() is not None
+
+
 def waits(conn: sqlite3.Connection, evidence_id: str) -> bool:
     return bool(conn.execute(f"SELECT {waiting('?')}", (evidence_id,)).fetchone()[0])
 

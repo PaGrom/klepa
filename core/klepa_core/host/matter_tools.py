@@ -24,7 +24,7 @@ from ..filing import still_closed
 from ..kept import timeless
 from ..links.sent import ENTRY
 from ..locale import common_words
-from ..modules import whose
+from ..modules import bills, whose
 from ..notices import IN_CHAT_KINDS, MOVED, TOLD, added_by, dealt_with, moved, moving, not_as_told, stands
 from ..nudges import LEAD_DAYS
 from ..originals import stems
@@ -670,6 +670,7 @@ def _keeps_words(caller: Caller) -> None:
 
 
 def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    _asks_first(box, caller)
     recordings: list[tools.Recording | None] = []  # #1032: said once the matter is written
     answer = _matter_written(box, caller, params, recordings)
     for one in recordings:
@@ -1524,7 +1525,7 @@ def _made_before(
     """#1013: a silent filing makes a thing anew that the same paper gave once, for this very day and hour, and that is
     done or dropped, or that somebody changed since. For another hour of that day it may be one the paper was not read
     to give: the answer names what it gave, and `again` adds it."""
-    if caller.filing is None or caller.filing[3]:
+    if caller.filing is None or (caller.filing[3] and not papers.filed_again(box.conn, caller.filing[1])):
         return None
     on, at = "" if day is None else day.isoformat(), f"{clock.at:%H:%M}" if clock is not None and clock.exact else ""
     here = [one for one in matters.given_by(box.conn, caller.filing[1], text) if one.on(on, rule)]
@@ -1747,7 +1748,51 @@ def _no_day_in_text(caller: Caller, text: str, days: Collection[date | None], cl
         raise ToolRefused(TEXT_HOLDS_ITS_DAY.format(text=left))
 
 
+HELD = "It came by mail and asks to be paid: Klepa asks them first. Do nothing more with this record."
+
+
+def _asks_first(box: ToolBox, caller: Caller, params: dict[str, Any] | None = None) -> None:
+    """#986: a paper of a mail that was kept as another kind turns out to be a bill. Its filing adds or moves nothing
+    that is to be paid before its person pressed that it is theirs (bills.py); a flight or an appointment it does.
+    `params`: of a `plan`; without them only what follows on one that is held already is refused."""
+    if not _files_a_mail(box, caller):
+        return
+    assert caller.filing is not None
+    record = caller.filing[1]
+    row = box.conn.execute("SELECT * FROM mail_paper WHERE evidence_id = ?", (record,)).fetchone()
+    if row is not None and row["accepted_at"] is not None:
+        return
+    if row is None or row["held_at"] is None:
+        if params is None or not _to_be_paid(box, params):
+            return
+        if row is not None and bills.is_of_a_series(box.conn, row):
+            box.conn.execute("UPDATE mail_paper SET accepted_at = ? WHERE evidence_id = ?", (box.clock(), record))
+            return
+        period = params.get("period")
+        due = (period.get("due_on") if isinstance(period, dict) else None) or params.get("date")
+        box.conn.execute(
+            "UPDATE mail_paper SET held_at = ?, due_on = ? WHERE evidence_id = ?",
+            (box.clock(), None if due is None else str(due), record),
+        )
+    raise ToolRefused(HELD)
+
+
+def _to_be_paid(box: ToolBox, params: dict[str, Any]) -> bool:
+    if params.get("kind") == "due" or params.get("nudge") or params.get("period") is not None:
+        return True
+    if "id" not in params:
+        return False
+    item = _ident(params["id"], "i")
+    bill = box.conn.execute(
+        "SELECT 1 FROM item i WHERE i.id = ? AND (i.kind = 'due' OR i.nudge = 1 "
+        "OR EXISTS (SELECT 1 FROM due_period d WHERE d.item_id = i.id))",
+        (item,),
+    ).fetchone()
+    return bill is not None
+
+
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    _asks_first(box, caller, params)
     before = one_space.item_there(box, caller, params.get("id"))
     answer = _planned(box, caller, params)
     if _has_a_guess(answer.get("item", {})):

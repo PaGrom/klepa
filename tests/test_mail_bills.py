@@ -3,13 +3,13 @@ remind of only when its person pressed that it is theirs."""
 
 import json
 import time
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from helpers import OWNER
-from klepa_core import merge, papers, payments
+from klepa_core import filing, merge, papers, payments
 from klepa_core.events import EventLog
 from klepa_core.evidence import EvidenceStore
 from klepa_core.host.tools import Outside, ToolRefused
@@ -485,3 +485,188 @@ async def test_one_that_came_anew_is_not_brought_back_too(bench):
     await bench.bill()
     assert not bench.whose.pressed(back, "owner")
     assert bench.conn.execute("SELECT COUNT(*) FROM evidence WHERE state = 'stored'").fetchone()[0] == 1
+
+
+# ---- a bill that was kept as something else --------------------------------------------------------------------------
+LEASE = f"The rent of 42,00 EUR is paid each month, first by 28.12.2026, to {OLD}."
+RENT = {
+    "text": "pay the rent",
+    "date": "2026-12-28",
+    "repeat": {"kind": "monthly", "day": 28},
+    "kind": "due",
+    "nudge": True,
+}
+
+
+class Desk(Bench):
+    """The filing of a contract out of a mail."""
+
+    def __init__(self, fb, store, cfg, tmp_path):  # noqa: F811
+        super().__init__(store, cfg, tmp_path)
+        self.fb = fb
+
+    async def contract(self, words=LEASE, *, sender=SENDER, **more):
+        row, _ = await keep(
+            self.store, self.tmp_path, paper=papers.Paper(sender, "Homes", "Lease", "contract"), waits=False, **more
+        )
+        self.read(row, words)
+        self.extraction = filing_run(self.conn, row["id"])
+        self.conn.execute(
+            "INSERT INTO fact(key, version, space_id, statement, field_kind, field_value, quote, source_kind, "
+            "source_evidence_id, source_page, status, derived_under_external, created_by, created_at) VALUES "
+            "('k1', 1, ?, 'the rent', 'date', '2026-12-28', 'by 28.12.2026', 'record', ?, 1, 'extracted', 0, "
+            "'owner', 1)",
+            (row["space_id"], row["id"]),
+        )
+        return row
+
+    def does(self, tool, **params):
+        return fcall(self.fb, tool, params)
+
+    def held(self, tool, **params):
+        with pytest.raises(ToolRefused, match="Klepa asks them first"):
+            self.does(tool, **params)
+
+    def ends(self, state="done"):
+        self.conn.execute("UPDATE filing SET state = ?, ended_at = ?", (state, self.time))
+
+    def begins(self):
+        """It is filed again, in a turn of its own."""
+        self.conn.execute(
+            "UPDATE filing SET state = 'running', host_message_id = (SELECT host_message_id FROM host_run)"
+        )
+
+    def filing(self):
+        return tuple(self.conn.execute("SELECT state, fresh, said FROM filing").fetchone())
+
+    def items(self):
+        return [row["text"] for row in self.conn.execute("SELECT text FROM item ORDER BY id")]
+
+
+@pytest.fixture
+def desk(fb, core_db, tmp_path):  # noqa: F811
+    cfg, conn, _ = core_db
+    assert fb[0].conn is conn
+    cfg.incoming_dir.mkdir(mode=0o700, exist_ok=True)
+    one = EvidenceStore(conn, cfg.incoming_dir, cfg.documents_dir, KEY, cfg.timezone, EventLog(conn))
+    return Desk(fb, one, cfg, tmp_path)
+
+
+HELD_ASKS = (
+    "A paper from the mail has something to pay in it: contract \u201cTicket\u201d by 28 December\n"
+    f"From: {SENDER}\n\nShall I remind you of it?"
+)
+
+
+async def test_a_contract_that_bills_is_held_and_asked_about_once(desk):
+    row = await desk.contract()
+    desk.held("plan", **RENT)
+    for tool, params in (("plan", {"text": "sign it"}), ("matter", {"title": "Rent"})):
+        desk.held(tool, **params)
+    assert desk.items() == []
+    assert desk.asks() == []  # its filing is not over
+    desk.does("say_filed", line="Added the rent")
+    desk.ends()
+    assert desk.asks() == [HELD_ASKS]
+    assert desk.buttons() == ["Yes", "Do not remind"]
+    desk.time += 40 * 24 * HOUR
+    assert len(desk.asks()) == 1
+    assert not desk.press("yes", "member")
+    assert desk.press("yes")
+    assert not desk.press("stay")
+    assert desk.last() == "I will remind you: contract \u201cTicket\u201d"
+    assert desk.accepted() == [(OLD, 0)]
+    assert desk.filing() == ("queued", 1, None)
+    assert "who said that what is to be paid in it is theirs" in filing.filing_text(
+        desk.conn, desk.extraction, {}, date(2026, 12, 20), ZoneInfo("Europe/Berlin")
+    )
+    desk.begins()
+    assert desk.does("plan", **RENT)["status"] == "planned"
+    assert desk.record(row)["space_id"] == "personal:owner"
+
+
+async def test_do_not_remind_keeps_the_contract(desk):
+    row = await desk.contract()
+    desk.held("plan", **RENT)
+    desk.ends("failed")
+    desk.asks()
+    assert desk.press("stay")
+    assert not desk.press("yes")
+    assert desk.record(row)["state"] == "stored"
+    assert not desk.whose.muted("owner", SENDER)
+    assert desk.accepted() == []
+    desk.time += 40 * 24 * HOUR
+    assert len(desk.asks()) == 1
+    assert filing.catch_up(desk.conn, date(2026, 12, 20), desk.time) == 0
+    desk.conn.execute("DELETE FROM filing")
+    assert filing.catch_up(desk.conn, date(2026, 12, 20), desk.time) == 0
+    assert not filing.queue_for(desk.conn, desk.extraction, desk.time)
+
+
+async def test_yes_after_its_text_was_read_again(desk):
+    await desk.contract()
+    desk.held("plan", **RENT)
+    desk.ends()
+    desk.asks()
+    desk.conn.execute("DELETE FROM filing")
+    desk.time += 5 * 24 * HOUR
+    assert desk.press("yes")
+    assert desk.filing() == ("queued", 1, None)
+
+
+@pytest.mark.parametrize("words", ["another account", "no account"])
+async def test_a_held_one_says_of_another_account_too(desk, words):
+    desk.conn.execute("INSERT INTO mail_payee VALUES ('owner', ?, ?, 0, 1)", (SENDER, OLD))
+    await desk.contract(LEASE.replace(OLD, NEW if words == "another account" else "us"))
+    desk.held("plan", **RENT)
+    desk.ends()
+    [asked] = desk.asks()
+    assert ("not the one from before" in asked, "found no account" in asked) == (
+        words == "another account", words == "no account",
+    )  # fmt: skip
+
+
+async def test_a_paper_of_a_known_series_is_filed_unasked(desk):
+    desk.conn.execute("INSERT INTO mail_payee VALUES ('owner', ?, ?, 0, 1)", (SENDER, OLD))
+    await desk.contract()
+    assert desk.does("plan", **RENT)["status"] == "planned"
+    desk.ends()
+    assert desk.asks() == []
+
+
+async def test_a_flight_needs_no_question(desk):
+    await desk.contract("Your flight is on 28.12.2026")
+    done = desk.does("plan", text="Flight", date="2026-12-28", todo=False, kind="event")
+    assert done["status"] == "planned"
+    desk.ends()
+    assert desk.asks() == []
+
+
+async def test_what_was_added_before_the_refusal_is_not_added_twice(desk):
+    await desk.contract()
+    signing = {"text": "Meet the landlord", "date": "2027-02-02", "todo": False}
+    first = desk.does("plan", **signing)
+    desk.held("plan", **RENT)
+    desk.ends()
+    desk.asks()
+    assert desk.press("yes")
+    desk.begins()
+    desk.conn.execute("UPDATE item SET state = 'done' WHERE id = ?", (int(first["id"][1:]),))
+    desk.does("plan", **signing)
+    assert desk.items() == ["Meet the landlord"]
+
+
+async def test_a_mail_moves_no_bill_that_is_there(desk):
+    turn(desk.fb, OWNER, "run-9", "the rent is monthly", 90)
+    bill = call(desk.fb, "plan", RENT | {"date": "2027-02-28"}, run_id="run-9")["id"]
+    before = [tuple(row) for row in desk.conn.execute("SELECT * FROM due_period")]
+    await desk.contract()
+    desk.held("plan", id=bill, date="2027-03-28")
+    assert [tuple(row) for row in desk.conn.execute("SELECT * FROM due_period")] == before
+    assert desk.conn.execute("SELECT on_date FROM item").fetchone()[0] == "2027-02-28"
+
+
+async def test_a_paper_sent_in_the_chat_is_never_held(desk):
+    row = await desk.contract()
+    desk.conn.execute("UPDATE evidence SET channel = 'telegram' WHERE id = ?", (row["id"],))
+    assert desk.does("plan", **RENT)["status"] == "planned"
