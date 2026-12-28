@@ -240,16 +240,22 @@ async def test_a_first_bill_is_asked_about(bench):
 
 
 @pytest.mark.parametrize(("money", "due", "shown"), [
-    ("43 EUR", "2026-12-28", "bill \u201cTicket\u201d by 28 December"),
-    ("42 EUR now www.pay.example", "2026-12-28", "bill \u201cTicket\u201d by 28 December"),
-    ("42", "2026-12-28", "bill \u201cTicket\u201d by 28 December"),
+    ("43 EUR", "2026-12-28", "\u201cTicket\u201d by 28 December"),
+    ("42 EUR now www.pay.example", "2026-12-28", "\u201cTicket\u201d by 28 December"),
+    ("42", "2026-12-28", "\u201cTicket\u201d by 28 December"),
     ("42 EUR", "2026-12-29", "42 EUR"),
     ("42 EUR", "soon", "42 EUR"),
-    (None, None, "bill \u201cTicket\u201d"),
+    (None, None, "\u201cTicket\u201d"),
 ])  # fmt: skip
 async def test_only_what_the_paper_says_is_shown(bench, money, due, shown):
     await bench.bill(money=money, due=due)
     assert bench.asks()[0].startswith(f"Bill from the mail: {shown}\nFrom:")
+
+
+async def test_a_file_with_no_name(bench):
+    row = await bench.bill(money=None, due=None)
+    bench.conn.execute("UPDATE evidence SET original_name = '.pdf' WHERE id = ?", (row["id"],))
+    assert bench.asks()[0].startswith("Bill from the mail: no name\nFrom:")
 
 
 async def test_it_waits_until_the_paper_is_read(bench):
@@ -258,7 +264,7 @@ async def test_it_waits_until_the_paper_is_read(bench):
     bench.time += 599
     assert bench.asks() == []
     bench.time += 1
-    assert bench.asks()[0].startswith("Bill from the mail: bill \u201cTicket\u201d\nFrom:")
+    assert bench.asks()[0].startswith("Bill from the mail: \u201cTicket\u201d\nFrom:")
     bench.conn.execute("UPDATE job SET state = 'done'")
     bench.read(row, WORDS)
     assert len(bench.asks()) == 1  # nothing in it that they would have to know
@@ -353,7 +359,7 @@ async def test_nobody_else_presses(bench, person):
     [
         (WORDS.replace(OLD, NEW), "The account to pay to is not the one from before."),
         (WORDS + f" Or to {NEW}", "The account to pay to is not the one from before."),
-        (WORDS.replace(OLD, "our account"), "I found no account to pay to in it"),
+        (WORDS.replace(OLD, "our account"), "The paper does not say which account to pay to"),
     ],
 )
 async def test_another_account_is_said(bench, words, warning):
@@ -687,7 +693,7 @@ async def test_a_held_one_says_of_another_account_too(desk, words):
     desk.held("plan", **RENT)
     desk.ends()
     [asked] = desk.asks()
-    assert ("not the one from before" in asked, "found no account" in asked) == (
+    assert ("not the one from before" in asked, "does not say which account" in asked) == (
         words == "another account", words == "no account",
     )  # fmt: skip
 

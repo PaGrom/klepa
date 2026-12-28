@@ -20,7 +20,7 @@ from ..kept import day_word, names_day
 from ..payments import sum_in
 from ..processing.jobs import Jobs
 from .payees import accounts
-from .whose import BUTTON_SECONDS, Whose
+from .whose import BUTTON_SECONDS, Whose, named
 
 TEXT_SECONDS = 600.0  # then the question goes without what the paper says
 DAY = 86_400.0
@@ -154,7 +154,10 @@ class Bills:
     def _asks(self, row: sqlite3.Row, text: str | None) -> str:
         words = self.locale.text
         given = str(row["sum"] or "").strip()
-        bill = given if text is not None and sum_in(text, given) else self.whose.named(row)
+        name = named(str(row["original_name"] or ""))  # alone, for the line says already that it is a bill
+        bill = words("mail_bill_named").format(name=name) if name else words("mail_bill_nameless")
+        if text is not None and sum_in(text, given):
+            bill = given
         bill = self._until(row, text, bill)
         warning = self._warning(row, None if text is None else accounts(text))
         head = words("mail_bill").format(bill=bill, sender=self.whose.sender(row))

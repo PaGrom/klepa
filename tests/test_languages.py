@@ -1755,20 +1755,20 @@ def test_whose_a_paper_of_a_mail_is(code, question, buttons, told):
     [
         (
             "ru",
-            "Счёт из почты: 42 EUR до 28 декабря\nОт кого: a@b.example|Номер счёта для оплаты не тот, что раньше. "
-            "Проверь его, прежде чем платить.|Ты его ждёшь?",
+            "Счёт из почты: 42 EUR до 28 декабря\nОт кого: a@b.example|Деньги просят перевести на другой счёт, "
+            "не на тот, что раньше. Проверь его, прежде чем платить.|Ты его ждёшь?",
             "Да, для всех|Да, только мне|Не мой|Вернуть|Да|Не напоминать",
         ),
         (
             "uk",
-            "Рахунок з пошти: 42 EUR до 28 грудня\nВід кого: a@b.example|Номер рахунку для оплати не той, що раніше. "
-            "Перевір його, перш ніж платити.|Ти його чекаєш?",
+            "Рахунок з пошти: 42 EUR до 28 грудня\nВід кого: a@b.example|Гроші просять переказати на інший рахунок, "
+            "не на той, що раніше. Перевір його, перш ніж платити.|Ти його чекаєш?",
             "Так, для всіх|Так, лише мені|Не мій|Повернути|Так|Не нагадувати",
         ),
         (
             "sr",
-            "Račun iz pošte: 42 EUR do 28. decembra\nOd koga: a@b.example|Broj računa za uplatu nije isti kao ranije. "
-            "Proveri ga pre nego što platiš.|Da li ga očekuješ?",
+            "Račun iz pošte: 42 EUR do 28. decembra\nOd koga: a@b.example|Traže da se novac uplati na drugi račun, "
+            "a ne na onaj od ranije. Proveri ga pre nego što platiš.|Da li ga očekuješ?",
             "Da, za sve|Da, samo za mene|Nije moj|Vrati|Da|Ne podsećaj",
         ),
     ],
