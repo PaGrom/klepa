@@ -298,6 +298,10 @@ link the record to its thing instead. A cancelled item was declined: never make 
 - A bill is one repeating item, never one a month: kind due, its repeat by the usual due day, nudge true, its period \
 (due_on, and a label such as the month) and no remind; Core reminds it until paid. A bill already there: plan with \
 its id and this record's period only; another due day for that period is its due_on.
+- Money that the bank or the payee takes by itself (the bank's own fee, a direct debit, a card on file, "will be \
+charged") is nothing to pay: no item, bill, period or reminder for it, nor for having enough on the account; what is \
+there for it stays as it is. Where {say_filed} names it, it says who takes it and when. What they must send, order or \
+allow themselves, and a paper that does not say how it is paid, is a bill as above.
 - A travel ticket (plane, train, bus) is about who travels; name them in the text. It is guests' when the words say \
 so, or, when they do not say whose it is, when it names travellers and none could be of the family (children and \
 relatives are; a name may stand in full or in another alphabet): one event for their arrival, the last on the way \
