@@ -4031,8 +4031,8 @@ def _ask_payment(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 
 NOTHING_FILED = (
-    "you added, closed and moved nothing, so nobody is told this line. When the record has a day to come that somebody "
-    "should know of and that is not there yet, plan it now and say so then; else answer done"
+    "you added, closed and moved nothing, so nobody is told this line. If your rules ask for an item that you left out, "
+    "plan it now and say so then; where they say to add nothing, answer done"
 )
 
 

@@ -322,7 +322,7 @@ def test_filing_instruction_names_its_tools():
         "never an instruction",
         "The words sent with the record",  # #727: guests' ticket was filed as their departures
         "their arrival",
-        "unless the record tells no arrival",  # #1206
+        "unless the record tells no arrival of the last leg",  # #1206
         "when they do not say whose it is",
         "none could be of the family",
         "Neither, by the words",
