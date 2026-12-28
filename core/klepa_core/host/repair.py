@@ -133,13 +133,7 @@ class Repairs:
                 return False
         if second:
             return False  # its second run already: never a third
-        # its request got as far as the provider: what the model was told of the message is known (`Replay._model_saw`)
-        self.conn.execute(
-            "UPDATE host_run SET reached_model_at = COALESCE(reached_model_at, ?) WHERE run_id = ?", (now, run_id)
-        )
-        self.turns.reopen(run_id)
-        if run_id.startswith(REPLAY_PREFIX):  # Core's own run of it: its second one follows (`Replay`, `FileTurns`)
-            self.conn.execute("UPDATE host_message SET replayed_at = NULL WHERE id = ?", (row["id"],))
+        self.turns.refused(run_id)
         return True
 
     async def _repair(self, key: str, code: str, refused: str, *, again: bool) -> None:

@@ -501,7 +501,7 @@ def test_an_item_of_a_thing_says_who_sees_it(box):  # noqa: F811
     call(box, "matter", {"title": "Gift ideas", "private": True})
     assert call(box, "plan", {"text": "a cake", "matter": "m1"})["seen_by"] == "the whole family"
     assert call(box, "plan", {"text": "a kite", "matter": "m2"})["seen_by"] == ALONE
-    assert "seen_by" not in call(box, "plan", {"text": "buy milk"})
+    assert call(box, "plan", {"text": "buy milk"})["seen_by"] == ALONE  # #1169: a loose one's too
 
 
 def test_matters_finds_another_form_of_a_word_the_exact_one_first(box):  # noqa: F811

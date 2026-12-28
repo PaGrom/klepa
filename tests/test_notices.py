@@ -1343,6 +1343,15 @@ def test_a_document_that_could_not_be_filed_is_told_once(scene, at):
     assert scene.notices.unfiled() == 0
 
 
+def test_a_paper_out_of_a_mail_that_could_not_be_filed_answers_no_message(scene):
+    """#986: none brought it, so there is none to answer."""
+    record = failed(scene, at="filing")
+    scene.conn.execute("UPDATE evidence SET channel = 'mail', chat_id = 0, message_id = 0 WHERE id = ?", (record,))
+    assert scene.notices.unfiled() == 1
+    [row] = scene.conn.execute("SELECT payload FROM outbound").fetchall()
+    assert json.loads(row["payload"])["reply_to"] is None
+
+
 def test_an_album_that_failed_together_is_one_line_under_its_first_photo(scene):
     for n in range(10):
         failed(scene, name=None, reader="image", at="reading", ended=NOW - 400 + n * 10)

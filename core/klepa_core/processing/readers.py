@@ -29,7 +29,8 @@ from pathlib import Path
 from typing import BinaryIO, Protocol
 
 from ..config import ProcessingConfig
-from .sandbox import Result, open_written
+from .checked import Unwanted, kind_of
+from .sandbox import ProcessingStopped, Result, open_written
 
 MAX_AUDIO_SECONDS = 30 * 60  # a longer recording is transcribed up to here
 MAX_IMAGE_PIXELS = 100_000_000  # a photo or a scanned page larger than this is not unpacked (spec 8)
@@ -227,6 +228,26 @@ def fragments(text: str, size: int = FRAGMENT_CHARS) -> list[str]:
     return pieces
 
 
+LOOK_SECONDS = 15.0  # for a look into a file that may be kept
+KEPT_ENDINGS = frozenset(
+    [
+        ".pdf",
+        ".docx",
+        ".xlsx",
+        ".odt",
+        ".ods",
+        ".txt",
+        ".csv",
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".heic",
+        ".heif",
+        ".webp",
+        ".tif",
+        ".tiff",
+    ]
+)
 TEXT_CUT = f"the text was cut at {MAX_TEXT_BYTES // 1_000_000} MB"
 
 
@@ -276,6 +297,42 @@ class Readers:
         if kind not in readers:
             raise ReaderFailed(f"no reader for {kind}")
         return await readers[kind](copy, job)
+
+    async def keepable(self, path: Path, name: str, job: Path) -> tuple[str, str]:
+        """#986: what a file of a mail is, and its ending, when a copy of it may lie in the family's documents, where a
+        person opens it: Unwanted when not. This is stricter than what is read for one answer, since our readers run
+        nothing that is in a file and the person's programs may. What cannot be looked into is not kept."""
+        kind, ending = await asyncio.to_thread(kind_of, path, name)
+        if ending in (".doc", ".rtf"):
+            raise Unwanted("old_format")
+        if ending not in KEPT_ENDINGS:
+            raise Unwanted("unknown")
+        if kind in ("text", "image"):
+            return kind, ending
+        copy = job / f"look{ending}"
+        await asyncio.to_thread(shutil.copyfile, path, copy)
+        try:
+            if await (self._pdf_acts(copy, job) if kind == "pdf" else self._office_acts(copy, job)):
+                raise Unwanted("active")
+        except ReaderFailed as failed:
+            raise Unwanted("password" if failed.reason == "password" else "unreadable") from None
+        except (ReaderMissing, ProcessingStopped):
+            raise Unwanted("unreadable") from None
+        finally:
+            copy.unlink(missing_ok=True)
+        return kind, ending
+
+    async def _pdf_acts(self, copy: Path, job: Path) -> bool:
+        # told of no pages it looks at the first one alone; "Encrypted" is said of one that may only not be printed too
+        said = (await self._step([self.processing.pdfinfo, "-f", 1, "-l", 99999, copy], job, LOOK_SECONDS)).stdout
+        found = re.search(r"^JavaScript:\s*(yes|no)\s*$", said, re.MULTILINE)
+        if found is None:
+            raise ReaderFailed("pdfinfo did not say whether it holds a program")
+        return found[1] == "yes"
+
+    async def _office_acts(self, copy: Path, job: Path) -> bool:
+        argv = [sys.executable, "-I", "-m", "klepa_core.processing.office_look", copy]
+        return (await self._step(argv, job, LOOK_SECONDS, name="office_look")).stdout.strip() != "still"
 
     async def _step(
         self,

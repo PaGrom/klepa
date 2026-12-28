@@ -1251,6 +1251,11 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
 
 At the Mac, that Klepa's own `klepa upgrade (--config C | --instance NAME) [--to X]` does the same. It moves an installed Klepa to
 a newer release (the installer design, section 6).
+- **Not while the model's usage limit is used up (#1164).** First the running gateway is asked how much of the
+  account's limits is used (`usage.status`, no turn of the model; an answer more than two minutes old is asked for again). A used-up one ends the upgrade there: nothing is
+  built or stopped, and the owner reads until when, in the output, the log and the service chat, also after the button.
+  When it cannot be told the upgrade goes on, and a limit that runs out in the middle of it does not fail the start
+  gate.
 - **Building.** The new version goes into a venv of its own beside the current one. That release's `install.sh
   --build-venv` builds it, with the uv and build tools that release pins. The script is run only after its SHA-256
   matches the release's `SHA256SUMS`.
@@ -1599,7 +1604,7 @@ flowchart LR
 - `heartbeat`, every 5 seconds, carries the policy the host runs with, the plugin's hash, its registrations, the model and the runtime;
 - `dispatch` comes from `before_dispatch`: every message OpenClaw read, before anything else happens to it. Core answers whether it is handled or goes on to a turn. `press` brings a button pressed, and `spooled` a message Core missed;
 - `prompt_built` comes from `before_prompt_build`. Core answers with its instruction, the tools the turn may use (none for the probes) and the text a person reads when the model fails;
-- `turn_start` comes from `before_agent_run`. A turn is registered only when it answers an open message of that person's chat, and only after `before_prompt_build` ran for that run, so the prompt carries Core's instruction. Which message it answers is told under [A person's message](#a-persons-message). A registered turn reaches the model; in HOLD and STOPPED it is blocked with the hold text. A message is taken only by a live turn of the same boot: after a crash, the new process's run of the turn takes it (scenario 32);
+- `turn_start` comes from `before_agent_run`. A turn is registered only when it answers an open message of that person's chat, and only after `before_prompt_build` ran for that run, so the prompt carries Core's instruction. Which message it answers is told under [A person's message](#a-persons-message). A registered turn reaches the model; in HOLD and STOPPED it is blocked with the hold text, and while the usage limit is used up with none (Core tells the person itself, #1164). A message is taken only by a live turn of the same boot: after a crash, the new process's run of the turn takes it (scenario 32);
 - `turn_reply` reports how a turn that reached the model replied: with the model's answer, or with OpenClaw's report of the model's error; `turn_end` how the run ended, `turn_sent` whether Telegram took its reply, and `send_cancelled` a text the plugin kept from leaving;
 - `GET /v1/tools` and `POST /v1/tool` serve the MCP server of the adapter's package, which has no key: a call's authority is the signature inside it (see [Core's tools](#cores-tools)).
 
@@ -1778,6 +1783,8 @@ sequenceDiagram
     G-->>C: the RPC's answer (ok, or the error's status), within 150 s
     alt ok
         C->>C: RUNNING: the token file, channels.start
+    else the account's usage limit is used up
+        C->>C: RUNNING, and people's turns wait until it is back (#1164)
     else auth
         C->>C: STOPPED, owner told to log in again
     else silent after one more try (30 s later)
@@ -1788,6 +1795,7 @@ sequenceDiagram
 ```
 - **STARTING.** The gateway runs but gets no messages and sends nothing until it passes the start gate: a full heartbeat within 60 seconds (the spec's 30 cut healthy gateways off on a busy Mac, #554), the gateway ready, and two probes. A gateway that is still coming up is waited for (#840, below). The probes are runs Core starts itself, each on a session of its own. For the first, the adapter must report `before_prompt_build` and `before_agent_run`, and Core's block must end the turn there, without the model. Hooks without `allowConversationAccess` never report, so such a host never gets messages. The second probe goes to the model, through the egress proxy. A token the model refuses stops the gateway at once, and the owner is told to log in again and press Resume, before a person's question meets it. OpenClaw itself retries a busy provider for about 80 seconds within a turn, so the probe waits up to 150 seconds, and a model that erred otherwise or stayed silent is asked once more after 30 seconds. If it still errs, the host runs anyway and the owner gets one alert: people get Core's apology for each message until the provider answers again, without waiting for anyone. If it stays silent, the gateway stops, because a person would meet silence.
 - **RUNNING.** The host gets messages. A new `boot_id`, or a new gateway process that Core sees in launchd before its first heartbeat, means the gateway restarted; it passes the gate again, without alerts. The first probe of a gateway that replaces another waits up to 150 seconds; a first start waits 60.
+- **The usage limit is used up (#1164).** No state, and no failure: the provider's word for it proves that the way to the model works, so the start gate passes at once. See [below](#the-accounts-usage-limit-is-used-up).
 - **HOLD.** Three minutes without a heartbeat, or the owner's Pause. No turn starts and turns are blocked. While the owner has paused Klepa, the channel stays open: Core keeps receiving messages and files, and people get a fixed reply, once for what waits in a chat (a message that waits through a second hold is not told again), again only when a new message comes, and at most once per ten minutes per chat (#418). While the adapter is silent the channel is closed: new messages wait at Telegram, and the fixed reply goes only for what Core already had. A turn already running refuses every tool call ("Klepa is paused"), so nothing it asked for goes out.
 - **STOPPED.** A failed check: the start gate, or a heartbeat that stops matching. The channel is closed, and messages wait at Telegram, for up to a day.
 
@@ -1875,6 +1883,49 @@ stateDiagram-v2
 ```
 
 The service bot's line names the state. Resume passes the start gate again.
+
+#### The account's usage limit is used up
+
+A plan's limit comes back by itself, so it stops nothing and asks nobody to press anything (`host/limits.py`, #1164).
+Core reads it from the provider's own words, mostly with the minutes that are left ("usage limit ... Try again in ~74
+min."): in the start gate's model probe, and in the end of any run, a person's or a background job's
+(`limit_seconds` of the plugin's `turn_refused`, `turn_reply` and `turn_end`). The provider's own code decides
+(`usage_limit_reached`), for OpenClaw words any 429 of ChatGPT's as a used-up limit, a busy one too. Without that code
+only a wait of five minutes or more counts. An unpaid account is no such limit: it does not come back by itself.
+
+```mermaid
+sequenceDiagram
+    participant P as member
+    participant O as owner
+    participant C as Core
+    participant M as model provider
+    C->>M: the start gate's probe, or somebody's turn
+    M-->>C: usage limit used up, ~74 min left
+    C->>O: once: until when, and that there is nothing to do
+    P->>C: a message or a file
+    C->>C: kept: its turn is blocked, its row stays open
+    C->>P: once: until when, and that the answer comes then
+    loop when it ends, every 15 minutes before, every 5 after
+        C->>M: the model probe again
+    end
+    M-->>C: an answer
+    C->>C: the time is given back, as after Resume
+    C->>P: the answers, without writing again
+```
+
+- **Meanwhile** the gateway is `RUNNING` and its channel open; Core's own reminders go, in the template's words. The
+  replay, the file turns, the ledger of lost messages and the silence alert stand still (`Supervisor.answers`), so
+  nobody is told that a message was lost. No background work begins either (`Reader.limited`).
+- **Who is told.** Each person who waits, once, by Core itself; again only when the end moves by more than a quarter of
+  an hour, also after a restart of Core (`limited_until` and `limited_told` in `host_setting`). The turn that meets the limit first leaves no words of failure: its message is opened again. One that has met
+  it in Core's second run too is told as failed, as ever.
+- **Longer than a day.** What waited for more than a day is not answered any more (`host/skipped.py`), so whoever writes
+  that early is asked to write again after the end.
+- **When it is over.** When the model answers a look, or refuses the sign-in or the model itself, which is the owner's
+  to mend. A look that ends without a word of the limit ends nothing: what waits would be run in vain, and its second
+  try is the last. An hour after the told end it does, and then people's turns tell what else is wrong.
+- **A new Core** asks in its start gate whether the limit is still used up. Since when is kept (`limited_since` in
+  `host_setting`), so the time is given back however often Core started meanwhile.
 
 ### How OpenClaw reads the family bot
 
@@ -3639,7 +3690,7 @@ flowchart LR
     D --> A["the answer, with the button back"]
 ```
 
-- **The model decides nothing.** `modules_card` only sends the card, once for a message of the owner's. No other member has the tool, and a letter that made the model call it would bring a card and no change.
+- **The model decides nothing.** `modules_card` only sends the card, once for a message of the owner's. The tool's answer names what the card offers to add. No other member has the tool: one without links is told, when they ask for it, that the owner can turn it on (`not_theirs`, #1168). A letter that made the model call it would bring a card and no change.
 - **The button «Modules» is not spent by its own press** ([the list](#the-rules)). On an ordinary status message it goes with the others when Status or Pause is pressed there, and the answer brings a new one. It stands wherever Core has a host, and not in the HOLD of a restore; the links are in its list only where Core reads links at all. A pinned card without it, or with the older button «Links», gets it by itself. A press that Core was stopped at before it was done changes nothing and is not answered: the card shows how it stands. A button of an old card does what it says, on or off, whatever has changed since.
 - **The command** `klepa module on links --person WHO` does the same, and its answer carries the card.
 
@@ -3801,7 +3852,7 @@ flowchart LR
     ST --> HB
     M[model] -->|signed call| TL --> HB
     HB --> BI
-    subgraph box["sandbox-exec: one process for each module and person"]
+    subgraph box["sandbox-exec: one process for each module, person and account"]
         MP["the module's MCP server<br>Core's Python"]
     end
     HB <-->|stdin, stdout| MP
@@ -3812,6 +3863,8 @@ flowchart LR
 **An entry of Core's own.** `links` (#737) stands among the modules and has no folder, no process and no row in `module`: `modules/builtin.py` declares it, `module_builtin_person` (schema 60) says who has it, and Core answers its calls itself, so its answers are no outside text. It is offered only where the sandbox works and Core answers for it; it counts in the same 10,000 tokens, and no module may take its name. There is no command yet that gives it to anybody.
 
 **One tool for all.** Every member's agent has `klepa__module {tool, args}` always, so installing a module or turning one on restarts nothing. What a person has is said in their turn's instruction, one line a tool, after Core's. All of it, with Core's tools and web search, stays within the person's 10,000 tokens: an install or a turning on that would pass them is refused, and the card says by how much.
+
+**Told when it is of use.** The 10,000 tokens are short, so a prompt holds only what the model must know before it calls anything. Three things come with an answer instead, as Core's words above the outside text (`ModuleHub._next`): the tools a manifest gives a `told_with` (`mail_file`, with what `mail_read` found), Core's own `mail_keep`, and what a refusal says for itself. That what a module returns is data stands in Core's instruction and above each answer, so not a third time among the modules. Before a module's own error Core says not to guess. An account's name is shown with at most 32 characters; the shortened one works as `account` too, unless two look alike.
 
 ```mermaid
 sequenceDiagram
@@ -3885,6 +3938,52 @@ sequenceDiagram
 - **How the module gets it:** in its environment (`KLEPA_ADDRESS`, `KLEPA_APP_PASSWORD`), for that person's process only. It is not started with it: Core writes it as the first line of the process's stdin, and a few lines of Core's put it into the environment before the module's file runs. So it stands in no list of processes.
 - **When it ends:** the person asks to unlink, the module is turned off or removed, or the service refuses the sign-in later: then Core deletes the file, and Klepa tells the person and offers to link again. The app password itself lives on at Google or Yandex until the person deletes it there. Core cannot do that, so the answer to `<id>_unlink` has Klepa remind them, and say where. It matters for the known limit above too: once deleted at the service, bytes left in OpenClaw's database open nothing.
 
+### Several accounts of one person
+
+Code: `klepa_core/modules/accounts.py`, `several.py`, `_which` and `_from_all` in `hub.py` (#1173). A person may link up to five accounts to a module whose manifest says `several = true`, as `mail` does. Each has a number and is known to the person by its address.
+
+```mermaid
+flowchart LR
+    P["a person's call:<br>mail_search {text}"] --> H{"Core: which account?"}
+    H -->|"an id, 2-11.345"| A2["account 2"]
+    H -->|"account: an address"| A1["that one"]
+    H -->|"neither"| ALL["all, at the same time"]
+    A1 & A2 & ALL --> PR["for each account a process,<br>a sandbox and one server"]
+    PR --> M["one answer: a part for each account,<br>ids with their account's number"]
+```
+
+- **Numbers.** What was linked first is number 1, in `keys/modules/<id>/<person>.json` as ever; further ones are `<person>.<n>.json`, with a data folder of their own. A number that worked once is not given again, so an id from an old talk never leads into another mailbox. `module_account` (schema 66) has a row for each; no address and no secret stands there.
+- **Linking.** `<id>_link` stays on offer while there is room. The wait keeps the number its password was stored under, so a password sent twice, or one that is refused, concerns that account alone. An account that is linked already is not linked again.
+- **Calling.** Core puts the number before each id of an answer (not for number 1) and takes it away before the module sees it. Each account is asked with a call's 20 seconds. One that fails or is refused says so in its part, and the others answer. They share the length of one answer and one row of the log.
+- **What the module knows:** its own account, and nothing of the others. The model is told the addresses in the person's own turn; the owner's list of modules says only how many ("Anna (2 accounts)").
+- **A further file without a row** is of a try that Core's stop cut off, or of a database set back by a rollback or a restore. Core deletes it at its start, and after a try that was cut off asks for the password again.
+- **After a rollback** an older Core sees number 1 alone. It does not run mail 0.4.0, which needs this interface, so mail is off there until the owner adds the older version again; what is linked stays. If the database was not set back with it, a further mailbox that was not unlinked before is there again after the next upgrade.
+
+### What is new
+
+`mail_search {new: true}` gives what came since the person was last told (#1174). Each account has a mark: the last id and when.
+
+```mermaid
+sequenceDiagram
+    participant M as Model
+    participant C as Core
+    participant S as Mail module
+    participant T as Telegram
+    M->>C: mail_search {new: true}
+    C->>S: search {new: true}, _meta: after 11.340, asked_at, room
+    S-->>C: the newest, new: 7, newest: 11.352
+    Note over C: 11.352 is only pending
+    C-->>M: "New since Saturday 19:40: 7." and the mails
+    M->>T: the answer
+    T-->>C: it has arrived
+    Note over C: now 11.352 is the mark
+```
+
+- **The mark moves only when the model's own answer has reached the chat**, and was said after the call. Not with a turn that failed, words of failure, or a "one moment" from before. So at worst a mail is told twice, never missed. A part that was cut moves nothing.
+- **Never asked before**, or a mailbox that was numbered anew: the last 24 hours, or the time since they asked.
+- **Not new:** drafts and what they sent themselves, which Gmail keeps in the same folder. A mail with `List-Unsubscribe` is marked as a newsletter.
+- **For Core itself** `ModuleHub.news` gives the counts of each account, with no word of a mail. It moves no mark, and leaves out an account that is in use.
+
 ### The server of a mailbox
 
 A mailbox may be anywhere, so its server cannot stand in a manifest (#880). A module that says `server = "imap"` has Core find it (`klepa_core/modules/mailserver.py`), and the person confirm it. Their press is the permission: for that address and that server, for their own process of the module only.
@@ -3949,7 +4048,7 @@ flowchart TD
 
 ### Mail
 
-`mail_search` finds mails by words, sender, day and unread; `mail_read` reads one, in parts of 10,000 characters. Nothing in the mailbox changes: the folder is opened with `EXAMINE`, so a mail Klepa read stays unread. `mail_file` gives the text of one attachment ([below](#files-in-a-mail)).
+`mail_search` finds mails by words, sender, day and unread, or [what is new](#what-is-new); `mail_read` reads one, in parts of 10,000 characters. Nothing in the mailbox changes: the folder is opened with `EXAMINE`, so a mail Klepa read stays unread. `mail_file` gives the text of one attachment ([below](#files-in-a-mail)).
 
 IMAP is no HTTP, so the module reaches its server by a port of Core's on this Mac (`klepa_core/modules/forward.py`), which leads to the server the person confirmed and nowhere else. At Gmail it reads all mail, elsewhere the inbox. The connection is encrypted from the module to the mail service: the forwarder sees no word of it.
 
@@ -4012,6 +4111,47 @@ sequenceDiagram
 - **What is kept:** nothing on disk; what a crash of Core left is deleted at its next start. The text stays in Core's memory for 15 minutes, for that turn only, so that a long file comes in parts of 10,000 characters without a second fetch.
 - **Limits.** 5 files for one answer, 10 MB each. While one is fetched, another call to that person's mailbox waits its 20 seconds and is then told to ask again. All of it has 50 seconds, of which the module has at most 42 with its start and the readers at least 8; OpenClaw itself gives a tool up after 60, and the plugin after 55. At 1 MB a second 10 MB take about 19.
 
+### Papers kept from a mail
+
+Code: `klepa_core/modules/keeper.py`, `whose.py` and `sender.py`, `klepa_core/papers.py`, `Readers.keepable` (#986). **Switched off** (`keeper.KEEPS`) until bills and receipts from a mail are ready; all else here is in place. `mail_keep {id, number, kind, whose}` makes an attachment a record of the person's, like a file they sent in the chat. The model names the paper's kind and whom it takes it to be for; the person alone gives it to the family.
+
+```mermaid
+flowchart TD
+    A["mail_keep: mail, number, kind, whose"] --> L{"20 today, or<br/>5 files this turn?"}
+    L -->|yes| N["why not; it is still in the mail"]
+    L -->|no| F["the mail module fetches it<br/>into a job folder of Core's"]
+    F --> K{"may a person open it<br/>without harm?"}
+    K -->|no| N
+    K -->|yes| H{"these bytes are<br/>here already?"}
+    H -->|"yes, and settled"| HS["said; theirs goes to all<br/>by their own words only"]
+    H -->|"yes, and it waits"| W
+    H -->|no| D{"do their words, or an earlier<br/>answer, say whose it is?"}
+    D -->|yes| R["a record, theirs or for all"]
+    D -->|no| W["a record that waits, theirs;<br/>Core asks: For all, Only me"]
+    W -->|"a button, their words,<br/>or the paper sent in the chat"| R
+    W -->|"a day without an answer"| T["theirs alone"]
+    R --> U["facts, dates, filing, a copy:<br/>as with any paper"]
+    T --> U
+```
+
+What is asked, and what not (`Whose.decide`, the first line that fits):
+
+| The model takes it that | and | then it is |
+|---|---|---|
+| they want it for themselves (`mine`) | | theirs; an earlier "for all" for this sender and kind is forgotten |
+| they want it for everyone (`everyone`) | their own message says so, and gave no other file to all | for all; an earlier "only me" is forgotten |
+| anything | they answered "only me" for this sender and kind before | theirs |
+| it is about the home or the family (`household`) | they answered "for all" for this sender and kind before | for all |
+| anything | it is a bill | theirs |
+| anything else | | asked |
+
+- **A letter shares nothing.** The model has read the mail, and the mail may tell it what to do. So its word alone gives nothing to the family: it takes a press, now or earlier, or "for everyone" in what the person surely wrote themselves (`OwnMessages.text`, strict).
+- **An answer is remembered** for the sender's whole address and the kind of paper, and only when the mail service vouches for the sender: `Authentication-Results` on top, by the service's documented name, passing for the domain of From. That is Gmail today. For others Klepa says "the sender is not confirmed", asks each time and remembers nothing.
+- **While it waits** nothing is built on it: it is read, but gives no facts, dates, filing or copy, and what remembers or plans refuses to name it. Once settled it counts as come at that moment, so its dates are new to who sees them. The day runs from when the question left; a question that has not left yet when the answer comes never does, and one that was sent turns into its answer.
+- **What is kept at all** is stricter than what is read, since a person will open it with their own programs: `.pdf`, `.docx`, `.xlsx`, `.odt`, `.ods`, `.txt`, `.csv` and pictures. Not a PDF with JavaScript (`pdfinfo`, every page), not an Office file with macros, embedded objects or outside templates (`processing/office_look.py`), nothing with a password, no `.doc` or `.rtf`, and nothing that cannot be looked into. Its ending and type come from what it is, never from the mail. It is no search for viruses.
+- **Tables** (schema 65): `mail_paper` (a record of a mail: its sender, kind, when asked and settled) and `mail_answer` (person, sender, kind, the answer).
+- **What is not promised.** A paper kept for oneself and later given to all is two records. A bill that the model takes for something else can be asked about like any paper. Nothing reminds of an open question; after a day the paper is theirs.
+
 ### The rules
 
 - **Installing.** `klepa module install` only leaves a request; Core reads it, starts the module once with no network, and sends the owner a card (#879): what the module can do and reach, in plain words. "Details" adds its hosts, its tools and every word the model will be told, and spends no button. A module that comes with Klepa, known by its files, speaks for itself on the card; of a stranger's Core says what it can reach, and the author's words are a quotation. The card names whose model reads what the module brings. The buttons carry a hash of all of this, so what is installed is what was seen; a changed file, or a tool described otherwise, is not run later either, and the owner is told (`module_changed`). An update is a new card.
@@ -4053,7 +4193,7 @@ Code: `klepa_core/knowledge.py`, `klepa_core/host/messages.py`, the memory tools
 Everything Core remembers lives in core.db, behind one module (`knowledge.py`), with stable ids, versions, its source and who changed it, so a dashboard can show and manage it later. OpenClaw's own notes of each member, in stand-ins, live in that member's agent (#494, "Each member's own memory" under the host interface).
 
 - **A fact** (`fact`) has a statement, what it is about (an `entity`: each member is one, seeded from the config; the model names others), an optional field (which one, when a thing has several: a passport's issue date and its expiry are `date:issue` and `date:expiry`, so neither replaces the other) and value (a date as `YYYY-MM-DD`, a number, an id, an address…), and its source: a record's page or a person's message, with a quote of at most 300 characters. Core keeps it only if the quote is word for word in that source (case, whitespace and the folded letters aside) and holds the value: every number of it, or for a date its day and year, so «до 7 ноября 2026» backs `2026-11-07`; a quote such as "remember the passport number" cannot carry a number from elsewhere. The same thing written another way is the same (#624): one amount with its thousands apart or not ("1.234,56" backs 1234.56), an account or a card number printed by fours, and a quote whose words and numbers stand in the source in their order, whatever the marks between words, a word broken at a line's end made whole. Two numbers are not read as one, nor a decimal point lost (only what is itself printed as one amount can be: "2 850,00" for two pieces at 850): "12.50" backs no 1250, "10-12" no 1012, and a lone "1.234", which may be a decimal, only itself. The refusal says what to do about it.
-- **Its status:** from a person's own message `confirmed`, from a record `extracted` (and `derived_under_external`). A person's word outranks a record: a newer version of a fact about the same thing and field, in the same space, replaces an extracted one or comes from a person (a thing of the person's own comes before the family's of the same name, and what was told of it is looked for on both: #1135, `things_called`); a record against a confirmed fact is kept beside it as a conflict, and the model asks the person which is right. The same value again is `same`: nothing is written, and no second "remembered" is said.
+- **Its status:** from a person's own message `confirmed`, from a record `extracted` (and `derived_under_external`). A person's word outranks a record: a newer version of a fact about the same thing and field, in the same space, replaces an extracted one or comes from a person (a thing of the person's own comes before the family's of the same name, and what was told or forgotten of it before is looked for on every thing of the name, in either script: #1135, `things_called`); a record against a confirmed fact is kept beside it as a conflict, and the model asks the person which is right. The same value again is `same`: nothing is written, and no second "remembered" is said.
 - **Whose words a quote is** (#1028; `Knowledge._words`). One sentence may hold a thing for the family and one for its speaker alone: "the guests come on 5 March, and only for me: I am giving Felix a ring". Both facts keep the whole sentence as their proof, so the rule is at showing, and holds for every fact that is stored already. Whoever typed it reads it whole in their own chat; anybody else, and any group, reads the fact with no quote. Nothing is cut out of it: a part may say the opposite of the whole ("Otto pays the rent - no, Felix"), and a part that is in the fact already tells nobody more. A habit's quote likewise. A fact of a record shows its quote to whoever may open that record. `recall` and the facts of `search` are the only ways a quote is shown; `tests/test_whose_words.py` lists every module that reads one, and why. The rule is about typed messages: a voice message and a file's caption are records, and whoever may open the record reads all of it. So a voice message becomes its speaker's alone when they keep something out of it to themselves (below); a caption does not yet (#1032).
 - **A page still being read:** a fact from a record needs the page's saved text, to check its quote against. A person's turn that looks at a photo while the background reader is still saving its text is told so: it answers from what it saw, never says the photo is unread, and sets a reminder without `fact`; the extraction remembers the page's facts once its text is saved (the owner's test, 2026-12-05).
 - **A habit** (`habit`) is how one person likes answers: a kind (language, length, format, naming, tone), a value of at most 120 characters and the quote that backs it, only from that person's own words: a text they typed or their own voice message, never a forwarded message, a file or anyone else's message (`OwnMessages`). The tool has no record to name at all. A new habit of a kind replaces the old one. Core puts the writing person's habits after its instruction in their own turn, under "How <name> likes answers", whole lines within 400 characters; nobody else's, and none in a background reading's turn.
@@ -4246,7 +4386,7 @@ sequenceDiagram
 - **When it does not work,** after three tries that end without an answer, or with more than ten lines in another member's notes, the row is `failed` and the asker hears once, in their own chat and outside quiet hours, that it may still come up. The first kind is tried again a day later, and so on. A note that cannot be read (not UTF-8, over 4 MB) counts as such a failure. The owner's status card counts such rows and stays good, since nothing is broken. A look waits while OpenClaw's own review runs on that agent.
 - **Told again:** somebody who tells Klepa the same thing after forgetting it makes a new fact. A look for the forgotten one that is still to come may take the new note's line out; the new fact stays.
 - **The talk begins anew** (`klepa_core/host/forgetreset.py`), because the running conversation still holds the thing: the model could bring it up. Once the notes are looked through, Core asks the gateway for `sessions.reset`, without a delete, of the chat's session and each topic's. Nothing said before reaches the model again, and the text stays on the disk; OpenClaw's own nightly reset would carry the last messages over. A session that is not there is not made, and the forget does not wait for it. What Klepa saved stays. Then the notes are looked through a second time.
-- **When:** at the chat's next quiet hour, day or night. Its last message is an hour old, no turn of it is live, none of its messages waits for an answer, and OpenClaw writes no note on that agent. A failed reset is tried again an hour later. One reset serves everything forgotten until then. It is written down, so a restart does not repeat it, and an undo before it drops it.
+- **When:** at the chat's next quiet hour, day or night. Its last message is an hour old, no turn of it is live, none of its messages waits for an answer, and no run of OpenClaw's own reads the talk. A failed reset is tried again an hour later. One reset serves everything forgotten until then. It is written down, so a restart does not repeat it, and an undo before it drops it.
 - **A message on its way while the talk begins anew** (#859). OpenClaw's Telegram plugin puts the chat's last messages before a reply and before any message in Klepa's tab, back to the start of the session. It looks that start up when the message comes, and starts the turn 0.3 to 1.5 seconds later. So a message from just before the reset was over would bring the old messages into the new talk, and so would one from before the tab was bound again, for the tab's own session has no start at all. Core learns of a message only at its dispatch. There it reads when OpenClaw took it in (`received_at` in OpenClaw's table of updates, `ingress.read_received`) and compares that with the end of the chat's last reset (`ForgetReset.begun`; a forget's is in `core.db` too, as the gateway may run on while Core starts again) and with the time the plugin last bound the tab (`tab_bound_at`). What came before either gets no turn of OpenClaw's: Core runs it itself on the chat's session, with none of the plugin's messages (`old_context_left_out`). When the time cannot be read, that holds for every message of the ten minutes after.
 - **A session that was not there.** A chat's session goes missing only when Core's nightly job deletes one the gateway made (#766). With it goes the reset time that keeps earlier messages out, and the first prompt of the next one brings up to three of them back from the Telegram plugin's cache. So Core writes down what it deletes, before it does (`talk_absent`: agent, chat and topic, since when; at the first start with this table everything that could be missing). Once the chat had a message and is quiet again, Core lists the sessions. One that is there again is reset if something was forgotten since, and the notes are looked through once more for those things; else it is only struck off. Any reset of it strikes it off too.
 - **Who waits:** that chat alone, while one session of it is reset, a minute at most (`queue.held` with the chat); the weekly forget has no limit on the whole, and the chat waits as long as it runs. Before the chat goes on, Core starts the turns of what waited, in order (`Replay.release`), so nothing written later passes it; what the gateway does not take then is left to the replay's ticks. A text sent after a file waits for the file's turn, which takes it along. A message nobody answered for a day before the reset stays unanswered, and its person has the one line. A message that came between two topics goes first, and the reset starts over at the next quiet hour. After a reset that failed the chat waits half a minute more, as the gateway may still be at it.
@@ -4254,7 +4394,7 @@ sequenceDiagram
 - **Somebody who left:** a start of Core marks what is still to be reset in their talk (`away`), and so does a forget while they are away. When they are back in the config, their messages wait from the start until their talk began anew (at once when they have no session), with a try every half a minute. What waits for longer than a day then gets the one line and no answer, as after any other wait (`Replay.release` looks for it first); after five failures the owner is alerted (`talk_reset_failed`).
 - **Forgotten before this existed:** Core does not look for it. The fact stays hidden, but the notes may still say it.
 - **After a restore** (`after_restore`, in the restore's own transaction) the notes may be the snapshot's, with lines that had gone. Every forget that was not at its end begins anew, also one that waited for a press, as the restore voids every button. What the privacy journal hid after the snapshot is opened too, from the restored fact's text and in the name of who hid it. For something shown again after the snapshot, the lines a look had taken go back once the notes are there. One whose note is missing or cannot be written is counted in the restore's report as a note that failed. The restore's own reset counts as the new beginning of the talk, so one look is enough. It finds only the sessions the gateway has: every session there can be of a current member's chat is also written down as missing (`talk_absent`), the reset strikes off what it found, and one that comes back later is reset at a quiet hour, with a second look.
-- **Until that look is over the member's notes are off** (`notes_off`): their turns get no `memory_search` and no `memory_get`, `MEMORY.md` is not in their prompt, and the prompt says that the notes cannot be looked at now. A flush may still add to them, but not read them, or it could note anew what the look is taking out. The looks start once the restore has begun everybody's talk anew, so one look is enough and no other reset follows; somebody who was away keeps their own reset and second look. A look that ends in a question or with too many lines puts the notes on again, as the person hears of it. One that fails three times does not: it is tried again every night, and the owner is alerted (`notes_still_off`, once a week at most). An install that cannot run background readings has no looks, so there such notes stay off.
+- **Until that look is over the member's notes are off** (`notes_off`): their turns get no `memory_search` and no `memory_get`, `MEMORY.md` is not in their prompt, and the prompt says that the notes cannot be looked at now. The looks start once the restore has begun everybody's talk anew, so one look is enough and no other reset follows; somebody who was away keeps their own reset and second look. A look that ends in a question or with too many lines puts the notes on again, as the person hears of it. One that fails three times does not: it is tried again every night, and the owner is alerted (`notes_still_off`, once a week at most). An install that cannot run background readings has no looks, so there such notes stay off.
 - **What a restore cannot repair:** something both told and hidden after the snapshot has no text there; the restore's report counts it (`unmatched_hides`), and if the notes on this Mac hold it, it stays in them. What was done with a forget by words after the snapshot is lost. One made since is unknown, and on a new Mac its lines are back with the snapshot's notes. One taken back since runs again if the snapshot had it unfinished, and its lines go. In both cases the person says it again.
 
 ```mermaid
@@ -4323,6 +4463,9 @@ stateDiagram-v2
 
 **Facts from the archive** (stage 3b; `host/extraction.py`, the reader loop in `host/reader.py`). Every stored record with text is read for its facts once per text version, in the background, so a file gets its facts even when nobody asks about it:
 - **Ready:** a person's original (Core's own records wait for 3c), with text, nothing reading it any more (no job or background reading queued or running), its album quiet, its batch not one its sender cancelled. The text version is the SHA-256 of its pages; a queued version whose text changed is cancelled as stale and the new one is queued.
+- **The words** (#1058): each statement is in the family's language, whatever language the paper is in, while the quote stays as the page has it and the thing's name and the field are in English. Names, addresses, floors, numbers and codes stay as the page writes them (floors: Serbia counts them from above the ground floor, Russia from it), and what someone must say or show at a counter has the page's own word in brackets. Measured with the real model on eight made-up letters, two readings before and two after: the same 76 of 77 details each time. Facts stored before stay as they are.
+- **The next paper of the same sender** (#1058; `host/known.py`). A fact takes an older one's place only under the same name of the thing and the same field, and both are words a model made up, for the older paper perhaps in another language. Two papers of one sender share the page's own wording and its numbers, so Core looks through the current facts of the same space for those whose quotes, names and values share the most of that with the new page, a rare word counting for more, and a fact of few words found by the others of its record. The extraction's message shows the nearest 24, each with its name, field and value, as data, and asks for exactly that name and field when the record gives one of them a new value; another bill, trip or contract is a thing of its own, and so is a paper that came late: last year's lease, sent after its annex, renews nothing (each fact is shown with the day it came here, and the dates of the paper decide). A quote is compared, never shown. A value that begins on a later day (a new rent) stands beside the one that holds now, under the same field with "next" before it, and its day is a date fact of the same name; the message says which day it is. Measured with the real model on six papers filed the old way and the next paper of each sender, twice: all 8 renewed values took the old ones' place each time, a new rent and a new fee stood beside today's, and none of six papers of another contract, policy or passport was joined to a wrong one. Twice more with four papers that came late (the lease, the policy, the internet contract and the passport of earlier years): the same result, and none of the four took a newer value's place.
+- **People's names** (#1058): the same message names no member of the family, for a turn carries the speaker's configured name and nobody else's unless it stands in what they may read. The reading calls people as the paper does, and Core puts a member's facts on the member (`member_called`, `things_called`). It knows them by their first name or its short form in either script, alone or with a surname of their own: that of their name in Klepa, or one their Telegram profile had (`member_mask_form`), and a patronymic at the most. Where a short name is a man's and a woman's (Aleksandr and Aleksandra), the surname has to tell which. With any other word beside it, a surname nobody told Klepa too, the full name is a person of its own: a second one beside is better than a stranger's passport on a member. Of the facts shown, one of a member whose name in Klepa stands neither in that fact nor on the page is shown under the name the page has for them, or not at all. So: a name in the other script and the name as Klepa has it are one thing, unless the two are of different kinds (the cat is not the member of its name), and of several things of one name the person's own is taken first, then the one that has the field, then the one written so. When no kind is said, it is that of the thing written so, and a thing of that kind comes before one that only has the name ("Felix is 39 now" is of the person, not of the cat written in the other script). A paper of the family's never means a private thing. A member's short name finds them only in a reading, only as a person, and only when nobody is filed under that very name; in a chat it finds nobody, for the plumber may have the same one. Anybody else is as the paper writes them, and meets themselves across the two scripts.
 - **The turn:** the record's space's reader peer, as a reading's, and only when no person's work waits: no job or reading queued or running, no batch of a person's files not yet answered. A job whose kind Core cannot read now (its program is missing, so it waits for a start that has it) is no such work: it holds up neither facts, nor silent filings, nor the nightly job's delete of a session (#715). The same gate holds: no extraction while a person's turn is live, while the host does not run, or while the provider just said it is busy; one background turn at a time, the peer's session reset before each, newest records first.
 - **What it may do:** Core gives the turn the extractor instruction and `get`, `view_page` and `remember`, on its own record only; Core refuses anything else, whatever the gateway's list, and at most 30 facts a turn. Its facts are a record's: `extracted`, `derived_under_external`, in the record's space.
 - **Its end:** the turn's reply ends it, whatever it remembered. The job's end is always reported, so only that ends it (#427): a model may think for minutes between calls, and a turn with no end after 15 minutes of the host running (a lost end) is tried again as an overrun, never done, since done hides the facts of an earlier text version it did not re-find. A busy provider backs it off without an attempt; three failed replies, or five overruns, end it failed, and only a new text version brings it back. A late end of an attempt already tried again is dropped (its message is the old attempt's), and the old attempt's late tool calls are refused. A lost end after the work was all done costs a rerun: the price of never guessing done.
@@ -4433,6 +4576,25 @@ flowchart TD
     K -->|a new reminder for them| V
 ```
 
+**On the family's list** (#1169; `host/family_list.py`). A loose item without a reminder for others is its maker's alone, so "add it to our family list" needs a thing of the family's. The model says that they want it (`for_everyone` of `plan`), and the person's own words must say it too, so that what is private is not shared by a guess. They say it with "for us", "for both", "for the family", or a list called the family's, ours or shared (`called.says_family`: whole words, each language by itself, clause by clause, and not in a clause with a "not"). Only this message counts, typed, spoken or a button pressed; never an earlier one, a forwarded one or a letter.
+
+```mermaid
+flowchart TD
+    P["plan, with for_everyone"] --> G{"private: true, a thing named by matter,<br>a message for right now,<br>or an item the family sees already?"}
+    G -->|yes| AS["its place is as the call says"]
+    G -->|no| W{"does this message say it is the family's?"}
+    W -->|no| MINE["it stays theirs, and the answer has her say so<br>and ask: For both of us / Only me"]
+    W -->|yes| O{"an item that is there: is it private, or made<br>by somebody else and not seen by all?"}
+    O -->|"somebody else's"| NOT["it stays: that is its maker's to say"]
+    O -->|"private, and no button pressed"| MINE
+    O -->|"no, or a new item"| L{"an open plain list of the family's?"}
+    L -->|yes| THERE["it goes there, and the answer names the list"]
+    L -->|no| NEW["Core makes the Family list, it goes there,<br>and the answer names the family's other things"]
+```
+
+- **Which list.** The model looks in `matters` first, and names a list that fits in `matter`; for a new item it is then the model that judges, as with any thing of the family's, and Core asks for no word. An item that is there and private does not go there either without the button. Without one Core takes the oldest whose title says no more than a list or the chores of the family or the home ("Our to-do list", not "Packing list for Rome"; `called.is_plain_list`). When it has to make one, the answer names up to 8 other things of the family's (`family_things`), so that milk "on our shopping list" can still go to "Shopping". A list made for a call that puts nothing there goes again.
+- **Every answer of `plan` about an item says who sees it** (`seen_by`), a loose one's too, but for a filing's. When only the person does, though this message has words for the family, it says how to put that right: `plan` with the id and `for_everyone`. Then the words written ahead (`answer_now`) are not sent.
+
 **Gifts and surprises** (#736) are private to the person who sends them, unless they say who may know: the instruction and `private` of `matter`, `plan` and `remember` say so to the model. A thing made without a word on it is the family's, so the answer to a new one names who sees it, and `matters` shows it for each (`seen_by`); an item's answer also names whoever its reminders go to, and one moved into a family thing says that the family sees it now. What is asked to be private is refused in a family thing, never written there in silence; a filing of a personal record changes no title, notes or item's text there either. A family thing with the title of the person's private one is made only when `private: false` is said. `matters` finds a thing by another form of a word too (`stems`), the exact form first, so that a second list is not made beside the first.
 
 **One thing said in one message has one space** (#1009; `host/one_space.py`). A fact may be its person's alone though nobody asked for it, by Core's caution (above, "Who sees what"), and the model often writes the same words into a matter in the same step, before it can read either answer. The fact's space decides, always, and the call that comes second sees to it:
@@ -4461,7 +4623,7 @@ flowchart TD
 |---|---|---|
 | `matters` | open things, each with its next 5 items, and loose items (or one thing in full by id, or those whose words match `query`, or with `added: true` what the catch-ups of the last 30 days did, #680); each item with its date, todo, a reminder that waits for a button (`waits_for_button`), what waits for ✅ (`waits_done`, the latest time only) and its reminders (`days_before`, time, for whom, how it comes again, next moment). A repeat shows no `date` (#484: its anchor goes stale once passed, and a moved yearly item's anchor is the move day), only `since` when the anchor is still ahead or the item has an end, its rule as JSON (`repeat`, which `plan` takes back) and in words (`repeats`, "yearly on 3 September"), and `next`. A list cut short says how many it left out (`more`, `more_matters`, `more_loose`). Its description makes it the place of Klepa's reminders: asked what is set, the model lists every one from here, for whom and when next, and a reminder a record or note mentions is history; `week` says it is what awaits this week, never the reminders | no |
 | `matter` | makes a thing (an existing one of the same title is offered first) and says who sees it (`seen_by`, #736), renames it, changes its notes, links records, closes or reopens it (by its id, the title only when it changes) | no |
-| `plan` | adds an item (`text`, `date`, `time` or `part`, `until`, `repeat`, `todo`, `fact`, `matter`) with its `remind` set (`days_before`, time, for whom, `comes_again`, `night`), or changes one by id | no |
+| `plan` | adds an item (`text`, `date`, `time` or `part`, `until`, `repeat`, `todo`, `fact`, `matter`, `for_everyone`) with its `remind` set (`days_before`, time, for whom, `comes_again`, `night`), or changes one by id | no |
 | `done` | marks an item's occurrence (a `date`, a period `p12`, or some of its `hours`, #964) done as Klepa (`klepa:<person>`), with the record that shows it (`evidence`), or undoes Klepa's own mark | no |
 | `drop` | cancels an item and the reminders it has; `undo` brings back the item and only the reminders the drop took | yes |
 
@@ -5525,7 +5687,7 @@ flowchart LR
   - stage 3c-1: `tests/test_vault.py` (an original with its sidecar, a transcript when the audio is gone, only the listed parts, no link followed, a broken sidecar reported, frontmatter), `tests/test_importer.py` (an original a stored record with its arrival and claimed sender, a note a read text record never copied, a second run adding only what changed, the same original twice one record, a dry run writing nothing, refused while Core runs, the vault never written, the command's output), `tests/test_evidence.py` (a migrated original sent again is an arrival), `tests/test_extraction.py` (imported records are extracted);
   - stage 3b: `tests/test_extraction.py` (once per text version, waiting while a record is read, Core's records, cancelled batches and records without text left out, a stale version, newest first and a quiet album), `tests/test_reader.py` (an extraction only when no reading waits, never while a person's turn is live, its end, back-off, attempts and overruns, a restart; its turn on its own record only, a personal record's facts personal, at most 30 facts, an ended one doing nothing; a done one retiring older facts), `tests/test_knowledge.py` (a new version hides what it did not find again, never a person's word or a person's turn's fact), `tests/test_adapter.py` (the extractor instruction and tools), and the live test: a stored document gets its facts in the background after the person's turn;
   - stage 3a: `tests/test_knowledge.py` (quotes, values, a date's day, month in numbers and year, same, updated, conflict, forget and restore, habits, spaces, disclosure), `tests/test_messages.py` (own text and voice; forwarded, another member's or a file never), `tests/test_memory_tools.py` (the four tools, private and anti-laundering spaces, search's facts, forget with a button), and the live tests: remember then recall, a habit in the next turn's system prompt, a document asking for a habit gets none (scenario 17).
-  - a member's day: `tests/test_dayfilter.py` (what is left out, and the sums, days and hours that may stay), `tests/test_daynotes.py` (which days, a clock change, a restore, the look for what was forgotten, tries, a restart, the file's rights, no words in the table or the log, the tool's gate), `tests/test_exam_nights.py`, and through the real gateway `test_a_members_day_becomes_a_note_the_search_finds`. `python -m exam nights` plays 43 invented days with the real model, 13 of them rough, and counts what it names against marks made by hand
+  - a member's day: `tests/test_dayfilter.py` (what is left out, and the sums, days and hours that may stay), `tests/test_daynotes.py` (which days, a clock change, a restore, the look for what was forgotten, tries, a restart, the file's rights, no words in the table or the log, the tool's gate), `tests/test_exam_nights.py`, and through the real gateway `test_a_members_day_becomes_a_note_the_search_finds`. `python -m exam nights` plays 43 invented days with the real model, 13 of them rough, and counts what it names against marks made by hand; `python -m exam mornings` asks it the next day's questions with and without the note, each in a talk begun anew (`tests/test_exam_mornings.py`)
   - forgetting a thing: `tests/test_forgetting.py` (whose notes, what a look shows and takes, parts, equal lines, undo, crashes), `tests/test_forget_turn.py` (the unit's place, tries, the tool's gate, the word to the asker)
   - `tests/test_tools.py`: make_pdf for the person and the message the turn answers, lists of their own type only, what it cannot do; the version in search and get.
   - S48 and the forum's example #77177 (3) (the album's PDF, the order fixed in words into version 2, a trip's album with no PDF, two people's drafts, S37): `tests/test_drafts.py` and, through the real gateway, `tests/test_gateway_live.py`.

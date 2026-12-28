@@ -10,9 +10,12 @@ from klepa_core.called import (
     asks_for,
     called,
     called_all,
+    chooses_family,
     is_name_of,
     is_of_noting,
+    is_plain_list,
     only_says,
+    says_family,
     says_for_all,
     speaks_for,
 )
@@ -901,6 +904,62 @@ def test_for_everyone_does_not_stand_in_what_was_said(said):
     assert not says_for_all(said)
 
 
+@pytest.mark.parametrize(
+    "said",
+    [
+        "добавь в наш общий семейный список: помыть ванную",
+        "запиши в общий список: лампочка",
+        "не забудь записать в семейный список молоко",
+        "это для нас обоих, запиши",
+        "в список семьи",
+        "додай до нашого списку молоко",
+        "у список сім'ї",
+        "додай у спільні справи",
+        "stavi na našu listu mleko",
+        "Стави на породичну листу",
+        "za nas dvoje",
+    ],
+)
+def test_the_family_or_its_list_stands_in_what_was_said(said):
+    assert says_family(said)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Я нашла список анализов, запиши мне сдать их",
+        "купить семь яблок по списку",
+        "семейный врач дал список лекарств",
+        "договориться со всеми врачами",
+        "не добавляй в семейный список, это только мне",
+        "напиши лист нашій вчительці",
+        "našla sam listu lekova",
+        "nastavi listu",
+        "Hvala za sve! Podseti me sutra",
+        "ne stavljaj na našu listu",
+    ],
+)
+def test_neither_the_family_nor_its_list_stands_in_what_was_said(said):
+    assert not says_family(said)
+
+
+@pytest.mark.parametrize(
+    "title", ["Общие дела", "Семейные дела", "Дела по дому", "Спільні справи", "Kućni poslovi", "Породична листа"]
+)
+def test_a_plain_list_of_the_home_in_any_language(title):
+    assert is_plain_list(title)
+
+
+@pytest.mark.parametrize("label", ["Обоим", "Всей семье", "Нам всем", "Обом", "Всій родині", "Celoj porodici", "Обоје"])
+def test_a_button_for_both_in_any_language(label):
+    assert chooses_family(label)
+
+
+@pytest.mark.parametrize("title", ["Список покупок", "Nastavna lista", "Список семь дел", "Lista lekova"])
+def test_a_list_of_something_is_no_plain_one(title):
+    assert not is_plain_list(title)
+
+
 def card_of(module, language, provider="openai"):
     bundle = read_bundle(SHIPPED / module, forbidden_hosts=()).named(language)
     tools = {rule.name: {"class": rule.cls, "description": "", "schema": {"type": "object"}} for rule in bundle.tools}
@@ -963,6 +1022,21 @@ def test_every_tool_of_klepas_own_modules_has_words_for_a_person():
         tools = {rule.name for rule in bundle.tools}
         assert {(bundle.id, one) for one in tools} <= card_module.OWN_TOOLS
         assert {(bundle.id, one) for one in tools - FIRST_TOOLS.get(bundle.id, set())} <= card_module.NEW_TOOLS
+
+
+def test_the_update_card_of_the_mail_says_that_there_may_be_several_boxes():
+    """#1173: no new tool, and yet news."""
+    new = card_of("mail", "ru")
+    old = dataclasses.replace(new.bundle, connect=dataclasses.replace(new.bundle.connect, several=False))
+    update = dataclasses.replace(new, old="0.3.0", before=card_module.Before(old, ()))
+    assert update.text().split("\n")[2:] == [
+        "Новое: каждый сможет подключить несколько ящиков, а Клепа сможет сказать, что пришло с тех пор, как её "
+        "спрашивали в прошлый раз."
+    ]
+    assert update.now() == [
+        "Теперь каждый может подключить несколько ящиков, а Клепа может сказать, что пришло с тех пор, как её "
+        "спрашивали в прошлый раз."
+    ]
 
 
 def test_the_update_card_of_the_mail_says_what_is_new():
@@ -1700,6 +1774,39 @@ def test_a_russian_message_is_cut_into_its_sentences():  # #1031
 
     said = "Берём зелёную плитку. Мастер придёт в 10.30, т.е. утром!"
     assert sentences(said) == ["Берём зелёную плитку.", "Мастер придёт в 10.30, т.е. утром!"]
+
+
+@pytest.mark.parametrize(
+    ("code", "question", "buttons", "told"),
+    [
+        (
+            "ru",
+            "Сохранила из почты: билет «Музей»\nОт кого: «Rail» (отправитель не подтверждён)\n\nДля кого это?",
+            ("Для всех", "Только мне"),
+            "Сохранила для всех: билет «Музей»",
+        ),
+        (
+            "uk",
+            "Зберегла з пошти: квиток «Музей»\nВід кого: «Rail» (відправника не підтверджено)\n\nДля кого це?",
+            ("Для всіх", "Лише мені"),
+            "Зберегла для всіх: квиток «Музей»",
+        ),
+        (
+            "sr",
+            "Sačuvala sam iz pošte: karta „Музей“\nOd koga: „Rail“ (pošiljalac nije potvrđen)\n\nZa koga je ovo?",
+            ("Za sve", "Samo za mene"),
+            "Sačuvano za sve: karta „Музей“",
+        ),
+    ],
+)
+def test_whose_a_paper_of_a_mail_is(code, question, buttons, told):
+    """#986: the question as the person reads it."""
+    locale = load_locale(code)
+    paper = locale.text("mail_paper").format(kind=locale.text("mail_kind_ticket"), name="Музей")
+    sender = locale.text("mail_from_unknown").format(name="Rail")
+    assert locale.text("mail_whose").format(paper=paper, sender=sender) == question
+    assert (locale.text("mail_whose_all"), locale.text("mail_whose_mine")) == buttons
+    assert locale.text("mail_whose_told_all").format(paper=paper) == told
 
 
 def test_the_modules_card_as_the_owner_reads_it():

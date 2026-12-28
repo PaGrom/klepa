@@ -33,6 +33,7 @@ from ..events import EventLog
 from ..forgetting import Forgetting
 from ..knowledge import Knowledge
 from ..nudges import NUDGE_TURN_SECONDS, Nudges
+from ..papers import SENT
 from ..processing.jobs import BEING_READ, being_read
 from ..week import WEEK_TURN_SECONDS, Week
 from . import arrange, extraction
@@ -129,6 +130,7 @@ class Reader:
         self.conn = conn
         self.queue = queue
         self.gate = gate
+        self.limited: Callable[[], bool] = lambda: False  # the account's usage limit is used up: nothing starts (#1164)
         self.reset = reset
         self.launch = launch  # each unit is a job of the gateway's agent RPC (1b-4)
         self.events = events
@@ -503,7 +505,7 @@ class Reader:
         since = self.clock() - ARCHIVE_WINDOW_SECONDS
         row = self.conn.execute(
             "SELECT (SELECT COUNT(*) FROM extraction x JOIN evidence e ON e.id = x.evidence_id "
-            "WHERE e.channel != 'telegram' AND x.started_at > ?) "
+            f"WHERE e.channel NOT IN {SENT} AND x.started_at > ?) "
             "+ (SELECT COUNT(*) FROM import_group WHERE started_at > ?) "
             "+ (SELECT COUNT(*) FROM reading r JOIN evidence e ON e.id = r.evidence_id "
             "WHERE e.channel = 'vault' AND r.started_at > ?) "
@@ -587,7 +589,9 @@ class Reader:
         return True
 
     def _may_issue(self) -> bool:
-        if not self.gate.may_release() or self.clock() < max(self.paused_until, self._busy_until):
+        if not self.gate.may_release() or self.limited():
+            return False
+        if self.clock() < max(self.paused_until, self._busy_until):
             return False
         live = self.conn.execute(  # a person's turn: registered or about to be
             "SELECT 1 FROM host_run WHERE expires_at > ? AND ended_at IS NULL "

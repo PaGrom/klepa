@@ -9,8 +9,9 @@ import os
 import re
 import signal
 import sys
+import time
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
@@ -23,11 +24,13 @@ FILE_SECONDS = 36  # for a file: Klepa waits 42, the start of the process among 
 PART_CHARS = 10_000
 MOST_BYTES = 1 << 20
 MOST_TEXTS = 20
+MOST_LOOKED = 500  # of what is new, to leave out what they wrote themselves and to know the newsletters
 MOST_FILES = 8
 MOST_FILE = 10 << 20
 PIECE = 1 << 20
 HEAD = "UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS ({})]<0.16384>"
 ID = re.compile(r"([0-9]{1,10})\.([0-9]{1,10})")
+LETTERS = "BODY.PEEK[HEADER.FIELDS (LIST-UNSUBSCRIBE)]<0.64>"
 FILE_HEAD = "AUTHENTICATION-RESULTS FROM DATE SUBJECT MESSAGE-ID LIST-ID LIST-UNSUBSCRIBE"
 LATE = {
     "search": "It took too long: narrow it by sender or date.",
@@ -35,16 +38,18 @@ LATE = {
 }
 NO_MAIL = "There is no such mail now: search again."
 TOO_LARGE = "It is too large to open: 10 MB is the most. It is still in the mail."
+WIDE = re.compile("[\u00b7\u02c7\u02c9-\u02cb\u02d9\u02ea\u02eb\u0305\u0323\u1100-\U0010ffff]")
 AT = re.compile(r"\s*(\d{1,2})-(\w{3})-(\d{4}) (\d\d:\d\d):\d\d ([+-]\d{4})")
 MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec"
 TOOLS = [
     {
         "name": "search",
-        "description": "The newest mails: of the inbox, at Gmail of all mail. text: words in it. from: an "
-        "address or a name. since: YYYY-MM-DD. count: 1 to 20, 10 if left out.",
+        "description": "The newest mails. new: true, alone: all since they last asked. text: words in it. "
+        "from: address or name. since: YYYY-MM-DD. count: 1 to 20.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "new": {"type": "boolean"},
                 "text": {"type": "string"},
                 "from": {"type": "string"},
                 "since": {"type": "string"},
@@ -55,7 +60,7 @@ TOOLS = [
     },
     {
         "name": "read",
-        "description": "One mail. id: as the search gives it. part: of a long one, 1 if left out.",
+        "description": "One mail. id: as the search gives it. part: of a long one.",
         "inputSchema": {
             "type": "object",
             "properties": {"id": {"type": "string"}, "part": {"type": "integer"}},
@@ -66,7 +71,7 @@ TOOLS = [
     {
         "name": "file",
         "description": "The text of a mail's attachment. id: of the mail. number: of the attachment, as read lists it. "
-        "part: of a long one, 1 if left out.",
+        "part: as for read.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -119,16 +124,26 @@ def with_box[T](work: Callable[[Box], T]) -> T:
 # --- search ---
 
 
-def search(args: dict[str, Any]) -> dict[str, Any]:
+def search(args: dict[str, Any], core: dict[str, Any]) -> dict[str, Any]:
+    """`core`: what Klepa says beside the call: `room`, how much text will pass; `after`, the last mail they were told
+    of, and `asked_at`, when."""
     text, sender = (" ".join(_text(args, key).split()) for key in ("text", "from"))
-    since, unread, count = _day(_text(args, "since").strip()), args.get("unread", False), args.get("count", 10)
-    if not isinstance(unread, bool):
-        raise Refused("unread must be true or false.")
+    since, unread, new = _day(_text(args, "since").strip()), args.get("unread", False), args.get("new", False)
+    count = args.get("count", 20 if new else 10)
+    if not isinstance(unread, bool) or not isinstance(new, bool):
+        raise Refused("unread and new must be true or false.")
     if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= 20:
         raise Refused("count must be a number from 1 to 20.")
 
+    if new and (text or sender or since or unread):
+        raise Refused("new goes alone, without text, from, since or unread.")
+    items = f"({HEAD.format('FROM SUBJECT LIST-UNSUBSCRIBE')})"
+    if new:
+        validity, mails, more = with_box(lambda box: _new(box, core, count, items))
+        lines, ids = _listed(validity, mails, core.get("room"))
+        return _said("\n".join(lines) or "No new mail.", structuredContent={"items": ids, **more})
+
     def work(box: Box) -> tuple[int, dict[int, dict[str, Any]]]:
-        items = f"({HEAD.format('FROM SUBJECT')})"
         validity, there = box.open()
         if not (text or sender or since or unread):
             return validity, box.newest(there, count, items)
@@ -136,14 +151,81 @@ def search(args: dict[str, Any]) -> dict[str, Any]:
         return validity, box.fetch(uids, items) if uids else {}
 
     validity, mails = with_box(work)
-    lines, ids = [], []
+    lines, ids = _listed(validity, mails, core.get("room"))
+    if left := len(mails) - len(ids):
+        lines.append(f"{left} more are not shown: narrow it, or ask this account alone.")
+    return _said("\n".join(lines) or "No mail matches.", structuredContent={"items": ids})
+
+
+def _new(
+    box: Box, core: dict[str, Any], count: int, items: str
+) -> tuple[int, dict[int, dict[str, Any]], dict[str, Any]]:
+    """The newest `count` of what came since they were told, and what Klepa is told of all of it. `newest` is the last
+    one that this very search found: a mail that comes meanwhile is for the next time."""
+    validity, there = box.open()
+    after, start = ID.fullmatch(str(core.get("after", ""))), 0.0
+    if after is not None and int(after[1]) == validity:
+        last = int(after[2])
+        uids = [uid for uid in box.search(after=last) if uid > last]  # a server names its last mail in any case
+        newest = max(uids, default=last)
+    else:  # never told, or the mailbox was numbered anew
+        start = _moment(core.get("asked_at"))
+        day = datetime.fromtimestamp(start, UTC).date() - timedelta(days=1)  # whose day it is differs by server
+        uids = box.search(since=day)
+        newest = max(uids or box.newest(there, 1, "(UID)"), default=0)
+    looked, theirs = uids[-MOST_LOOKED:], box.labels and box.folder != "INBOX"
+    ask = f"(UID FLAGS INTERNALDATE{' X-GM-LABELS' if theirs else ''} {LETTERS})"
+    found = {uid: mail for uid, mail in _in_pieces(box, looked, ask).items() if _came(mail, start)}
+    more: dict[str, Any] = {"new": len(uids) - len(looked) + len(found), "newest": f"{validity}.{newest}"}
+    if looked == uids:
+        more["newsletters"] = sum(bool(_head(mail).strip()) for mail in found.values())
+    shown = sorted(found)[-count:]
+    return validity, box.fetch(shown, items) if shown else {}, more
+
+
+def _in_pieces(box: Box, uids: list[int], items: str) -> dict[int, dict[str, Any]]:
+    found: dict[int, dict[str, Any]] = {}
+    for at in range(0, len(uids), 100):
+        found |= box.fetch(uids[at : at + 100], items)
+    return found
+
+
+def _came(mail: dict[str, Any], start: float) -> bool:
+    """Whether it came to them, and since `start`: neither a draft nor what they sent, which Gmail keeps there too."""
+    labels = {one for one in mail.get("X-GM-LABELS") or [] if isinstance(one, bytes)}
+    if {b"\\Draft", b"\\Drafts"} & {*labels, *(mail.get("FLAGS") or [])}:
+        return False
+    if b"\\Sent" in labels and b"\\Inbox" not in labels:
+        return False
+    at = imaplib.Internaldate2tuple(b'INTERNALDATE "' + (mail.get("INTERNALDATE") or b"") + b'"')
+    return at is None or time.mktime(at) >= start
+
+
+def _moment(value: object) -> float:
+    try:
+        return datetime.fromisoformat(value).timestamp() if isinstance(value, str) else time.time() - 86_400
+    except ValueError:
+        return time.time() - 86_400
+
+
+def _listed(validity: int, mails: dict[int, dict[str, Any]], room: object) -> tuple[list[str], list[str]]:
+    """The newest first, as many as there is room for, one at the least."""
+    left = room - 80 if isinstance(room, int) else None  # for the line about those left out
+    lines: list[str] = []
+    ids: list[str] = []
     for uid, mail in sorted(mails.items(), reverse=True):
         head = headers(_head(mail))
+        marks = ["read" if b"\\Seen" in (mail.get("FLAGS") or []) else "unread"]
+        marks += ["newsletter"] if "list-unsubscribe" in head else []
+        said = [f"{validity}.{uid} | {_when(mail)} | {' | '.join(marks)}"]
+        said.append(f"{people(head.get('from', ''))}: {_subject(head)}")
+        if left is not None:
+            left -= sum(16 if WIDE.match(char) else 1 for char in "".join(said)) + 6  # as Klepa weighs, or more
+            if left < 0 and ids:
+                break
         ids.append(f"{validity}.{uid}")
-        seen = "read" if b"\\Seen" in (mail.get("FLAGS") or []) else "unread"
-        lines.append(f"{ids[-1]} | {_when(mail)} | {seen}")
-        lines.append(f"{people(head.get('from', ''))}: {_subject(head)}")
-    return _said("\n".join(lines) or "No mail matches.", structuredContent={"items": ids})
+        lines += said
+    return lines, ids
 
 
 def _text(args: dict[str, Any], key: str) -> str:
@@ -181,7 +263,7 @@ def _subject(head: dict[str, str]) -> str:
 # --- read ---
 
 
-def read(args: dict[str, Any]) -> dict[str, Any]:
+def read(args: dict[str, Any], core: dict[str, Any]) -> dict[str, Any]:
     (validity_then, uid), wanted = _id(args), _count(args, "part", 1)
 
     def work(box: Box) -> tuple[dict[str, Any], Part, list[Part], dict[str, Any]]:
@@ -256,7 +338,7 @@ def _named(part: Part) -> str:
 # --- a file ---
 
 
-def file(args: dict[str, Any]) -> dict[str, Any]:
+def file(args: dict[str, Any], core: dict[str, Any]) -> dict[str, Any]:
     """One attachment, for Klepa: into the folder she made for it, as it is. What it is she finds out, and she reads
     it; its text comes to nobody from here."""
     (validity_then, uid), number = _id(args), _count(args, "number")
@@ -314,7 +396,7 @@ def _store(data: bytes) -> None:
 # --- check ---
 
 
-def check(args: dict[str, Any]) -> dict[str, Any]:
+def check(args: dict[str, Any], core: dict[str, Any]) -> dict[str, Any]:
     close()
     sign_in(trying=True).leave()
     return _said("The mailbox opens.")
@@ -342,7 +424,7 @@ def call(params: dict[str, Any]) -> dict[str, Any]:
         try:
             if tool is None:
                 raise Refused("There is no such tool.")
-            return tool(params.get("arguments") or {})
+            return tool(params.get("arguments") or {}, (params.get("_meta") or {}).get("klepa") or {})
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
     except Refused as refused:
@@ -374,7 +456,7 @@ def main() -> None:
             answer["result"] = {
                 "protocolVersion": message["params"]["protocolVersion"],
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "mail", "version": "0.3.0"},
+                "serverInfo": {"name": "mail", "version": "0.4.1"},
             }
         elif method == "tools/list":
             answer["result"] = {"tools": TOOLS}

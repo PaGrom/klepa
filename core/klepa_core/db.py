@@ -1617,6 +1617,63 @@ SCHEMA_V64: tuple[str, ...] = (
 )
 
 
+# #986: a paper kept out of a person's mail, what the mail said of it, and until when it waits for whose it is; and what
+# this person answered for a sender the mail service vouches for, and a kind of paper.
+SCHEMA_V65: tuple[str, ...] = (
+    """CREATE TABLE mail_paper (
+        evidence_id TEXT PRIMARY KEY REFERENCES evidence(id),
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        sender TEXT,
+        shown TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('bill', 'receipt', 'ticket', 'contract', 'certificate', 'other')),
+        created_at REAL NOT NULL,
+        asked_at REAL,
+        settled_at REAL)""",
+    "CREATE INDEX mail_paper_waiting ON mail_paper(person_id) WHERE settled_at IS NULL",
+    """CREATE TABLE mail_answer (
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        sender TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        shared INTEGER NOT NULL CHECK (shared IN (0, 1)),
+        at REAL NOT NULL,
+        PRIMARY KEY (person_id, sender, kind))""",
+)
+
+
+def _v65(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V65:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (65)")
+
+
+# #1173, #1174: the accounts of a person in a module, by number; a number that worked once is not used again. Nothing of
+# what was linked stands here. `upto`: up to where the person was told what is new; `pending`: a call that told more,
+# which counts once an answer of its run has reached them.
+SCHEMA_V66: tuple[str, ...] = (
+    """CREATE TABLE module_account (
+        module_id TEXT NOT NULL,
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        number INTEGER NOT NULL,
+        since REAL NOT NULL,
+        gone_at REAL,
+        upto TEXT,
+        told_at REAL,
+        pending_upto TEXT,
+        pending_at REAL,
+        pending_run TEXT,
+        PRIMARY KEY (module_id, person_id, number))""",
+)
+
+
+def _v66(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V66:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (66)")
+
+
 def _v64(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V64:
@@ -2037,6 +2094,12 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 64:
         _v64(conn)
         current = 64
+    if current < 65:
+        _v65(conn)
+        current = 65
+    if current < 66:
+        _v66(conn)
+        current = 66
     return current
 
 

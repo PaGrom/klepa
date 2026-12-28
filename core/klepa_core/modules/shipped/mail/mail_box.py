@@ -50,6 +50,7 @@ class Box:
         """`trying`: the password was only just given, so any refusal is of it."""
         host = server.rpartition(":")[0]
         self.folder = None if host == "imap.gmail.com" else "INBOX"  # Gmail has one of all mail, found by its mark
+        self.labels = self.folder is None  # by which Gmail alone says that a mail there is a draft, or was sent
         self.used = False  # whether it has answered: one that then breaks off is worth a new one
         self.imap = _Imap(host, ports[server])
         try:
@@ -91,9 +92,19 @@ class Box:
                 return match[1].decode("ascii", "replace")
         return "INBOX"
 
-    def search(self, *, text: str, sender: str, since: date | None, unread: bool) -> list[int]:
-        """The numbers of the mails that match, the oldest first."""
+    def search(
+        self,
+        *,
+        text: str = "",
+        sender: str = "",
+        since: date | None = None,
+        unread: bool = False,
+        after: int | None = None,
+    ) -> list[int]:
+        """The numbers of the mails that match, the oldest first. `after`: from the next number on, and the last mail
+        in any case."""
         common = ["UNSEEN"] if unread else []
+        common += [f"UID {after + 1}:*"] if after is not None else []
         if since is not None:
             common += ["SINCE", f"{since.day}-{MONTHS[since.month - 1]}-{since.year}"]
         far = []  # imaplib sends one literal a command, so each of these is a search of its own
