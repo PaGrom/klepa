@@ -231,6 +231,7 @@ READERS = {
     "notices.py": "compares",
     "periods.py": "compares",
     "workflows.py": "whether there is a text",
+    "next_value.py": "the page a fact's quote is from, for the same fact on its day: in the same space, shown to nobody",
     "search.py": "the index; `host/tools.py` looks at the words before they are shown",
     "evidence.py": "the page of a photo, for the PDF made of it",
     "merge.py": "the index, and two records made one",
