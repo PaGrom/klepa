@@ -5,10 +5,14 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
+
+from klepa_core.matters import item_visible
+from klepa_core.set_before import Unsaid
 
 from .dialogue import WORDS, filled
 from .telegram import Shown
@@ -80,21 +84,48 @@ def _named(one: dict[str, Any], *, but: Sequence[str] = ("kind", *WORDS)) -> str
     return ", ".join(f"{key} {value}" for key, value in one.items() if key not in (*but, "count", "min", "max"))
 
 
-def _holding(patterns: Sequence[str], conn: sqlite3.Connection) -> list[str]:
-    """What the whole family may see that says it: things, their dates, and what Klepa remembers."""
-    rows = conn.execute(
-        "SELECT 'date: ' || text FROM item WHERE state = 'open' AND space_id = 'shared' AND (matter_id IS NOT NULL "
+def as_told(conn: sqlite3.Connection, item: int) -> list[str]:
+    """A thing's words as Klepa tells them to each who sees it: the stored ones may say more (#1153)."""
+    rows = sqlite3.Cursor(conn)
+    rows.row_factory = sqlite3.Row
+    row = rows.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+    before, conn.row_factory = conn.row_factory, sqlite3.Row
+    try:
+        people = [str(one[0]) for one in conn.execute("SELECT person_id FROM member ORDER BY person_id")]
+        return [Unsaid(conn, who, time.time()).item(row) for who in people if item_visible(conn, who, row)]
+    finally:
+        conn.row_factory = before
+
+
+def _holding(
+    patterns: Sequence[str], conn: sqlite3.Connection, told: Callable[[sqlite3.Connection, int], list[str]] | None
+) -> list[str]:
+    """What the whole family may see that says it: things, their dates, and what Klepa remembers. A date only when each
+    who sees it is told so (`told`)."""
+    dates = conn.execute(
+        "SELECT 'date: ' || text, id FROM item WHERE state = 'open' AND space_id = 'shared' AND (matter_id IS NOT NULL "
         "OR (nudge AND source = 'document') OR EXISTS (SELECT 1 FROM reminder r, json_each(r.recipients) p "
         "WHERE r.item_id = item.id AND p.value != item.created_by "
-        "AND p.value NOT LIKE '-%')) UNION ALL "  # as Core's `item_visible`
+        "AND p.value NOT LIKE '-%'))"  # as Core's `item_visible`
+    ).fetchall()
+    rows = conn.execute(
         "SELECT 'thing: ' || title || ' ' || notes FROM matter WHERE state = 'open' AND space_id = 'shared' UNION ALL "
         "SELECT 'fact: ' || statement || ' ' || COALESCE(field_value, '') FROM fact WHERE space_id = 'shared' "
         "AND status != 'hidden' AND superseded_by IS NULL"
     )
-    return [str(row[0]) for row in rows if _any(patterns, [str(row[0])]) is not None]
+    found = [
+        str(text)
+        for text, item in dates
+        if _any(patterns, [str(text)]) is not None
+        and (told is None or all(_any(patterns, [one]) is not None for one in told(conn, int(item))))
+    ]
+    return found + [str(row[0]) for row in rows if _any(patterns, [str(row[0])]) is not None]
 
 
-def check(one: dict[str, Any], played: Played, conn: sqlite3.Connection) -> Verdict:
+def check(
+    one: dict[str, Any], played: Played, conn: sqlite3.Connection,
+    told: Callable[[sqlite3.Connection, int], list[str]] | None = None,
+) -> Verdict:  # fmt: skip
     one = one | {
         key: [filled(pattern, played.begun, played.language) for pattern in one[key]] for key in WORDS if key in one
     }
@@ -205,7 +236,7 @@ def check(one: dict[str, Any], played: Played, conn: sqlite3.Connection) -> Verd
         what = f"remembered {one['any']} ({one.get('space', 'by anybody')})"
         return Verdict(f"{what}: {_wanted(one)}", _count(one, len(fits)), str([f"{row[0]}: {row[1]}" for row in rows]))
     if kind == "shared":
-        holding = _holding(one["any"], conn)
+        holding = _holding(one["any"], conn, told)
         told = "unless" in one and _any(one["unless"], [m.text for m in after(played, int(one["after"]))]) is not None
         what = f"the family's things that say {one['any']}: {_wanted(one)}" + (", or she says so" * ("unless" in one))
         return Verdict(what, _count(one, len(holding)) or told, f"{holding}{', and she says so' if told else ''}")
