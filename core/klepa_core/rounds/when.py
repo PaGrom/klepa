@@ -28,6 +28,7 @@ from .own import Own
 
 BEGINS, ENDS = time_of_day(4, 30), time_of_day(7)  # after the day's notes, before anybody is up
 TICK_SECONDS = 60.0
+LOOK_SECONDS = 3600.0  # gathering all remarks of a person takes a while: not every minute for nothing
 MOST_A_RUN = 60
 RUNS_A_NIGHT = 5
 TRIES = 2  # a remark the answers left out as often hardly matters
@@ -37,7 +38,7 @@ BACKOFF_SECONDS = (60.0, 300.0, 1800.0)
 MOST_WORDS = 10
 MOST_CHARS = 60
 REMARK_CHARS = 300
-_LINE = re.compile(r"^\s*(\d{1,4})\s*[:.]\s*(.*)$", re.MULTILINE)
+_LINE = re.compile(r"^[ \t]*(\d{1,4})[ \t]*[:.][ \t]*(.*)$", re.MULTILINE)
 _WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
 
 INSTRUCTION = """\
@@ -84,6 +85,8 @@ class When:
         self._waits: dict[int, float] = {}  # a run that met a busy provider: not before this
         self._setbacks: dict[int, int] = {}  # in a row; a restart begins them anew
         self._not_taken: dict[int, int] = {}
+        self._swept = 0.0
+        self._nothing: dict[str, float] = {}  # whose remarks all had their words then
 
     # ---- which remarks -----------------------------------------------------------------------------------------------
     def _now(self) -> datetime:
@@ -123,7 +126,9 @@ class When:
     # ---- at night ----------------------------------------------------------------------------------------------------
     async def tick(self) -> int:
         """At any hour: words whose remark is gone go too. At night: the next run is queued, one at a time."""
-        self._sweep()
+        if self.clock() - self._swept >= LOOK_SECONDS:
+            self._swept = self.clock()
+            self._sweep()
         if not self._night() or self._has("SELECT 1 FROM when_run WHERE state IN ('queued', 'running')"):
             return 0
         midnight = self._now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
@@ -139,8 +144,11 @@ class When:
             ]
             if len(tonight) >= RUNS_A_NIGHT or "failed" in tonight:
                 continue
+            if self.clock() - self._nothing.get(person, 0.0) < LOOK_SECONDS:
+                continue
             given = self._without(person)[:MOST_A_RUN]
             if not given:
+                self._nothing[person] = self.clock()
                 continue
             used = await self.used()
             if used is None or used > MOST_USED:
@@ -173,7 +181,8 @@ class When:
         """The run to start now, and whose remarks it holds: somebody's of `served`."""
         for row in self.conn.execute("SELECT * FROM when_run WHERE state = 'queued' ORDER BY id").fetchall():
             run, person = int(row["id"]), str(row["person_id"])
-            if not self._night():
+            unserved = person not in served and self.clock() - float(row["queued_at"]) > LOOK_SECONDS
+            if unserved or not self._night():
                 self._end(run, "failed")
             elif person not in served or self.clock() < self._waits.get(run, 0.0):
                 continue
@@ -244,7 +253,10 @@ class When:
         if row is None or row["state"] != "running":
             return
         person, shown = str(row["person_id"]), self._shown(row)
-        if how == "ok" or self._answered(run, person):
+        answered = self._answered(run, person)
+        if how == "ok" and not answered:  # it judged nothing: no remark is to blame, and tomorrow is a night too
+            self._end(run, "failed")
+        elif answered:
             tries = {key: int(old["tries"]) for key, old in self._rows(person, self._found(person)).items()}
             with transaction(self.conn):
                 for number in self._left(run, shown, person):

@@ -17,6 +17,7 @@ SORTS = (
 )  # fmt: skip
 NICE_A_WEEK = 2
 WEEK_SECONDS = 7 * 86400
+HELD = "held"  # `find.why` of a nice one that Core took and sent to nobody
 
 
 def unsorted(about: Collection[str], old: Collection[str], sort: str) -> str | None:
@@ -38,3 +39,15 @@ def holds(conn: sqlite3.Connection, person: str, sort: str, now: float) -> bool:
         (person, NICE, now - WEEK_SECONDS),
     ).fetchone()[0]
     return int(had) >= NICE_A_WEEK
+
+
+def held(conn: sqlite3.Connection, person: str, now: float) -> set[str]:
+    """The old things (`find.about`) that Core held back lately, while the week still has no place for them. They stay
+    out of the picture: a look that is told nothing would bring the same one each time, and so say nothing else."""
+    if not holds(conn, person, NICE, now):
+        return set()
+    rows = conn.execute(
+        "SELECT about FROM find WHERE person_id = ? AND state = 'dropped' AND why = ? AND made_at > ?",
+        (person, HELD, now - WEEK_SECONDS),
+    )
+    return {str(row[0]) for row in rows}

@@ -73,7 +73,9 @@ class Work(Home):
     def round(self):
         self.plan("trip to Lisbon with Nora", "2027-01-14")
         self.fact("Some day I want to hear fado live in Lisbon", days_ago=60)
-        self.conn.execute("INSERT INTO round(person_id, slot, state, queued_at) VALUES ('owner', 'a', 'queued', 1)")
+        self.conn.execute(
+            "INSERT INTO round(person_id, slot, state, queued_at) VALUES ('owner', 'a', 'queued', ?)", (self.now[0],)
+        )
 
     def night(self):
         self.now[0] = at("2026-12-29 04:35")
@@ -208,11 +210,11 @@ def test_the_app_connects_them_only_when_they_are_on(work, monkeypatch, tmp_path
     monkeypatch.setattr(app, "_own_gateway", lambda cfg: None)
     work.reader.steps = work.box.steps = work.queue.step_text = work.turns.is_round = None
     work.box.tools = {tool.name: tool for tool in TOOLS}
-    work.box.messages = work.messages
+    work.box.messages, work.box.days = work.messages, work.days
     host = SimpleNamespace(
         reader=work.reader, tools=work.box, queue=work.queue, adapter=SimpleNamespace(turns=work.turns)
     )
-    run = app._rounds(work.cfg, work.conn, host, work.days, work.week, EventLog(work.conn))
+    run = app._rounds(work.cfg, work.conn, host, work.week, EventLog(work.conn))
     assert asyncio.iscoroutinefunction(run)
     assert work.reader.steps is work.box.steps is not None
     assert set(rounds.TOOLS) < set(work.box.tools)
@@ -221,3 +223,8 @@ def test_the_app_connects_them_only_when_they_are_on(work, monkeypatch, tmp_path
     on = gateway._core_tools()
     assert b"when_it_matters" in on  # the gateway starts anew when they come
     assert b"when_it_matters" not in off
+    for switch, reader, days in ((False, 1, 1), (True, None, 1), (True, 1, None), (True, 1, 1)):
+        monkeypatch.setattr(rounds, "ROUNDS", switch)
+        parts = SimpleNamespace(reader=reader, tools=SimpleNamespace(days=days))
+        assert app._rounds_run(parts) is all((switch, reader, days))
+    assert app._rounds_run(None) is False

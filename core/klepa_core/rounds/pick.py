@@ -23,10 +23,12 @@ from ..knowledge import Refused
 from .near import Near
 from .old import Remark, candidates, not_again, plan_sha, remarks
 from .picture import Pictures
+from .sorts import held
 
 MOST = 4
 SECONDS = 60.0
 REMARK_CHARS = 300
+UNSERVED_SECONDS = 3600.0  # a round of somebody whom no reader serves ends then
 NONE, FAILED = "none", "failed"  # in `near_sha`, beside a digest: there was nothing to pick from; the step failed
 _PAIR = re.compile(r"(\d{1,4})\s*:\s*r?(\d{1,4})")
 
@@ -78,10 +80,15 @@ class Picking:
         """The next round that needs this step, and whose it is: somebody's of `served`. One that needs none is ready
         for its look at once."""
         for row in self.conn.execute(
-            "SELECT id, person_id FROM round WHERE state = 'queued' AND near_sha IS NULL ORDER BY queued_at, id"
+            "SELECT * FROM round WHERE state = 'queued' AND near_sha IS NULL ORDER BY queued_at, id"
         ).fetchall():
             number, person = int(row["id"]), str(row["person_id"])
             if person not in served or person not in self.pictures.chats:
+                if self.clock() - float(row["queued_at"]) > UNSERVED_SECONDS:
+                    self.conn.execute(
+                        "UPDATE round SET state = 'failed', why = 'no reader', ended_at = ? WHERE id = ?",
+                        (self.clock(), number),
+                    )
                 continue
             plans = self.pictures.plans(person)
             pairs = self._pairs(person, plans.near)
@@ -107,6 +114,11 @@ class Picking:
                 self.conn.execute(
                     "UPDATE round_pick SET round_id = ? WHERE round_id = ? AND state = 'waiting'", (number, before)
                 )
+            self.conn.execute(  # what waited of an older look, and was not taken over
+                "DELETE FROM round_pick WHERE state = 'waiting' AND round_id != ? "
+                "AND person_id = (SELECT person_id FROM round WHERE id = ?)",
+                (number, number),
+            )
             self.conn.execute(
                 "UPDATE round SET state = 'queued', near_sha = ?, picture = NULL WHERE id = ?",
                 (sha, number),
@@ -134,8 +146,8 @@ class Picking:
             return ""
         person, given = str(row["person_id"]), self._given(row)
         plans = self.pictures.plans(person)
-        if [one.seen.key for one in plans.near] != given["plans"]:  # a plan came or went: its numbers are others now
-            given["plans"] = [one.seen.key for one in plans.near]
+        if not given.get("asked"):  # the numbers as the run is shown them; the host may ask for the text once more
+            given |= {"asked": True, "plans": [one.seen.key for one in plans.near]}
             self.conn.execute("UPDATE round SET picture = ? WHERE id = ?", (json.dumps(given), number))
         found = self._remarks(person)
         lines = [
@@ -164,11 +176,11 @@ class Picking:
                 continue
             if given["plans"][at] in near and given["remarks"][of] in found:
                 chosen.setdefault(given["remarks"][of], given["plans"][at])
-        pairs = list(chosen.items())[:MOST]
+        shown = [(found[remark], plan) for remark, plan in chosen.items()]
+        pairs = not_again(self.conn, person, shown, list(near.values()), self.clock())[:MOST]
         with transaction(self.conn):
             self.conn.execute("DELETE FROM round_pick WHERE round_id = ? AND state = 'waiting'", (number,))
-            for remark, plan in pairs:
-                one = found[remark]
+            for one, plan in pairs:
                 self.conn.execute(
                     "INSERT OR REPLACE INTO round_pick(round_id, person_id, kind, ref, plan, plan_sha, state, at) "
                     "VALUES (?, ?, ?, ?, ?, ?, 'waiting', ?)",
@@ -197,13 +209,14 @@ class Picking:
         person = str(row["person_id"])
         found = self._remarks(person)
         near = {one.seen.key for one in self.pictures.plans(person).near}
+        back = held(self.conn, person, self.clock())
         rows = self.conn.execute(
             "SELECT * FROM round_pick WHERE round_id = ? AND state = 'waiting' ORDER BY rowid", (number,)
         ).fetchall()
         return [
             (found[key], str(one["plan"]))
             for one in rows
-            if (key := f"{one['kind']}:{one['ref']}") in found and one["plan"] in near
+            if (key := f"{one['kind']}:{one['ref']}") in found and key not in back and one["plan"] in near
         ]
 
     def recover(self) -> None:

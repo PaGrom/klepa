@@ -165,11 +165,55 @@ def test_what_is_missing_twice_hardly_matters(night):
     for tries in (1, 2):
         night.tick(f"2026-12-29 04:{35 + tries}")
         run, _ = night.begin()
-        if tries == 1:
-            night.when.note(run, "1: trip")
+        night.when.note(run, "1: trip")  # the newest each time; the older one is left out
+        night.fact("The lamp flickers", days_ago=9)
         night.when.over(run, "ok")
-    assert sorted((state, tries) for _, _, state, tries in night.rows()) == [("hardly", 2), ("words", 0)]
-    assert night.tick("2026-12-29 04:50") == 0
+    assert sorted((state, tries) for _, _, state, tries in night.rows()) == [("hardly", 2), ("words", 0), ("words", 0)]
+
+
+def test_a_night_without_a_word_is_the_runs_fault_and_no_remarks(night):
+    """The model that says "done" and calls nothing has judged nothing: else its two nights would be for good."""
+    night.fact("My passport runs out in March", days_ago=20)
+    for day in ("29", "30", "31"):
+        assert night.tick(f"2026-12-{day} 04:35") == 1
+        run, _ = night.begin()
+        night.when.over(run, "ok")
+        assert night.rows() == []
+        assert night.tick(f"2026-12-{day} 04:36") == 0  # not again tonight
+    assert night.runs() == ["failed"] * 3
+
+
+def test_an_empty_line_takes_no_words_of_the_next(night):
+    for n in range(3):
+        night.fact(f"Remark of number {n} about the kettle", days_ago=20 + n)
+    night.tick()
+    run, _ = night.begin()
+    night.when.note(run, "1:\n2: trip, flight\n\n3:   \n")
+    assert {night.item_no(run, ref): words for ref, words, *_ in night.rows()} == {1: None, 2: "trip, flight", 3: None}
+
+
+def test_the_remarks_are_not_gathered_every_minute(night, monkeypatch):
+    night.fact("My passport runs out in March", days_ago=20)
+    night.tick()
+    run, _ = night.begin()
+    night.answer(run)
+    night.when.over(run, "ok")
+    asked, found = [], night.when._found
+    monkeypatch.setattr(night.when, "_found", lambda person: asked.append(person) or found(person))
+    for minute in range(120):  # two hours of the night
+        night.now[0] = at("2026-12-29 04:36") + minute * 60
+        asyncio.run(night.when.tick())
+    assert len(asked) <= 6
+
+
+def test_a_run_of_somebody_without_a_reader_stands_in_nobodys_way(night):
+    night.fact("My passport runs out in March", days_ago=20)
+    night.tick("2026-12-29 04:35")
+    assert night.when.next(["member"]) is None
+    assert night.runs() == ["queued"]
+    night.now[0] += 3601
+    assert night.when.next(["member"]) is None
+    assert night.runs() == ["failed"]
 
 
 def test_a_busy_provider_costs_no_try_and_waits(night):
@@ -249,7 +293,8 @@ def test_words_of_somebody_who_left_the_mode_stay_only_while_the_remark_does(nig
     night.tick("2026-12-29 11:00")
     assert [ref for ref, *_ in night.rows()] == [key]
     night.knowledge.forget(("shared", "personal:owner"), "owner", f"fact:{key}")
-    night.tick("2026-12-29 11:01")
+    assert night.when.words("owner") == {}
+    night.tick("2026-12-29 12:01")
     assert night.rows() == []
 
 

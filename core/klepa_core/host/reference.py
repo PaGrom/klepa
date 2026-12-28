@@ -432,6 +432,8 @@ def _add_rounds(values: dict[str, Any], layout: HostLayout) -> None:
         "memory": {"search": {"enabled": False}},
         "tools": {"alsoAllow": names},
     }
+    # where the members have no agents yet, main has no list of its own: it keeps what the common one held
+    values["agents.entries"][MAIN].setdefault("tools", {"alsoAllow": FIXED["tools.alsoAllow"]})
     for key in ("tools.alsoAllow", "gateway.tools.deny"):
         values[key] = [*FIXED[key], *names]
 

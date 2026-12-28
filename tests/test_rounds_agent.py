@@ -62,6 +62,12 @@ def test_on_their_agent_has_their_tools_alone_and_every_other_agent_what_it_had(
     assert changed == {"tools.alsoAllow", "gateway.tools.deny"}  # and nothing else of the gateway's
 
 
+def test_without_agents_of_the_members_main_keeps_its_own_list(settings):
+    alone = replace(settings[0], member_agents=()), settings[1]
+    off, on = table(alone, False), table(alone, True)
+    assert on["agents.entries"][MAIN]["tools"] == {"alsoAllow": off["tools.alsoAllow"]}
+
+
 def test_its_runs_are_cores_and_never_a_persons():
     assert run_kind(rounds_key(7), "job-7", probes=frozenset()) is RunKind.CORE
     assert {MAIN, ROUNDS_AGENT} == CORES

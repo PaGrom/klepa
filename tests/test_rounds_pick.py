@@ -8,6 +8,7 @@ from klepa_core.events import EventLog
 from klepa_core.knowledge import Refused
 from klepa_core.rounds.pick import MOST, Picking
 from klepa_core.rounds.picture import Pictures
+from klepa_core.rounds.sorts import HELD, NICE
 from rounds_home import CHATS, ZONE, Home
 
 
@@ -248,3 +249,73 @@ def test_nothing_is_noted_once_it_is_over(table):
     table.pick.over(number, "ok")
     with pytest.raises(Refused, match="over"):
         table.pick.note(number, "1: 1")
+
+
+def test_one_that_was_held_back_leaves_the_picture_while_the_week_has_had_its_two(table):
+    """Else the look that is told nothing brings it again and again, and says nothing of what else there is."""
+    _, fado = lisbon(table)
+    number = table.round()
+    table.begin()
+    table.pick.note(number, "1: 1")
+    table.pick.over(number, "ok")
+    for name, state, why in (("a", "sent", None), ("b", "sent", None), (f"fact:{fado}", "dropped", HELD)):
+        table.conn.execute(
+            "INSERT INTO find(round_id, person_id, about, sort, state, why, made_at) "
+            "VALUES (?, 'owner', ?, ?, ?, ?, ?)",
+            (number, name, NICE, state, why, table.now[0]),
+        )
+    assert table.picked(number) == []
+    table.now[0] += 8 * 86400
+    assert len(table.picked(number)) == 1  # a place is free: it may come after all
+
+
+def test_a_pair_that_was_told_is_not_made_again_though_the_step_names_it(table):
+    """The remark is a candidate for another plan, and the step names it beside the one it was told with."""
+    table.plan("trip to Lisbon with Nora", "2027-01-14")
+    first = table.round()
+    table.fact("Some day I want to hear fado live in Lisbon", days_ago=60)
+    table.begin()
+    table.pick.note(first, "1: 1")
+    table.pick.over(first, "ok")
+    table.conn.execute("UPDATE round SET state = 'done' WHERE id = ?", (first,))
+    table.conn.execute("UPDATE round_pick SET state = 'told', at = ?", (table.now[0],))
+    table.plan("fado concert", "2027-01-20")
+    second = table.round()
+    assert table.begin() == (second, "owner")
+    assert table.pick.note(second, f"{table.place(second, 'trip to Lisbon')}: 1") == {"status": "noted", "pairs": 0}
+    assert [row[0] for row in table.conn.execute("SELECT state FROM round_pick")] == ["told"]
+
+
+def test_a_plan_made_while_it_thinks_moves_no_number(table):
+    trip, _ = lisbon(table)
+    number = table.round()
+    table.begin()
+    assert "1. trip to Lisbon" in table.pick.prompt(number)
+    table.plan("dentist", "2027-01-02")
+    table.pick.prompt(number)  # asked for once more by the host
+    table.pick.note(number, "1: 1")
+    table.pick.over(number, "ok")
+    assert [key for _, key in table.picked(number)] == [f"item:{trip}"]
+
+
+def test_what_waited_of_an_older_look_goes_with_a_new_answer(table):
+    lisbon(table)
+    for lines in ("1: 1", "-"):
+        number = table.round()
+        table.begin()
+        table.pick.note(number, lines)
+        table.pick.over(number, "ok")
+        table.conn.execute("UPDATE round SET state = 'done' WHERE id = ?", (number,))
+        table.plan("dentist", "2027-01-04")
+    assert table.conn.execute("SELECT COUNT(*) FROM round_pick").fetchone()[0] == 0
+
+
+def test_a_round_of_somebody_without_a_reader_ends(table):
+    lisbon(table)
+    number = table.round()
+    assert table.pick.next(["member"]) is None
+    assert table.state(number)[0] == "queued"
+    table.now[0] += 3601
+    assert table.pick.next(["member"]) is None
+    row = table.conn.execute("SELECT state, why FROM round").fetchone()
+    assert tuple(row) == ("failed", "no reader")

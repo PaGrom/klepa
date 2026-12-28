@@ -1161,15 +1161,23 @@ def _voice(
     return voice
 
 
+def _rounds_run(host: HostParts | None) -> bool:
+    """#638: switched off for everybody so far. The small steps are the reader's units, over the days' notes."""
+    return rounds.ROUNDS and host is not None and host.reader is not None and host.tools.days is not None
+
+
 def _rounds(
-    cfg: Config, conn: sqlite3.Connection, host: HostParts, days: DayNotes, week: Week, events: EventLog
+    cfg: Config, conn: sqlite3.Connection, host: HostParts | None, week: Week, events: EventLog
 ) -> Callable[[asyncio.Event], Awaitable[None]]:
     """#638: the small steps of the rounds, as units of the reader. What is returned queues the night's runs."""
     from .host.round_tools import ROUND_TOOLS
 
-    zone, gateway, tools, messages = ZoneInfo(cfg.timezone), _own_gateway(cfg), host.tools, host.tools.messages
+    assert host is not None
     assert host.reader is not None
+    zone, gateway, tools = ZoneInfo(cfg.timezone), _own_gateway(cfg), host.tools
+    messages, days = tools.messages, tools.days
     assert messages is not None
+    assert days is not None
     own = Own(
         conn,
         messages,
@@ -1943,8 +1951,8 @@ async def run_service(
                         conn, unit, names, datetime.now(ZoneInfo(cfg.timezone)).date(), ZoneInfo(cfg.timezone)
                     )
                 nights = None
-                if rounds.ROUNDS and host is not None and host.reader is not None and host.tools.days is not None:
-                    nights = _rounds(cfg, conn, host, host.tools.days, week, events)  # #638: off for everybody so far
+                if _rounds_run(host):
+                    nights = _rounds(cfg, conn, host, week, events)
                 voice = None
                 if host is not None and host.reader is not None:
                     voice = _voice(cfg, conn, host, reminders, events)  # 2026-12-18: reminders in the model's words
