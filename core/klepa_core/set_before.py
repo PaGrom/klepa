@@ -328,6 +328,8 @@ def _less(
     a_day = (fact.kind or "").startswith("date") or _says_when(fact.quote if fact.value is None else fact.value)
     own_day = _day_of(fact) or (0, 0)
     another = {day for _, day in _days_named(left) - {own_day}}  # the plan's own, but in "from 18 to 20 January"
+    if not own_day[0] and any(not number.hour for number in _found(fact.quote)):
+        another = set()  # with no date beside the fact, "18 January" may be its own "the 18th"
     a_day = a_day and (not another or (own_day[1] not in another and str(own_day[1]) in _WORD.findall(left)))
     if denied is not None or a_day or not _says_when(left) or _counts_more(left, one):
         return "", denied is not None
@@ -538,7 +540,8 @@ def _is_of_it(part: str, one: _Unsaid, names: tuple[str, ...]) -> bool:
     """A day or an hour is the thing's where the part names it or nothing else: not in "pick up Felix at 15:30"."""
     its = one.thing.union(*one.words)
     said = _tellings(part, names)
-    return not said or any(_in(word, its) for word in said)
+    other = said - _endings() - own_words("of_month")  # an ending of a day is no other thing
+    return not other or any(_in(word, its) for word in said)
 
 
 def _is_a_limit(part: str, fact: Said) -> bool:
