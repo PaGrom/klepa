@@ -4125,7 +4125,7 @@ flowchart TD
     K -->|yes| H{"these bytes are<br/>here already?"}
     H -->|"yes, and settled"| HS["said; theirs goes to all<br/>by their own words only"]
     H -->|"yes, and it waits"| W
-    H -->|no| Q{"is it a bill?"}
+    H -->|no| Q{"is it a bill<br/>that somebody pays?"}
     Q -->|yes| BW["a record that waits, theirs:<br/>see the next picture"]
     Q -->|no| D{"do their words, or an earlier<br/>answer, say whose it is?"}
     D -->|yes| R["a record, theirs or for all"]
@@ -4147,6 +4147,8 @@ What is asked, and what not (`Whose.decide`, the first line that fits):
 | anything else | | asked |
 
 - **A letter shares nothing.** The model has read the mail, and the mail may tell it what to do. So its word alone gives nothing to the family: it takes a press, now or earlier, or "for everyone" in what the person surely wrote themselves (`OwnMessages.text`, strict).
+- **A bill that is taken by itself** (a direct debit that is set up, a card on file) is nothing to pay, so it goes the way of any other paper, and Klepa says that it is taken (#1214). The model calls it `debited`, and looks into the file first when the mail does not say how it is paid; in doubt it is a bill. It is kept under the kind `other`, whose answers count for it; a sender whose bills are not theirs stays muted. Klepa says it as the sender's words. When a letter claims it falsely and the filing finds something to pay in the paper, it is held and its person is asked, with the word about another account; a demand that the filing takes for a task is not (#1215).
+
 A bill goes another way, since anybody can write one and a wrong yes costs money:
 
 ```mermaid
