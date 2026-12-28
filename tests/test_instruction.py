@@ -331,6 +331,20 @@ def test_filing_instruction_names_its_tools():
         assert rule in text
 
 
+def test_a_filing_makes_nothing_to_do_of_money_that_goes_by_itself():
+    """#1211: a bank's contract said that the bank takes its fee itself, and its filing made "pay the fee" of it."""
+    from klepa_core.host.instruction import extractor_instruction, filing_instruction
+
+    text = filing_instruction("en")
+    assert "Money that the bank or the payee takes by itself" in text
+    assert "is nothing to pay: no item, bill, period or reminder" in text
+    assert "a paper that does not say how it is paid, is a bill" in text
+    # a filing has the facts alone, so the reading has to keep how it is paid
+    read = extractor_instruction("en")
+    assert "When the page says that a payment is taken by itself" in read
+    assert "what must be on the account by then" in read
+
+
 def test_the_extractor_keeps_both_ends_of_a_leg():
     """#727: a filing has the facts alone, so an arrival no fact holds cannot be filed."""
     from klepa_core.host.instruction import extractor_instruction
