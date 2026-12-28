@@ -26,7 +26,7 @@ from .opener import LEFT, TOO_LONG, TOO_MANY, WHY, Opener
 from .sender import letter
 from .whose import Whose, unlinked
 
-KEEPS = False  # until bills and receipts are ready (#986, D2): then everybody with Klepa's mail module has it
+KEEPS = True  # everybody with Klepa's mail module has it (#986)
 A_DAY = 20
 DAY = 86_400.0
 NAME_CHARS = 80

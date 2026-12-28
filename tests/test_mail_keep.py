@@ -1,5 +1,4 @@
-"""`mail_keep` (#986): Klepa keeps an attachment of a person's mail as a paper of theirs. Switched off until bills are
-ready."""
+"""`mail_keep` (#986): Klepa keeps an attachment of a person's mail as a paper of theirs."""
 
 import json
 
@@ -88,8 +87,8 @@ def stand(core_db, tmp_path, monkeypatch):
 
 
 # ---- who has it ------------------------------------------------------------------------------------------------------
-def test_switched_off_nobody_has_it(stand):
-    assert keeper_module.KEEPS is False
+def test_who_has_it(stand):
+    assert keeper_module.KEEPS is True
     [module] = stand.store.of("member")
     assert "mail_keep(" in stand.hub._next(module, "read", "member")
     assert stand.hub._next(module, "look", "member") == ""
