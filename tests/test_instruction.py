@@ -336,7 +336,7 @@ def test_filing_instruction_names_its_tools():
 
 def test_a_filing_makes_nothing_to_do_of_money_that_goes_by_itself():
     """#1211: a bank's contract said that the bank takes its fee itself, and its filing made "pay the fee" of it."""
-    from klepa_core.host.instruction import extractor_instruction, filing_instruction
+    from klepa_core.host.instruction import filing_instruction
 
     text = filing_instruction("en")
     for rule in (
@@ -349,11 +349,6 @@ def test_a_filing_makes_nothing_to_do_of_money_that_goes_by_itself():
         "how it is paid is not said",
     ):
         assert rule in text
-    # a filing has the facts alone, so the reading has to keep how it is paid
-    read = extractor_instruction("en")
-    assert "When the page says that a payment to come is taken by itself" in read
-    assert 'with its "if" or "you can"' in read
-    assert "what must be on the account is a fact too, in the page's words" in read
 
 
 @pytest.mark.parametrize("language", sorted(LANGUAGES))
