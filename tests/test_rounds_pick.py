@@ -287,13 +287,18 @@ def test_a_pair_that_was_told_is_not_made_again_though_the_step_names_it(table):
 
 
 def test_a_plan_made_while_it_thinks_moves_no_number(table):
+    gone = table.plan("haircut", "2026-12-30")
     trip, _ = lisbon(table)
     number = table.round()
     table.begin()
-    assert "1. trip to Lisbon" in table.pick.prompt(number)
+    assert "\n2. trip to Lisbon" in table.pick.prompt(number)
     table.plan("dentist", "2027-01-02")
-    table.pick.prompt(number)  # asked for once more by the host
-    table.pick.note(number, "1: 1")
+    table.conn.execute("UPDATE item SET state = 'done' WHERE id = ?", (gone,))
+    again = table.pick.prompt(number)  # asked for once more by the host
+    assert "\n2. trip to Lisbon" in again
+    assert "dentist" not in again
+    assert "haircut" not in again
+    table.pick.note(number, "2: 1")
     table.pick.over(number, "ok")
     assert [key for _, key in table.picked(number)] == [f"item:{trip}"]
 

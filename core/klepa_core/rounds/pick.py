@@ -145,7 +145,7 @@ class Picking:
         if row is None:
             return ""
         person, given = str(row["person_id"]), self._given(row)
-        plans = self.pictures.plans(person)
+        plans = self.pictures.plans(person, given["plans"] if given.get("asked") else ())
         if not given.get("asked"):  # the numbers as the run is shown them; the host may ask for the text once more
             given |= {"asked": True, "plans": [one.seen.key for one in plans.near]}
             self.conn.execute("UPDATE round SET picture = ? WHERE id = ?", (json.dumps(given), number))

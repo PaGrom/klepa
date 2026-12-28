@@ -114,11 +114,12 @@ class Pictures:
     def today(self) -> date:
         return datetime.fromtimestamp(self.clock(), self.zone).date()
 
-    def plans(self, person: str) -> Picture:
-        """The plans alone, each as it stands in the picture: what the step that picks is shown of them."""
+    def plans(self, person: str, shown: Sequence[str] = ()) -> Picture:
+        """The plans alone, each as it stands in the picture: what the step that picks is shown of them. `shown`: the
+        keys of a list that was shown before, which keep their numbers; what came since is left out."""
         today = self.today()
-        things = tuple(near(self.own, self.week, person, today))
-        return _numbered("\n".join(_near_line(one, today) for one in things), things)
+        things = tuple(one for one in near(self.own, self.week, person, today) if not shown or one.seen.key in shown)
+        return _numbered("\n".join(_near_line(one, today) for one in things), things, shown)
 
     @staticmethod
     def _words(text: str) -> str:
@@ -218,10 +219,10 @@ def _cut(head: str, parts: Sequence[_Part], most: int) -> str:
     return whole
 
 
-def _numbered(text: str, things: tuple[Near, ...]) -> Picture:
-    """Each matter gets its number where it first stands, and is found by it after."""
-    numbers: dict[str, str] = {}
-    given: dict[str, str] = {}
+def _numbered(text: str, things: tuple[Near, ...], shown: Sequence[str] = ()) -> Picture:
+    """Each matter gets its number where it first stands, and is found by it after; those of `shown` have theirs."""
+    given = {key: str(place) for place, key in enumerate(shown, start=1)}
+    numbers = {place: key for key, place in given.items()}
     counts: dict[str, int] = {}
 
     def number(found: re.Match[str]) -> str:
