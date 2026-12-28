@@ -132,6 +132,7 @@ READERS = {
     "filing.py": "a record's own facts, for the filing of that record",
     "periods.py": "a record's own facts, compared",
     "payments.py": "a record's own facts, compared",
+    "next_value.py": "a fact's own quote, kept with it on its day in the same space; shown to nobody",
     "forgetting.py": "a background look through notes, which answers with the numbers of lines",
     "db.py": "the schema",
     "move/movefile.py": "the owner's file of a move, checked",

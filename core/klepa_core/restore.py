@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import cards, keeping, notes, statuscard
+from . import cards, keeping, next_value, notes, statuscard
 from .config import Config
 from .daynotes import OFF
 from .db import VOICE_SUFFIXES, connect, migrate, owner_service_chat, seed, transaction
@@ -270,6 +270,8 @@ def _apply(conn: sqlite3.Connection, entry: dict[str, Any]) -> str:
         if hide:
             conn.execute("UPDATE fact SET status = 'hidden' WHERE id = ?", (row["id"],))
             keeping.forgotten(conn, ident, time.time())
+            if entry.get("source"):  # #1126
+                next_value.forgotten(conn, row, str(resolve(conn, str(entry["source"])) or entry["source"]))
             return "applied"
         if row["field_kind"] is not None and row["conflict_with"] is None and newer_value(conn, row) is not None:
             return "kept"
