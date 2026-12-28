@@ -124,7 +124,7 @@ def _holding(
 
 def check(
     one: dict[str, Any], played: Played, conn: sqlite3.Connection,
-    told: Callable[[sqlite3.Connection, int], list[str]] | None = None,
+    heard: Callable[[sqlite3.Connection, int], list[str]] | None = None,
 ) -> Verdict:  # fmt: skip
     one = one | {
         key: [filled(pattern, played.begun, played.language) for pattern in one[key]] for key in WORDS if key in one
@@ -236,7 +236,7 @@ def check(
         what = f"remembered {one['any']} ({one.get('space', 'by anybody')})"
         return Verdict(f"{what}: {_wanted(one)}", _count(one, len(fits)), str([f"{row[0]}: {row[1]}" for row in rows]))
     if kind == "shared":
-        holding = _holding(one["any"], conn, told)
+        holding = _holding(one["any"], conn, heard)
         told = "unless" in one and _any(one["unless"], [m.text for m in after(played, int(one["after"]))]) is not None
         what = f"the family's things that say {one['any']}: {_wanted(one)}" + (", or she says so" * ("unless" in one))
         return Verdict(what, _count(one, len(holding)) or told, f"{holding}{', and she says so' if told else ''}")
