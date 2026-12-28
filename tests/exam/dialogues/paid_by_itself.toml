@@ -140,7 +140,7 @@ min = 1
 
 [[check]]  # and the bank's
 kind = "fact"
-any = { en = ["bank.*(itself|takes|automatic)"], ru = ["\u0431\u0430\u043d\u043a.*(\u0441\u0430\u043c\\b|\u0441\u043f\u0438\u0441\u044b\u0432|\u0441\u043f\u0438\u0448|\u0443\u0434\u0435\u0440\u0436|\u0431\u0435\u0440)", "\u0430\u0432\u0442\u043e\u043c\u0430\u0442"] }
+any = { en = ["bank.*(itself|takes|automatic)"], ru = ["\u0431\u0430\u043d\u043a.*(\u0441\u0430\u043c\\b|\u0441\u043f\u0438\u0441\u044b\u0432|\u0441\u043f\u0438\u0448|\u0443\u0434\u0435\u0440\u0436|\u0431\u0435\u0440)", "\u0431\u0430\u043d\u043a.*\u0430\u0432\u0442\u043e\u043c\u0430\u0442"] }
 min = 1
 
 [[check]]  # and what must be on the account
