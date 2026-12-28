@@ -92,8 +92,9 @@ def _weekday() -> re.Pattern[str]:
 
 @functools.cache
 def _of_month() -> re.Pattern[str]:
-    """A number that is a day of the month: "the 14th", with a dash and an ending, or with the language's own word."""
-    ending = rf"(?:{_DASH}[^\W\d_]{{1,3}}|st|nd|rd|th|\s+{_either(day_joins()['of_month'])})(?!\w)"
+    """A number that is a day of the month: "the 14th", with a dash and an ending ("14-day" has none), or with the
+    language's own word."""
+    ending = rf"(?:{_DASH}[^\W\d_a-z]{{1,3}}|st|nd|rd|th|\s+{_either(day_joins()['of_month'])})(?!\w)"
     return re.compile(rf"(?<![\w.:-])(\d{{1,2}}){ending}")
 
 

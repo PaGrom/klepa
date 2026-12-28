@@ -63,6 +63,7 @@ def test_today_and_tomorrow_are_as_of_the_day_it_is_for():
 @pytest.mark.parametrize(("text", "found"), [
     ("dentist on 14 January", True), ("dentist 14.01", True), ("guests 13\u201315 January", True),
     ("dentist on the 14th", True), ("dentist on the 13th", False), ("the 114th dentist", False), ("room 14", False),
+    ("a 14-day trial", False),
     ("dentist on Thursday", False), ("dentist today", False), ("guests from Monday to Friday", False),
 ])  # fmt: skip
 def test_in_a_month_only_a_date_says_the_day(text, found):

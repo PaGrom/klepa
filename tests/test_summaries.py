@@ -157,14 +157,24 @@ def test_a_one_time_task_not_done_is_left_over_and_free(wk):
     assert (only.id, only.weight, only.note) == (f"l{made}@2027-01-08", "free", "one time, not done on its day")
 
 
+@pytest.mark.parametrize(("day", "left"), [("2026-12-20", True), ("2027-01-08", False)])
+def test_a_one_time_task_long_past_or_asked_for_is_open_like_any_to_do(wk, day, left):
+    """No list may lose what is still to be done: past the 14 days, or in an answer, which has nothing left over."""
+    made = item(wk.conn, "buy the cough syrup", kind="task", day=day, rule=ONCE, todo=True)
+    assert week_of(wk, left=left) == [(f"o{made}", "open", None)]
+    matters.close(wk.conn, made, day, "owner", AT_NINE)
+    assert week_of(wk, left=left) == []
+
+
 def test_one_only_told_once_is_not_left_over(wk):
     item(wk.conn, "the bins go out", kind="task", day="2027-01-08", rule=ONCE)
     assert week_of(wk) == []
 
 
-def test_when_no_text_comes_a_one_time_errand_is_in_core_s_template(wk):
+@pytest.mark.parametrize("day", ["2027-01-13", "2027-01-08"])
+def test_when_no_text_comes_a_one_time_errand_is_in_core_s_template(wk, day):
     """Which of them matter only the writer can tell; without one it is better told than lost."""
-    item(wk.conn, "buy the cough syrup", kind="task", rule=ONCE, todo=True)
+    item(wk.conn, "buy the cough syrup", kind="task", day=day, rule=ONCE, todo=True)
     wk.queue_day(MONDAY.isoformat())
     row = wk.conn.execute("SELECT * FROM week_summary WHERE person_id = 'owner'").fetchone()
     assert "buy the cough syrup" in row["template"]
@@ -910,6 +920,16 @@ def test_a_bills_day_is_asked_for_every_time(wk):
         assert "weekday or its date" in refused(wk, summary, "Pay the rent and the gas soon.")
     assert "p2" in refused(wk, summary, "Pay the rent on Thursday, the gas soon.")
     write(wk, summary, "Pay the rent and the gas on 14-15 January.")
+
+
+def test_that_guests_stay_all_week_is_no_bill_s_day(wk):
+    bill = item(wk.conn, "pay rent", kind="due", day="2026-12-14", rule={"kind": "monthly", "day": 14}, todo=True,
+                nudge=1, source="document")  # fmt: skip
+    periods.add_row(wk.conn, bill, date(2027, 1, 14), date(2027, 1, 14), "one", "filing", AT_NINE)
+    summary = turn(wk)
+    for _ in range(2):
+        assert "a bill needs its day" in refused(wk, summary, "Guests from Monday to Sunday. Do pay the rent.")
+    write(wk, summary, "Guests from Monday to Sunday. The rent is due on Thursday.")
 
 
 def test_a_bill_due_today_goes_through_as_today(wk):

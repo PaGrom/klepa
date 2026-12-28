@@ -172,6 +172,53 @@ def test_a_day_that_a_listed_thing_tells_is_not_given_twice(home):
     assert ("2026-12-27" in line, "2026-12-30" in line, "2027-01-05" in line) == (True, False, True)
 
 
+def both_flights(home, thing, *, person="owner", space="shared"):
+    return [
+        home.plan(f"flight of {day}", day, person, source="document", said=False, matter=thing, space=space,
+                  in_summary=0, fact=(home.key("field_value", day), 1))
+        for day in ("2026-12-27", "2027-01-05")
+    ]  # fmt: skip
+
+
+def test_a_dropped_plan_kept_out_of_the_summary_does_not_hide_the_guests(home):
+    """The model may have made it so unasked, and dropped it is only a no to a reminder."""
+    for made in both_flights(home, home.stay()):
+        home.conn.execute("UPDATE item SET state = 'cancelled' WHERE id = ?", (made,))
+    assert len(home.papers()) == 1
+
+
+def test_what_another_member_keeps_out_of_their_own_summary_is_theirs_alone(home):
+    home.stay()
+    both_flights(home, None, person="member", space="personal:member")
+    assert (len(home.papers()), home.papers("member")) == (1, [])
+
+
+def test_guests_who_came_this_morning_are_there(home):
+    """Their arrival is over, no chore that is done."""
+    home.stay(days=("2026-12-28", "2027-01-05"))
+    made = home.plan("their flight", "2026-12-28", source="document", said=False,
+                     fact=(home.key("field_value", "2026-12-28"), 1))  # fmt: skip
+    home.conn.execute("UPDATE item SET state = 'done' WHERE id = ?", (made,))
+    [line] = home.papers()
+    assert "2027-01-05" in line
+
+
+@pytest.mark.parametrize("day", ["2025-12-29", "2026-12-29"])
+def test_a_present_that_is_bought_does_not_hide_the_birthday(home, day):
+    made = home.plan("a present for Olga", day, kind="due", fact=(birthday(home, "Olga", "1987-12-30"), 1))
+    home.conn.execute("UPDATE item SET state = 'done' WHERE id = ?", (made,))
+    assert len(home.part("Birthdays")) == 1
+
+
+def test_a_chore_done_for_another_time_hides_nothing(home):
+    home.paper("letter")
+    key = home.day("letter", "2026-12-30", "The meeting is on 2026-12-30")
+    made = home.plan("answer the letter", "2026-12-10", kind="due", source="document", said=False, fact=(key, 1),
+                     matter=home.matter("School", "letter"))  # fmt: skip
+    home.conn.execute("UPDATE item SET state = 'done' WHERE id = ?", (made,))
+    assert len(home.papers()) == 1
+
+
 @pytest.mark.parametrize(("field", "value"), [("state", "done"), ("in_summary", 0)])
 def test_what_is_done_or_kept_out_of_the_summary_does_not_come_back_as_a_date(home, field, value):
     """The form was handed in; of the other thing they said "not in my summary"."""
@@ -180,10 +227,13 @@ def test_what_is_done_or_kept_out_of_the_summary_does_not_come_back_as_a_date(ho
     thing = home.matter("School form", "letter")
     made = home.plan("hand in the form", "2026-12-30", kind="due", source="document", said=False, fact=(key, 1),
                      matter=thing)  # fmt: skip
-    birth = birthday(home, "Olga", "1987-12-30")
-    party = home.plan("Olga's birthday", "2026-12-30", fact=(birth, 1))
-    home.conn.execute(f"UPDATE item SET {field} = ? WHERE id IN (?, ?)", (value, made, party))
-    assert (home.papers(), home.part("Birthdays")) == ([], [])
+    home.conn.execute(f"UPDATE item SET {field} = ? WHERE id = ?", (value, made))
+    assert home.papers() == []
+
+
+def test_a_birthday_they_keep_out_of_the_summary_does_not_come_back(home):
+    home.plan("Olga's birthday", "2026-12-30", in_summary=0, fact=(birthday(home, "Olga", "1987-12-30"), 1))
+    assert home.part("Birthdays") == []
 
 
 def test_a_flight_that_was_there_and_is_over_still_says_that_they_came(home):
@@ -255,6 +305,14 @@ def test_a_text_about_a_password_is_left_out(home):
     home.paper("letter")
     home.day("letter", "2026-12-30", "The password holds until 30 December")
     home.matter("A letter", "letter")
+    assert home.papers() == []
+
+
+def test_one_end_of_a_stay_alone_says_nothing(home):
+    home.paper("ticket")
+    home.day("ticket", "2026-12-27", "The flight of 2026-12-27")
+    home.day("ticket", "2027-01-05", "The password for the flight of 2027-01-05")
+    home.matter("Visit of Olga", "ticket")
     assert home.papers() == []
 
 

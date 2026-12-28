@@ -46,7 +46,8 @@ LINES = 40  # a summary's template, cut by whole lines (R2.7)
 LINE_CHARS = 600  # one thing's own line: a longer one would leave no room for the others
 FEW_DAYS = 3  # asked what is on this week, a repeat on no more days of it stands on each of them (the owner, #1209)
 LEFT_DAYS = 14  # a to-do not done is left over this long (§5.3; a bill's unpaid periods have no cut, R2.6)
-ONE_TIME = "one time, on its day"  # the note of an errand with a day: a trifle or not, the writer weighs it (#1209)
+# the notes of an errand with a day, on it and after it: a trifle or not, the writer weighs it (#1209)
+ONE_TIME = ("one time, on its day", "one time, not done on its day")
 _NOON = time_of_day(12)
 
 
@@ -259,6 +260,8 @@ class Week:
         if taken_off(self.conn, row):
             return []
         once = kind == "task" and first is not None and (rule is None or rule.kind == "once")
+        if once and first is not None and row["todo"] and (last or first) < start and not self._done(ident, first):
+            once = left and (last or first) >= start - timedelta(days=LEFT_DAYS)  # else open, as any to-do
         if (kind == "task" and not once) or (row["todo"] and first is None):
             return [] if last is not None and last < start else [
                 WeekItem(f"o{ident}", "open", start, None, text, weight="free",
@@ -307,7 +310,7 @@ class Week:
                              at if day == first else None, text, last, weight=weight,
                              say_day=self._ahead(tells))]  # fmt: skip
         habit = _habit(rule)
-        note = ONE_TIME if once else ""
+        note = ONE_TIME[0] if once else ""
         if rule is not None and habit:
             note = self._note(row, rule, first, last, start, month=month)
         found = [
@@ -341,7 +344,7 @@ class Week:
             once = item["kind"] == "task"
             return [WeekItem(f"l{ident}@{before[-1].isoformat()}", "left", before[-1], None, text, expected=late,
                              weight="free" if once or _habit(rule) else "must",
-                             note="one time, not done on its day" if once else "")]  # fmt: skip
+                             note=ONE_TIME[1] if once else "")]  # fmt: skip
         return []
 
     def _note(self, row: sqlite3.Row, rule: Rule, first: date, last: date | None, start: date, *, month: bool) -> str:
@@ -558,7 +561,7 @@ class Week:
                             item
                             for item in items
                             if item.weight == "must"
-                            or item.note == ONE_TIME
+                            or item.note in ONE_TIME
                             or (item.weight == "free" and item.until is not None and item.until <= end)
                         ],
                         start,
@@ -779,7 +782,7 @@ class Week:
         the same, and then at least that nothing is planned (#1209)."""
         summary, template = int(row["id"]), _cut(str(row["template"]))
         if self.old(summary) or any(
-            item.weight == "must" or item.note == ONE_TIME for item in self.summary_items(summary)
+            item.weight == "must" or item.note in ONE_TIME for item in self.summary_items(summary)
         ):
             return template
         if mode != "on":
