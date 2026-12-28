@@ -107,6 +107,7 @@ async def test_what_the_model_is_told_of_them(stand):
     part = stand.hub.part("member")
     assert "demo_look(place?: text, new?: true|false)" in part
     assert "demo_link(address: text, server?: text): Links a further account" in part
+    assert "Klepa then asks for the password and hides it." in part  # #1205: else she warns of sending it
     assert "demo_unlink():" in part
     assert "takes this one's place" not in part
     assert "ann@example.org" not in part
@@ -116,7 +117,7 @@ async def test_what_the_model_is_told_of_them(stand):
     assert "demo_look(place?: text, new?: true|false, account?: text)" in part
     assert "demo_read(id: text):" in part
     assert "demo_unlink(account: text)" in part
-    assert "demo: 2 accounts are linked: ann@example.org, work@example.org." in part
+    assert "demo: 2 linked: ann@example.org, work@example.org." in part
     assert "example.org" not in stand.hub.part("owner")
 
 
