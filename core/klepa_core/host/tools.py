@@ -2296,15 +2296,24 @@ COMES_WITHOUT = (  # #1153
 def _comes_without(
     box: ToolBox, caller: Caller, keys: Collection[str], facts: Collection[Said], people: Collection[str], said: str
 ) -> str:
-    """Which plans say less from now on, and to whom where that is not to all; not what the answer has named already."""
+    """Which plans say less from now on, and to whom where the caller still hears it all; not what the answer has named
+    already."""
     found = comes_without(
         box.conn, lambda key, fact: key in keys or fact in facts, caller.person_id, people, box.clock()
     )
-    everybody = set(box.members.values())
+
+    def to_whom(ident: str, whom: Collection[str]) -> str:
+        """Everybody else who sees it: that one of them is told it all the same, for they keep it, is not to be heard
+        here."""
+        if caller.person_id in whom:
+            return ""
+        item = box.conn.execute("SELECT * FROM item WHERE id = ?", (ident.removeprefix("i"),)).fetchone()
+        others = [one for one in dict.fromkeys(box.members.values()) if one != caller.person_id]
+        seen = [box.names.get(one, one) for one in others if item_visible(box.conn, one, item)]
+        return f" for {', '.join(seen)}"
+
     things = [
-        f"{ident} (“{text}”"
-        + (f", from now on “{left}”)" if left else ") has no words left")
-        + ("" if set(whom) == everybody else f" for {', '.join(box.names.get(one, one) for one in whom)}")
+        f"{ident} (“{text}”" + (f", from now on “{left}”)" if left else ") has no words left") + to_whom(ident, whom)
         for ident, text, left, whom in found
         if f"{ident} (" not in said
     ]
