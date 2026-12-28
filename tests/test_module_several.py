@@ -3,6 +3,7 @@ each (#1174)."""
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -14,13 +15,14 @@ from hub_stand import CUT, HEAD, FakeProcess
 from klepa_core.host.tools import ToolRefused
 from klepa_core.modules import hub as hub_module
 from klepa_core.modules.accounts import MOST, Mark
-from klepa_core.modules.budget import ACCOUNTS_CHARS, NAME_CHARS, accounts_line
+from klepa_core.modules.budget import NAME_CHARS, accounts_line, accounts_room, link_line, module_lines, prompt_lines
 from klepa_core.modules.bundle import pinned, read_bundle
 from klepa_core.modules.link import WAIT_SECONDS
 from klepa_core.modules.mailserver import Found
 from klepa_core.modules.process import Answer, ModuleFailed
 from klepa_core.modules.released import RELEASED
 from klepa_core.modules.several import News, news_line
+from klepa_core.modules.store import described
 from klepa_core.servicebot import MODULES_ACTION
 from modules_kit import IMAP, NO_HOSTS, write_bundle
 from test_channel_intake import NOW
@@ -147,7 +149,7 @@ async def test_an_answer_that_is_none_tells_of_no_tool(stand):
     await stand.link_box("ann")
     told_with(stand, "read", "look")
     stand.boxes["ann"] = Answer("no such place", error=True)
-    assert "demo_read" not in (await stand.look()).text
+    assert (await stand.look()).text == f"{hub_module.FAILED}{HEAD}no such place"
 
 
 async def test_a_long_address_is_shortened_in_the_prompt_and_can_be_named_so(stand):
@@ -591,6 +593,31 @@ async def test_of_mail_the_owners_list_counts_mailboxes(service_stand, monkeypat
     assert "(2 accounts)" in desk._on_for(["member"], "demo")
 
 
-def test_the_longest_line_of_accounts_is_in_the_budget():
-    longest = [f"{n}{'a' * 63}@{'b' * 100}" for n in range(MOST)]
-    assert len(accounts_line(SimpleNamespace(id="mail"), longest)) + 1 <= ACCOUNTS_CHARS
+@pytest.mark.parametrize("module_id", ["mail", "a" * 16])
+@pytest.mark.parametrize("letter", ["a", "\u044f", "\U0001f600"])
+def test_the_longest_line_of_accounts_is_in_the_budget(module_id, letter):
+    module = SimpleNamespace(id=module_id, connect=SimpleNamespace(several=True))
+    longest = [f"{n}{letter * 63}@{'b' * 100}" for n in range(MOST)]
+    assert len(f"\n{accounts_line(module, longest)}".encode()) <= len(accounts_room([module]))
+
+
+def described_with_help(tmp_path, words):
+    helped = SEVERAL.replace("the mailbox address", words)
+    bundle = read_bundle(
+        write_bundle(tmp_path / "h", change=[API, RULES, NO_HOSTS], add=READ + helped), forbidden_hosts=()
+    )
+    return described(bundle, pinned(bundle, LISTED))
+
+
+def test_the_card_shows_what_who_has_linked_nothing_is_told(tmp_path):
+    module = described_with_help(tmp_path, "as they wrote it")
+    lines = module_lines(module)
+    assert link_line(module) in lines
+    assert "as they wrote it" in link_line(module)
+    assert link_line(module, further=True) in lines
+
+
+def test_the_budget_counts_the_longer_of_the_two_states(tmp_path):
+    module = described_with_help(tmp_path, "x" * 150)
+    counted = "\n".join(prompt_lines(replace(module, tools={})))
+    assert counted == "\n".join([link_line(module), module.hint])

@@ -10,6 +10,7 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from ..host.instruction import MODULE, REMINDER_TOOLS, TOOLS, answer_now_part, instruction, web_search_part
 from ..host.served import clean
 from ..host.tools import TOOLS as CORE_TOOLS
+from .accounts import MOST
 from .schema import one_line
 from .several import with_account
 from .store import Installed
@@ -31,14 +32,13 @@ def tokens(text: str) -> int:
     return math.ceil(len(text.encode()) / 3)
 
 
-NAME_CHARS = 32  # of one account in the prompt
-# the longest line of accounts there can be, which the budget keeps free: five names
-ACCOUNTS_CHARS = 245
+NAME_CHARS = 32  # of one account in the prompt, in bytes
 
 
 def short_name(name: str) -> str:
-    """An address may have 165 characters, and hardly one has over 32."""
-    return name if len(name) <= NAME_CHARS else name[: NAME_CHARS - 3] + "..."
+    """An address may have 165 characters, and hardly one has over 32. By bytes, as the budget counts."""
+    raw = name.encode()
+    return name if len(raw) <= NAME_CHARS else raw[: NAME_CHARS - 3].decode(errors="ignore") + "..."
 
 
 def link_line(module: Installed, others: Sequence[str] = (), *, further: bool = False) -> str:
@@ -92,13 +92,25 @@ def tool_lines(module: Installed, *, more: bool = False, told_with: str = "") ->
 
 def module_lines(module: Installed) -> list[str]:
     """All that the model may ever be told of one module: what the owner's card shows."""
+    first = [link_line(module)] if module.connect is not None and module.connect.several else []
     late = sorted({tool["told_with"] for tool in module.tools.values() if "told_with" in tool})
     more = module.connect is not None and module.connect.several
-    return [*prompt_lines(module), *(line for one in late for line in tool_lines(module, more=more, told_with=one))]
+    return [
+        *first,
+        *_linked_lines(module),
+        *(line for one in late for line in tool_lines(module, more=more, told_with=one)),
+    ]
 
 
 def prompt_lines(module: Installed) -> list[str]:
-    """All that a prompt may ever hold of one module: what the budget counts."""
+    """The most that a prompt may ever hold of one module: what the budget counts."""
+    linked = _linked_lines(module)
+    if module.connect is None or not module.connect.several:
+        return linked
+    return max(linked, [link_line(module), clean(module.hint)], key=lambda lines: len("\n".join(lines).encode()))
+
+
+def _linked_lines(module: Installed) -> list[str]:
     hint = clean(module.hint)
     if module.connect is None:
         return [*tool_lines(module), hint]
@@ -107,8 +119,9 @@ def prompt_lines(module: Installed) -> list[str]:
 
 
 def accounts_room(modules: Iterable[Installed]) -> str:
-    """Stands for the lines of accounts, which nobody knows before they are linked."""
-    return " " * ACCOUNTS_CHARS * sum(one.connect is not None and one.connect.several for one in modules)
+    """Stands for the lines of accounts, which nobody knows before they are linked: as long as they can be."""
+    several = [one for one in modules if one.connect is not None and one.connect.several]
+    return " " * sum(len(accounts_line(one, ["x" * NAME_CHARS] * MOST)) + 1 for one in several)
 
 
 def modules_part(
