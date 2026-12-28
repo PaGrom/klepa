@@ -52,6 +52,10 @@ TEXT_KEYS = (
     "link_held",
     "link_secret_deleted",
     "link_ok_mail",
+    "link_ok_more",  # #1173: a further account of theirs
+    "link_ok_mail_more",
+    "link_there",
+    "link_full",
     "link_refused_mail",
     "link_refused_mail_other",
     "link_early",
@@ -354,6 +358,10 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "link_failed": ("title", "help", "word"),
     "link_mistyped": ("title", "help", "word"),
     "link_gone": ("title",),
+    "link_ok_more": ("title", "accounts"),
+    "link_ok_mail_more": ("accounts",),
+    "link_there": ("address",),
+    "link_full": ("most",),
     "link_refused_mail": ("server", "help", "word"),
     "link_refused_mail_other": ("server", "login", "help", "word"),
     "link_changed": ("title",),
@@ -627,6 +635,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_card_new_hosts": ("hosts",),
     "module_card_new_tools": ("tools",),
     "module_card_new_mail_file": (),
+    "module_card_new_mail_several": (),
     "module_card_first_account": (),
     "module_card_new_account": (),
     "module_card_new_words": (),
@@ -673,6 +682,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_lost": ("title",),
     "module_card_details_stranger": (),
     "module_card_now_mail_file": (),
+    "module_card_now_mail_several": (),
     "module_does_mail": (),
     "module_does_mail_files": (),
     "module_does_weather": (),
@@ -722,6 +732,8 @@ COUNT_FIELDS: dict[str, tuple[str, ...]] = {
     "paid": ("n", "month"),
     "dates": ("n",),
     "birthdays": ("n",),
+    "accounts": ("n",),
+    "mailboxes": ("n",),
 }
 _CODE = re.compile(r"^[a-z]{2,3}$")
 

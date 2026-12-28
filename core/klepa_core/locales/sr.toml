@@ -33,6 +33,10 @@ link_delete_it = "Nisam uspela da obrišem tvoju poruku: obriši je, molim te."
 link_held = "Trenutno nisam uspela da primim tu poruku. Obriši je, molim te, i pošalji ponovo za nekoliko minuta."
 link_secret_deleted = "Primila sam i uklonila iz ćaskanja. Proveravam."
 link_ok_mail = "Pošta je povezana. Pitaj, na primer: „Šta ima novo u pošti?“"
+link_ok_more = "{title}: i ovaj nalog je povezan. Sada imaš: {accounts}."
+link_ok_mail_more = "I ovo sanduče je povezano. Od sada gledam u sva tvoja: {accounts}."
+link_there = "{address} je već povezano, pa nisam sačuvala ono što je stiglo."
+link_full = "Već imaš {most} povezanih naloga, više ne mogu. Prvo me zamoli da neki isključim. Ono što je stiglo nisam sačuvala."
 link_refused_mail = "{server} nije prihvatio ovu lozinku, i nisam je sačuvala. Proveri da li je to {help}, i pošalji je ponovo u zasebnoj poruci. Ako se predomisliš, napiši: {word}."
 link_refused_mail_other = "{server} nije prihvatio ovu lozinku, i nisam je sačuvala. Prijavila sam se kao {login}: ako tvoj servis traži drugo ime, to još ne umem. Ako je ime tačno, proveri da li je to {help}, i pošalji je ponovo u zasebnoj poruci. Ako se predomisliš, napiši: {word}."
 link_early = "Ovo sam uklonila iz ćaskanja i nisam koristila. Prvo odgovori na moje pitanje iznad: pritisni dugme ispod njega. Onda pošalji lozinku ponovo."
@@ -279,6 +283,8 @@ bills = { one = "Podsećaću na {n} račun", few = "Podsećaću na {n} računa",
 paid = { one = ", {n} od njih je već plaćen{month}", few = ", {n} od njih su već plaćena{month}", other = ", {n} od njih je već plaćeno{month}" }
 dates = { one = "{n} datum", few = "{n} datuma", other = "{n} datuma" }
 birthdays = { one = "{n} rođendan", few = "{n} rođendana", other = "{n} rođendana" }
+accounts = { one = "{n} nalog", few = "{n} naloga", other = "{n} naloga" }
+mailboxes = { one = "{n} sanduče", few = "{n} sandučeta", other = "{n} sandučića" }
 
 # #680: how the words that call a day a birthday begin; lower case
 [birthday]
@@ -588,6 +594,7 @@ module_card_same = "Klepa će moći isto što i do sada. Povezivaće se na ista 
 module_card_new_hosts = "Novo: moći će da se poveže i sa {hosts}."
 module_card_new_tools = "Novo: {tools}."
 module_card_new_mail_file = "Novo: Klepa će moći da otvori fajl iz pisma kad je pitaš za njega."
+module_card_new_mail_several = "Novo: svako će moći da poveže više sandučića, a Klepa da kaže šta je stiglo otkad je poslednji put pitana."
 module_card_first_account = "Novo: tražiće podatke za prijavu na nalog."
 module_card_new_account = "Novo: podaci za prijavu su drugačiji, pa nalog treba ponovo povezati."
 module_card_new_words = "Promenilo se ono što je modelu rečeno o njemu: pogledaj „Detaljnije“."
@@ -634,6 +641,7 @@ module_list_more_button = "Detaljnije: {title}"
 module_lost = "Fajlovi modula {title} su nestali ili su promenjeni, pa ga Klepa ne koristi. Instaliraj ga ponovo."
 module_card_details_stranger = "Ovo je tuđ modul."
 module_card_now_mail_file = "Klepa sada može da otvori fajl iz pisma kad je pitaš za njega."
+module_card_now_mail_several = "Svako sada može da poveže više sandučića, a Klepa da kaže šta je stiglo otkad je poslednji put pitana."
 module_does_mail = "Klepa nalazi i čita pisma kad je neko to zamoli."
 module_does_mail_files = "Klepa nalazi i čita pisma i otvara fajlove iz njih kad je neko to zamoli."
 module_does_weather = "Klepa gleda vremensku prognozu za mesto za koje je pitaju."

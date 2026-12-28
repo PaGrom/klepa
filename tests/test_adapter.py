@@ -2809,3 +2809,83 @@ async def test_an_end_of_the_limit_of_another_form_says_nothing(channel, seconds
     adapter_server, adapter, _, _ = channel
     await adapter.send("turn_end", run_id="job-1", success=False, error_kind="rate_limit", limit_seconds=seconds)
     assert adapter_server.supervisor.limit.on is False
+
+
+# ---- #1174: what a module told is new counts as told only with the model's own answer in the chat ----
+
+
+def telling(adapter_server, now):
+    told = []
+    adapter_server.modules = SimpleNamespace(
+        store=SimpleNamespace(told=lambda run, at: told.append((run, at))), linking=None
+    )
+    adapter_server.turns.clock = lambda: now[0]
+    return told
+
+
+@pytest.mark.parametrize("run", ["run-1", "replay-1"])
+async def test_an_answer_that_arrived_was_told(server, run):
+    adapter_server, adapter, _, journal = server
+    now = [1000.0]
+    told = telling(adapter_server, now)
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, run, "hi")
+    await adapter.turn_reply(run)
+    assert told == []
+    now[0] += 5
+    await adapter.send("turn_sent", run_id=run, success=True)
+    assert told == [(run, 1000.0)]
+
+
+async def test_told_too_when_the_two_reports_come_the_other_way_round(server):
+    adapter_server, adapter, _, journal = server
+    told = telling(adapter_server, [1000.0])
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_sent", run_id="run-1", success=True)
+    assert told == []
+    await adapter.turn_reply("run-1")
+    assert told == [("run-1", 1000.0)]
+
+
+async def test_one_moment_that_arrived_is_not_the_answer_to_come(server):
+    adapter_server, adapter, _, journal = server
+    now = [1000.0]
+    told = telling(adapter_server, now)
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.turn_reply("run-1")
+    await adapter.send("turn_sent", run_id="run-1", success=True)
+    now[0] += 9
+    await adapter.turn_reply("run-1")  # let out, and not in the chat yet
+    assert told == [("run-1", 1000.0)]
+
+
+@pytest.mark.parametrize(
+    ("error", "sent"),
+    [(False, {"success": False}), (True, {"success": True}), (False, {"success": True, "other": True})],
+)
+async def test_what_was_not_told(server, error, sent):
+    adapter_server, adapter, _, journal = server
+    told = telling(adapter_server, [1000.0])
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.turn_reply("run-1", error=error, **({"error_kind": "other"} if error else {}))
+    await adapter.send("turn_sent", run_id="run-1", **sent)
+    assert told == []
+
+
+async def test_each_word_that_it_arrived_is_of_its_own_reply(server):
+    """The word of "one moment" may come when the answer is let out already, and is not in the chat."""
+    adapter_server, adapter, _, journal = server
+    now = [1000.0]
+    told = telling(adapter_server, now)
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.turn_reply("run-1")
+    now[0] += 9
+    await adapter.turn_reply("run-1")
+    await adapter.send("turn_sent", run_id="run-1", success=True)
+    assert told == [("run-1", 1000.0)]
+    await adapter.send("turn_sent", run_id="run-1", success=True)
+    assert told[-1] == ("run-1", 1009.0)

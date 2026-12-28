@@ -13,7 +13,6 @@ from klepa_core import app, db
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.messages import OwnMessages
-from klepa_core.host.supervisor import GatewayState
 from klepa_core.modules.bundle import pinned, read_bundle
 from klepa_core.modules.desk import forbidden_hosts
 from klepa_core.modules.store import CALL_LOG_SECONDS, RUNNING, ModuleStore

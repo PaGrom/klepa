@@ -393,7 +393,7 @@ async def test_other_tools_keep_their_time(mail, monkeypatch):
     given = []
     true = FakeProcess.call
 
-    async def call(self, tool, args, *, seconds=None):
+    async def call(self, tool, args, *, seconds=None, meta=None):
         given.append(seconds)
         return await true(self, tool, args)
 

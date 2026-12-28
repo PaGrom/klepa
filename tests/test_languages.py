@@ -1024,6 +1024,21 @@ def test_every_tool_of_klepas_own_modules_has_words_for_a_person():
         assert {(bundle.id, one) for one in tools - FIRST_TOOLS.get(bundle.id, set())} <= card_module.NEW_TOOLS
 
 
+def test_the_update_card_of_the_mail_says_that_there_may_be_several_boxes():
+    """#1173: no new tool, and yet news."""
+    new = card_of("mail", "ru")
+    old = dataclasses.replace(new.bundle, connect=dataclasses.replace(new.bundle.connect, several=False))
+    update = dataclasses.replace(new, old="0.3.0", before=card_module.Before(old, ()))
+    assert update.text().split("\n")[2:] == [
+        "Новое: каждый сможет подключить несколько ящиков, а Клепа сможет сказать, что пришло с тех пор, как её "
+        "спрашивали в прошлый раз."
+    ]
+    assert update.now() == [
+        "Теперь каждый может подключить несколько ящиков, а Клепа может сказать, что пришло с тех пор, как её "
+        "спрашивали в прошлый раз."
+    ]
+
+
 def test_the_update_card_of_the_mail_says_what_is_new():
     new = card_of("mail", "ru")
     old = dataclasses.replace(new.bundle, tools=tuple(one for one in new.bundle.tools if one.name != "file"))

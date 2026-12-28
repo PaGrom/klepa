@@ -43,7 +43,7 @@ from ..servicebot import (
 from ..signing import canonical_json
 from ..upgrade_job import running as upgrade_running
 from . import keeper
-from .budget import TOKEN_BUDGET, module_lines, modules_part, person_cost
+from .budget import TOKEN_BUDGET, accounts_room, module_lines, modules_part, person_cost
 from .builtin import BUILTINS, LINKS, MAIL_KEEP, MODULES_CARD, NO_LINKS, builtin_lines
 from .bundle import ID, Bundle, BundleRefused, copy_bundle, digest, pinned, read_bundle
 from .card import OWN_MODULES, PROVIDERS, Before, Card, fits
@@ -313,7 +313,7 @@ class ModuleDesk:
         )
         actions = [(module.title, f"{MODULES_ACTION}{module.id}") for module in modules]
         parts = [
-            ("\n".join([module.title, *mark]), does, self._on_for(self.store.people(module.id)))
+            ("\n".join([module.title, *mark]), does, self._on_for(self.store.people(module.id), module.id))
             for module, (mark, does) in zip(modules, said, strict=True)
         ]
         if self.bot.on_own is not None:
@@ -365,8 +365,13 @@ class ModuleDesk:
             await self._withdraw(one)
         return ""
 
-    def _on_for(self, people: Collection[str]) -> str:
-        names = [name for person_id, name in self.names.items() if person_id in people]
+    def _on_for(self, people: Collection[str], module_id: str = "") -> str:
+        """Beside who has linked more than one account, how many: never which, as this is the owner's chat."""
+        names, unit = [], "mailboxes" if module_id == "mail" else "accounts"
+        for person_id, name in self.names.items():
+            if person_id in people:
+                linked = len(self.store.accounts(module_id, person_id)) if module_id else 0
+                names.append(f"{name} ({self.cfg.locale.count(unit, linked)})" if linked > 1 else name)
         return self._say("module_list_on", people=", ".join(names)) if names else self._say("module_list_off")
 
     def _does(self, module: Installed) -> tuple[list[str], str]:
@@ -876,6 +881,7 @@ class ModuleDesk:
             if keeper.KEEPS and MAIL_KEEP.id in modules:
                 own += builtin_lines(MAIL_KEEP)
             part = modules_part([modules[one] for one in sorted(modules)], own=own)
+            part += accounts_room(modules.values())
             told = self._by_word not in (None, person_id) and self.bot.on_own is not None
             if told and LINKS.id not in entries:
                 part += NO_LINKS

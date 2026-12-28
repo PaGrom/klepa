@@ -43,6 +43,10 @@ link_delete_it = "link_delete_it "
 link_held = "link_held"
 link_secret_deleted = "link_secret_deleted"
 link_ok_mail = "link_ok_mail"
+link_ok_more = "link_ok_more {title} {accounts}"
+link_ok_mail_more = "link_ok_mail_more {accounts}"
+link_there = "link_there {address}"
+link_full = "link_full {most}"
 link_refused_mail = "link_refused_mail {server} {help} {word}"
 link_refused_mail_other = "link_refused_mail_other {server} {login} {help} {word}"
 link_early = "link_early"
@@ -291,6 +295,8 @@ bills = { one = "{n} bill", other = "{n} bills" }
 paid = { one = "{n} {month}", other = "{n} {month}" }
 dates = { one = "{n}", other = "{n}" }
 birthdays = { one = "{n}", other = "{n}" }
+accounts = { one = "{n} account", other = "{n} accounts" }
+mailboxes = { one = "{n} mailbox", other = "{n} mailboxes" }
 
 [progress]
 reading = "reading {done} of {total} {of_units}"
@@ -469,6 +475,7 @@ module_card_same = "card same"
 module_card_new_hosts = "card new hosts {hosts}"
 module_card_new_tools = "card new tools {tools}"
 module_card_new_mail_file = "new mail file"
+module_card_new_mail_several = "new mail several"
 module_card_first_account = "module_card_first_account"
 module_card_new_account = "card new account"
 module_card_new_words = "card new words"
@@ -515,6 +522,7 @@ module_list_more_button = "Details: {title}"
 module_lost = "The files of {title} are gone or changed, so Klepa does not use it. Install it anew."
 module_card_details_stranger = "It is a stranger's module."
 module_card_now_mail_file = "Klepa can now open a file of a mail when you ask about it."
+module_card_now_mail_several = "Several mailboxes now."
 module_does_mail = "Klepa finds and reads mails when she is asked to."
 module_does_mail_files = "Klepa finds and reads mails and opens the files in them when she is asked to."
 module_does_weather = "Klepa looks up the weather forecast for the place you ask about."
