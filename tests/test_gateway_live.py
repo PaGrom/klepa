@@ -5113,7 +5113,8 @@ async def test_the_rounds_small_steps_run_on_an_agent_of_their_own(stand_args, f
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    more = '\n[reader]\nday_notes = ["member"]\n'  # else none of their sentences is a remark
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, more=more) as live:
         await channel_open(live)
         live.telegram.add_text(MEMBER, f"{remark} What a day!")
         await wait_until(lambda: live.sent().count("OK") == 1, timeout=60)
