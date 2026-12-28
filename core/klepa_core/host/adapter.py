@@ -42,7 +42,7 @@ from ..knowledge import Knowledge
 from ..locale import Locale
 from ..slowsends import SlowSends
 from . import asked
-from .agents import MAIN
+from .agents import CORES
 from .forgetsearch import SEARCH_OFF
 from .instruction import (
     ANSWER_NOW,
@@ -1163,10 +1163,10 @@ class AdapterServer:
         )
 
     def _runs_internal(self, agent: str, kind: RunKind) -> bool:
-        """A review runs on a stored member's own agent only (#518): not on main, not on an agent of no
+        """A review runs on a stored member's own agent only (#518): on none of Core's, not on an agent of no
         member, and no other internal kind."""
         known = set(self.turns.agents.by_chat.values())
-        return agent != MAIN and agent in known and kind is not RunKind.OTHER_INTERNAL
+        return agent not in CORES and agent in known and kind is not RunKind.OTHER_INTERNAL
 
     def _failure_text(self, sender_id: int | None) -> str:
         """turn_failed says the owner knows: the owner's own reads what broke without naming them (#334)."""

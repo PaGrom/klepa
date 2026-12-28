@@ -18,10 +18,10 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from .. import instance
+from .. import instance, rounds
 from ..config import Config
 from . import memoryassets, standins
-from .agents import MAIN
+from .agents import MAIN, ROUNDS_AGENT
 from .instruction import ANSWER_NOW, BACKGROUND_TOOLS, MODULE, REMINDER_TOOLS, TOOLS
 from .memoryassets import MemoryAssets
 from .supervisor import (
@@ -344,6 +344,7 @@ class HostSettings:
     # #63: the agents of the members who may search the web, and the provider's key; none: search is off
     search_agents: tuple[str, ...] = ()
     brave_key_path: Path | None = None
+    rounds: bool = False  # #638: Klepa looks around by herself, on an agent of its own
 
 
 def placeless_zone(zone: str, now: datetime | None = None) -> str:
@@ -398,6 +399,7 @@ def settings_of(cfg: Config, *, indexes: Mapping[str, int] | None = None) -> Hos
         memory_assets=memoryassets.ready(cfg.host.runtime_dir),
         search_agents=tuple(standins.agent_id(indexes[person]) for person in cfg.searchers if person in indexes),
         brave_key_path=cfg.brave_key_path,
+        rounds=rounds.ROUNDS,
     )
 
 
@@ -418,6 +420,20 @@ def shown_tools(agent: str) -> list[str]:
     background jobs. A member's has the modules' one tool always (#635), so that a first module restarts nothing."""
     turns = BACKGROUND_TOOLS if agent == MAIN else (*TOOLS, *REMINDER_TOOLS, MODULE)
     return [name for name in FIXED["tools.alsoAllow"] if name in turns]
+
+
+def _add_rounds(values: dict[str, Any], layout: HostLayout) -> None:
+    """#638: the agent of the rounds' small steps, shown their tools and none of the other background work's (in the
+    trial those were four fifths of the first request); its sign-in is main's, as a member's is. Nobody else is shown
+    these tools: each agent has a list of its own."""
+    names = [f"klepa__{name}" for name in rounds.TOOLS]
+    values["agents.entries"][ROUNDS_AGENT] = {
+        "workspace": str(agent_workspace(layout, ROUNDS_AGENT)),
+        "memory": {"search": {"enabled": False}},
+        "tools": {"alsoAllow": names},
+    }
+    for key in ("tools.alsoAllow", "gateway.tools.deny"):
+        values[key] = [*FIXED[key], *names]
 
 
 def _memory(settings: HostSettings) -> dict[str, Any]:
@@ -566,6 +582,8 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
     }
     values |= _memory(settings)
     values |= _web_search(settings)
+    if settings.rounds:
+        _add_rounds(values, layout)
     if settings.search_agents:
         values["plugins.allow"] = [*values["plugins.allow"], BRAVE_PLUGIN]
         values["plugins.load.paths"] = [*values["plugins.load.paths"], str(_brave_dir(layout))]

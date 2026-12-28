@@ -2,7 +2,8 @@
 
 In channel mode each member with a stored stand-in index has an agent of their own, `m<k>` (host/standins.py), bound
 to their private chat (reference.py); their turns, replays and reminder words run on it, so what OpenClaw remembers and
-learns never mixes people. Everything else stays on `main`: Core's background jobs, the readers, the probes.
+learns never mixes people. Everything else stays on `main`: Core's background jobs, the readers, the probes; but for
+the small steps of the rounds (#638), which have an agent of their own, so that neither is shown the other's tools.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ from ..config import Member
 from .standins import agent_id
 
 MAIN = "main"
+ROUNDS_AGENT = "rounds"  # in the config only while the rounds are switched on (rounds.ROUNDS)
+CORES = frozenset({MAIN, ROUNDS_AGENT})  # no person's turn ever runs on these
 
 
 class Agents:

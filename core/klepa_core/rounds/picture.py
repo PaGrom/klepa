@@ -111,6 +111,15 @@ class Pictures:
         ]  # fmt: skip
         return _numbered(_cut(head, parts, most * TOKEN_CHARS), tuple(things))
 
+    def today(self) -> date:
+        return datetime.fromtimestamp(self.clock(), self.zone).date()
+
+    def plans(self, person: str) -> Picture:
+        """The plans alone, each as it stands in the picture: what the step that picks is shown of them."""
+        today = self.today()
+        things = tuple(near(self.own, self.week, person, today))
+        return _numbered("\n".join(_near_line(one, today) for one in things), things)
+
     @staticmethod
     def _words(text: str) -> str:
         return f'"{one_line(text, WORDS_CHARS)}"'

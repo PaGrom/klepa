@@ -212,7 +212,8 @@ def delete_one(call: Call, layout: HostLayout, key: str, *, again: Sequence[floa
     return True
 
 
-JOB_SESSIONS = "agent:main:klepa-job:"  # turns.job_key: Core's background jobs in channel mode (1b-4)
+# turns.job_key and rounds_key: Core's background jobs in channel mode (1b-4), the rounds' small steps (#638) too
+JOB_SESSIONS = ("agent:main:klepa-job:", "agent:rounds:klepa-job:")
 
 
 def delete_jobs(call: Call, layout: HostLayout) -> bool:

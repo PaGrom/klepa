@@ -15,7 +15,7 @@ from typing import NamedTuple
 
 from ..db import transaction
 from ..topics import CHAT, topic_purpose
-from .agents import MAIN, Agents
+from .agents import MAIN, ROUNDS_AGENT, Agents
 from .queue import PART_STRIDE, HostQueue
 
 KEEP_REFUSED = 100
@@ -44,6 +44,11 @@ def link_key(host_message_id: int) -> str:
 def job_key(host_message_id: int) -> str:
     """The gateway's session of one background job: its own, deleted after it (spec §11)."""
     return f"agent:main:klepa-job:{host_message_id}"
+
+
+def rounds_key(host_message_id: int) -> str:
+    """The same of a small step of the rounds (#638), on their own agent."""
+    return f"agent:{ROUNDS_AGENT}:klepa-job:{host_message_id}"
 
 
 class Prompt(NamedTuple):
@@ -104,6 +109,7 @@ class TurnRegistry:
             )
         }
         self.is_link: Callable[[int], bool] | None = None  # is a background message a page's reader's (#737)?
+        self.is_round: Callable[[int], bool] | None = None  # or a small step of the rounds (#638)?
         self._send_refused: dict[str, None] = {}  # runs whose answer Telegram refused (#797)
         self._tab_cost: dict[int, None] = {}  # messages that lost an answer of Core's own run to a tab that is gone
         self._given_up: set[str] = set()  # runs Core ended itself, and no hook has reported the end of (#346)
@@ -290,12 +296,17 @@ class TurnRegistry:
             return None
         message = int(row[2])
         words = self.conn.execute("SELECT 1 FROM reminder_words WHERE host_message_id = ?", (message,)).fetchone()
-        own = job_key(message) if words is None else self.say_key(message)
+        own = self.job_session(message) if words is None else self.say_key(message)
         if self.is_link is not None and self.is_link(message):
             own = link_key(message)
         if session_key != own:  # its own kind's (#440)
             return None
         return int(row[0]), int(row[1])
+
+    def job_session(self, host_message_id: int) -> str:
+        """The session of one of the reader's units: on main, but for the rounds' small steps (#638)."""
+        its = self.is_round is not None and self.is_round(host_message_id)
+        return rounds_key(host_message_id) if its else job_key(host_message_id)
 
     def say_key(self, host_message_id: int) -> str:
         """The session of a reminder message's words, on its recipient's agent (#494)."""

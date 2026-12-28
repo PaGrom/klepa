@@ -1,0 +1,250 @@
+"""#638: the small step that picks, of what was said once, what a near plan needs."""
+
+import re
+
+import pytest
+
+from klepa_core.events import EventLog
+from klepa_core.knowledge import Refused
+from klepa_core.rounds.pick import MOST, Picking
+from klepa_core.rounds.picture import Pictures
+from rounds_home import ZONE, Home
+
+
+class Words(dict):
+    """The when-words, as `When.words` gives them."""
+
+    def __call__(self, person):
+        return dict(self)
+
+
+class Table(Home):
+    def __init__(self, core_db, tmp_path):
+        super().__init__(core_db, tmp_path)
+        self.pictures = Pictures(self.own, self.days, self.week, ZONE, clock=self.clock)
+        self.words = Words()
+        self.pick = Picking(self.pictures, self.words, EventLog(self.conn), clock=self.clock)
+        self.slots = 0
+
+    def round(self, person="owner"):
+        self.slots += 1
+        return self.conn.execute(
+            "INSERT INTO round(person_id, slot, state, queued_at) VALUES (?, ?, 'queued', ?)",
+            (person, str(self.slots), self.now[0]),
+        ).lastrowid
+
+    def begin(self):
+        found = self.pick.next()
+        if found is not None:
+            self.pick.started(found[0], 1000 + found[0])
+        return found
+
+    def state(self, number):
+        row = self.conn.execute("SELECT state, near_sha, picture FROM round WHERE id = ?", (number,)).fetchone()
+        return row["state"], row["near_sha"], row["picture"]
+
+    def place(self, number, words):
+        """Of the plan or the remark that holds these words, in the step's text."""
+        return re.search(rf"^r?(\d+)[. ].*{re.escape(words)}", self.pick.prompt(number), re.MULTILINE)[1]
+
+    def picked(self, number):
+        return [(remark.text, key) for remark, key in self.pick.picked(number)]
+
+
+@pytest.fixture
+def table(core_db, tmp_path):
+    return Table(core_db, tmp_path)
+
+
+def lisbon(table):
+    trip = table.plan("trip to Lisbon with Nora", "2027-01-14")
+    fado = table.fact("Some day I want to hear fado live in Lisbon", days_ago=60)
+    return trip, fado
+
+
+def test_a_pair_lands_beside_its_plan(table):
+    trip, _ = lisbon(table)
+    table.fact("The Lisbon street in our town is closed", days_ago=50)
+    number = table.round()
+    assert table.begin() == (number, "owner")
+    assert table.state(number)[0] == "picking"
+    text = table.pick.prompt(number)
+    assert text.startswith("Plans:\n1. trip to Lisbon with Nora, Thursday, 14 January 2027\n\nRemarks:\n")
+    remark = table.place(number, "fado")
+    assert re.search(rf"^r{remark} \(2026-10-29\): Some day I want to hear fado live in Lisbon$", text, re.MULTILINE)
+    assert table.pick.note(number, f"1: r{remark}") == {"status": "noted", "pairs": 1}
+    table.pick.over(number, "ok")
+    assert table.picked(number) == [("Some day I want to hear fado live in Lisbon", f"item:{trip}")]
+    state, sha, kept = table.state(number)
+    assert (state, kept, len(sha)) == ("queued", None, 64)
+    assert table.pick.next() is None  # it is ready for the look itself
+    shown = table.pictures.make("owner", old=table.pick.picked(number)).text
+    assert 'o1, for 1: "Some day I want to hear fado live in Lisbon"' in shown
+
+
+def test_without_candidates_nothing_runs(table):
+    table.plan("dentist", "2027-01-04")
+    table.fact("Some day I want to hear fado live in Lisbon", days_ago=60)
+    number = table.round()
+    assert table.begin() is None
+    assert table.state(number)[:2] == ("queued", "none")
+    assert table.picked(number) == []
+
+
+def test_the_when_words_make_a_candidate(table):
+    table.plan("flight to Oslo", "2027-01-14")
+    key = table.fact("My passport runs out in March", days_ago=60)
+    table.words[f"fact:{key}"] = "trip, flight, border"
+    number = table.round()
+    assert table.begin() == (number, "owner")
+    assert "border" not in table.pick.prompt(number)  # they are nobody's words, and are shown to nobody
+
+
+def test_the_same_day_s_second_round_uses_the_first_ones_answer(table):
+    trip, _ = lisbon(table)
+    first = table.round()
+    table.begin()
+    table.pick.note(first, "1: 1")
+    table.pick.over(first, "ok")
+    table.conn.execute("UPDATE round SET state = 'done' WHERE id = ?", (first,))
+    second = table.round()
+    assert table.begin() is None
+    assert [key for _, key in table.picked(second)] == [f"item:{trip}"]
+    assert table.picked(first) == []
+
+
+def test_after_a_new_plan_it_runs_anew(table):
+    lisbon(table)
+    first = table.round()
+    table.begin()
+    table.pick.note(first, "-")
+    table.pick.over(first, "ok")
+    assert table.picked(first) == []
+    table.conn.execute("UPDATE round SET state = 'done' WHERE id = ?", (first,))
+    table.plan("dentist", "2027-01-04")
+    second = table.round()
+    assert table.begin() == (second, "owner")
+
+
+def test_a_pair_that_was_told_does_not_come_again(table):
+    lisbon(table)
+    first = table.round()
+    table.begin()
+    table.pick.note(first, "1: 1")
+    table.pick.over(first, "ok")
+    table.conn.execute("UPDATE round SET state = 'done' WHERE id = ?", (first,))
+    table.conn.execute("UPDATE round_pick SET state = 'told', at = ?", (table.now[0],))
+    second = table.round()
+    assert table.begin() is None
+    assert table.picked(second) == []
+
+
+def test_a_remark_kept_or_forgotten_meanwhile_is_not_shown(table):
+    _, fado = lisbon(table)
+    number = table.round()
+    table.begin()
+    table.pick.note(number, "1: 1")
+    table.pick.over(number, "ok")
+    table.knowledge.forget(("shared", "personal:owner"), "owner", f"fact:{fado}")
+    assert table.picked(number) == []
+
+
+def test_one_forgotten_between_question_and_text_is_not_in_the_text(table):
+    _, fado = lisbon(table)
+    number = table.round()
+    table.pick.next()
+    table.knowledge.forget(("shared", "personal:owner"), "owner", f"fact:{fado}")
+    assert "fado" not in table.pick.prompt(number)
+
+
+def test_five_pairs_give_the_first_four(table):
+    table.plan("trip to Lisbon with Nora", "2027-01-14")
+    for n in range(6):
+        table.fact(f"Lisbon thing of number {n}", days_ago=60)
+    number = table.round()
+    table.begin()
+    lines = dict(re.findall(r"^r(\d) .*: (.*)$", table.pick.prompt(number), re.MULTILINE))
+    assert table.pick.note(number, "1: 3\n1: 1\n1: 6\n1: 3\n1: 2\n1: 4") == {"status": "noted", "pairs": MOST}
+    table.pick.over(number, "ok")
+    assert [text for text, _ in table.picked(number)] == [lines[one] for one in "3162"]
+
+
+def test_a_number_that_is_in_neither_list_is_refused_once(table):
+    lisbon(table)
+    number = table.round()
+    table.begin()
+    with pytest.raises(Refused, match="numbers in the two lists"):
+        table.pick.note(number, "1: 9")
+    assert table.pick.note(number, "1: 9\n1: 1") == {"status": "noted", "pairs": 1}
+
+
+def test_a_second_answer_takes_the_first_ones_place(table):
+    lisbon(table)
+    number = table.round()
+    table.begin()
+    table.pick.note(number, "1: 1")
+    table.pick.note(number, "-")
+    table.pick.over(number, "ok")
+    assert table.picked(number) == []
+
+
+@pytest.mark.parametrize("how", ["failed", "busy", "not started"])
+def test_one_that_fails_gives_a_look_without_old_things(table, how):
+    lisbon(table)
+    number = table.round()
+    table.begin()
+    table.pick.over(number, how)
+    assert table.state(number) == ("queued", "failed", None)
+    assert table.picked(number) == []
+    table.conn.execute("UPDATE round SET state = 'done' WHERE id = ?", (number,))
+    second = table.round()
+    assert table.begin() == (second, "owner")  # the next look asks again
+
+
+def test_what_is_kept_or_a_strangers_stands_there_as_a_field(table):
+    table.plan("trip to Lisbon with Nora", "2027-01-14")
+    table.plan("Acme final notice, call us", "2027-01-05", said="put that down for the fifth", kind="due")
+    table.fact("Some day I want to hear fado live in Lisbon", days_ago=60)
+    number = table.round()
+    table.begin()
+    text = table.pick.prompt(number)
+    assert "Acme" not in text
+    assert "a due day, by Tuesday, 5 January 2027" in text
+
+
+def test_the_other_members_note_is_never_there(table):
+    table.plan("trip to Lisbon with Nora", "2027-01-14")
+    table.note("The Lisbon guide is my gift for Tom.", "2026-12-01", "member")
+    table.round()
+    assert table.begin() is None
+
+
+def test_the_order_of_the_remarks_tells_nothing(table):
+    table.plan("trip to Lisbon with Nora", "2027-01-14")
+    for n in range(12):
+        table.fact(f"Lisbon thing of number {n}", days_ago=60 + n)
+    orders = set()
+    for _ in range(3):
+        number = table.round()
+        table.pick.next()
+        orders.add(tuple(re.findall(r"number (\d+)$", table.pick.prompt(number), re.MULTILINE)))
+        table.conn.execute("UPDATE round SET state = 'done', near_sha = 'failed' WHERE id = ?", (number,))
+    assert len(orders) == 3
+
+
+def test_a_restart_begins_the_step_anew(table):
+    lisbon(table)
+    number = table.round()
+    table.begin()
+    table.pick.recover()
+    assert table.state(number)[:2] == ("queued", None)
+    assert table.begin() == (number, "owner")
+
+
+def test_nothing_is_noted_once_it_is_over(table):
+    lisbon(table)
+    number = table.round()
+    table.begin()
+    table.pick.over(number, "ok")
+    with pytest.raises(Refused, match="over"):
+        table.pick.note(number, "1: 1")
