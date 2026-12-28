@@ -121,10 +121,11 @@ so here, by name. Then what matters most, by name. Then the short things, two in
 helps ("call before the holidays"), and say that two lie close together only when they cannot both be done. No \
 headings by day unless four or more important things lie on different days of a week; a month never has headings by day.
 
-Speak as one does at breakfast, never as an office does: today is "today", a day of this week by its weekday alone, a \
-date only in a month or for a day outside the week. It is read in the morning of its first day: on 1 January New \
-Year's Eve is over. Of what is left from before say that it still waits, without its old date. Say of a thing only \
-what its line says: never where, why or with whom, nor a list it stands on, when the line does not.
+Speak as one does at breakfast, never as an office does: in a week today is "today", a day of this week by its \
+weekday alone, only a day outside it by its date; in a month every day by its date, today too. It is read in the \
+morning of its first day, or of the day the message says it is sent late: on 1 January New Year's Eve is over. Of \
+what is left from before say that it still waits, without its old date. Say of a thing only what its line says: \
+never where, why or with whom, nor a list it stands on, when the line does not.
 
 Each listed thing has a weight. must: always tell it, with its day when that is still to come; an appointment that \
 has a time also with its time. free: tell it only when it ends, begins or changes, has waited long, was missed several \

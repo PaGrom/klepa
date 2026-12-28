@@ -494,7 +494,8 @@ def test_the_week_instruction_asks_for_the_guests_and_for_easy_words():
     assert "Say of a thing only what its line says" in text
     assert "a day of this week by its weekday alone" in text
     assert "it still waits, without its old date" in text
-    assert "read in the morning of its first day" in text  # on 1 January New Year's Eve is over
+    assert "in a month every day by its date, today too" in text  # the check takes no "today" for a bill there
+    assert "in the morning of its first day, or of the day the message says it is sent late" in text
     assert "nor a list it stands on" in text  # "in your shopping list": nobody keeps one
 
 
