@@ -53,11 +53,12 @@ def test_an_install_of_before_gets_the_tables_and_keeps_its_things(tmp_path, mon
     conn = db.connect(tmp_path / "core.db")
     monkeypatch.setattr(db, "_v67", lambda conn: None)
     monkeypatch.setattr(db, "_v68", lambda conn: None)
+    monkeypatch.setattr(db, "_v69", lambda conn: None)
     db.migrate(conn)
     db.seed(conn, make_config())
     assert not TABLES & {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     monkeypatch.undo()
-    assert db.migrate(conn) == 68
+    assert db.migrate(conn) == 69
     assert {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")} >= TABLES
     assert conn.execute("SELECT COUNT(*) FROM member").fetchone()[0] == 2
     assert conn.execute("SELECT COUNT(*) FROM round_pref").fetchone()[0] == 0  # nobody has it

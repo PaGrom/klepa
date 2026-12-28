@@ -1813,13 +1813,48 @@ def test_whose_a_paper_of_a_mail_is(code, question, buttons, told):
     assert locale.text("mail_whose_told_all").format(paper=paper) == told
 
 
+@pytest.mark.parametrize(
+    ("code", "question", "buttons"),
+    [
+        (
+            "ru",
+            "Счёт из почты: 42 EUR до 28 декабря\nОт кого: a@b.example|Деньги просят перевести на другой счёт, "
+            "не на тот, что раньше. Проверь его, прежде чем платить.|Ты его ждёшь?",
+            "Да, для всех|Да, только мне|Не мой|Вернуть|Да|Не напоминать",
+        ),
+        (
+            "uk",
+            "Рахунок з пошти: 42 EUR до 28 грудня\nВід кого: a@b.example|Гроші просять переказати на інший рахунок, "
+            "не на той, що раніше. Перевір його, перш ніж платити.|Ти його чекаєш?",
+            "Так, для всіх|Так, лише мені|Не мій|Повернути|Так|Не нагадувати",
+        ),
+        (
+            "sr",
+            "Račun iz pošte: 42 EUR do 28. decembra\nOd koga: a@b.example|Traže da se novac uplati na drugi račun, "
+            "a ne na onaj od ranije. Proveri ga pre nego što platiš.|Da li ga očekuješ?",
+            "Da, za sve|Da, samo za mene|Nije moj|Vrati|Da|Ne podsećaj",
+        ),
+    ],
+)
+def test_a_bill_of_a_mail(code, question, buttons):
+    """#986: the question and all its buttons as the person reads them."""
+    locale = load_locale(code)
+    day = day_word(locale, date(2026, 12, 28), date(2026, 12, 20), plain=True)
+    bill = locale.text("mail_bill_until").format(bill="42 EUR", day=day)
+    head = locale.text("mail_bill").format(bill=bill, sender="a@b.example")
+    rest = (locale.text(f"mail_bill_{one}") for one in ("other_account", "ask"))
+    assert "|".join([head, *rest]) == question
+    assert "|".join(locale.text(f"mail_bill_{one}") for one in ("all", "mine", "no", "back", "yes", "stay")) == buttons
+
+
 def test_the_modules_card_as_the_owner_reads_it():
     """#1144: what is installed, and what a press on an update says."""
     ru = load_locale("ru").service_text
     assert ru("module_list_button") == "Модули"
     assert ru("module_list") == "🧩 Модули Клепы"
     assert ru("module_does_mail_files") == (
-        "Клепа находит и читает письма и открывает файлы из них, когда её об этом просят."
+        "Клепа находит и читает письма и открывает файлы из них, когда её об этом просят, и сохраняет из них бумаги: "
+        "билеты, договоры, счета."
     )
     assert ru("module_does_weather") == "Клепа смотрит прогноз погоды для места, о котором спросили."
     assert ru("module_does_links") == "Клепа смотрит, что по ссылке, которую ей прислали, и рассказывает."

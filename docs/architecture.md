@@ -4113,7 +4113,7 @@ sequenceDiagram
 
 ### Papers kept from a mail
 
-Code: `klepa_core/modules/keeper.py`, `whose.py` and `sender.py`, `klepa_core/papers.py`, `Readers.keepable` (#986). **Switched off** (`keeper.KEEPS`) until bills and receipts from a mail are ready; all else here is in place. `mail_keep {id, number, kind, whose}` makes an attachment a record of the person's, like a file they sent in the chat. The model names the paper's kind and whom it takes it to be for; the person alone gives it to the family.
+Code: `klepa_core/modules/keeper.py`, `whose.py`, `bills.py`, `payees.py` and `sender.py`, `klepa_core/papers.py`, `Readers.keepable` (#986). Whoever has linked a mailbox has it. `mail_keep {id, number, kind, whose, sum, due}` makes an attachment a record of the person's, like a file they sent in the chat. The model names the paper's kind and whom it takes it to be for; the person alone gives it to the family.
 
 ```mermaid
 flowchart TD
@@ -4125,7 +4125,9 @@ flowchart TD
     K -->|yes| H{"these bytes are<br/>here already?"}
     H -->|"yes, and settled"| HS["said; theirs goes to all<br/>by their own words only"]
     H -->|"yes, and it waits"| W
-    H -->|no| D{"do their words, or an earlier<br/>answer, say whose it is?"}
+    H -->|no| Q{"is it a bill?"}
+    Q -->|yes| BW["a record that waits, theirs:<br/>see the next picture"]
+    Q -->|no| D{"do their words, or an earlier<br/>answer, say whose it is?"}
     D -->|yes| R["a record, theirs or for all"]
     D -->|no| W["a record that waits, theirs;<br/>Core asks: For all, Only me"]
     W -->|"a button, their words,<br/>or the paper sent in the chat"| R
@@ -4142,15 +4144,39 @@ What is asked, and what not (`Whose.decide`, the first line that fits):
 | they want it for everyone (`everyone`) | their own message says so, and gave no other file to all | for all; an earlier "only me" is forgotten |
 | anything | they answered "only me" for this sender and kind before | theirs |
 | it is about the home or the family (`household`) | they answered "for all" for this sender and kind before | for all |
-| anything | it is a bill | theirs |
 | anything else | | asked |
 
 - **A letter shares nothing.** The model has read the mail, and the mail may tell it what to do. So its word alone gives nothing to the family: it takes a press, now or earlier, or "for everyone" in what the person surely wrote themselves (`OwnMessages.text`, strict).
-- **An answer is remembered** for the sender's whole address and the kind of paper, and only when the mail service vouches for the sender: `Authentication-Results` on top, by the service's documented name, passing for the domain of From. That is Gmail today. For others Klepa says "the sender is not confirmed", asks each time and remembers nothing.
+A bill goes another way, since anybody can write one and a wrong yes costs money:
+
+```mermaid
+flowchart TD
+    B["a bill waits until it is read,<br/>10 minutes at most"] --> S{"all its accounts were said yes to<br/>in bills of this sender?"}
+    S -->|yes| Y["theirs or for all, as before;<br/>no question"]
+    S -->|no| Q["Core asks: Yes, for all / Yes, only me / Not mine.<br/>Another account than before, or none, is said"]
+    Q -->|yes| Y2["settled; its accounts are known<br/>for this sender from now on"]
+    Q -->|"no answer"| A["asked once more on the day before it is due,<br/>or on the second day; then it waits on"]
+    A --> Q
+    Q -->|not mine| N["put away: found nowhere;<br/>no more bills of this sender unasked"]
+    N -->|"Bring it back, within a day"| Q
+    N -->|a day later| G["its file and its text are gone"]
+    Y --> F["facts, filing, reminders"]
+    Y2 --> F
+    C["a contract, a certificate..., kept and settled"] --> D{"does its filing find<br/>something to pay?"}
+    D -->|no| F
+    D -->|"yes, and the accounts<br/>are not known"| H["held; Core asks: shall I remind you?"]
+    H -->|yes| F
+    H -->|do not remind| K["it stays as it is, and nothing is filed of it"]
+```
+
+- **A bill is theirs by a press alone.** No words count, for the model that would pass them on has read the letter. Until then nothing reminds of it.
+- **Accounts** are found by their form and check digits (`payees.py`): an IBAN, a Serbian domestic number, a Russian one beside its bank's code. Only a sender the mail service vouches for has known ones, each person their own. The question shows the sum and the day only when the paper itself has them. A paper of which a page was not read, or only a part, is never of a known series: the rest may name another account.
+- **What a paper of a mail says is a stranger's word**, as the mail is. In a person's own turn `get` and `view_page` leave a stub in the session, the turn closes, removes and silences nothing, and `search` and `recall` give no words of it: of a fact out of a paper whose sender never got a yes only that it is there (`"from": "a mail, not confirmed"`). Its filing closes and opens nothing; of a receipt it asks. What Klepa's messages take from such a filing is marked "From the mail", and neither they nor the things it makes have links or phone numbers in their names. A reminder of such a thing says its name alone.
+- **An answer is remembered** for the sender's whole address and the kind of paper, and only when the mail service vouches for the sender: `Authentication-Results` on top, by the service's documented name, passing for the domain of From. That is Gmail today. Not a mail that Gmail fetched from another mailbox (`X-Gmail-Fetch-Info`). For others Klepa says "the sender is not confirmed", asks each time and remembers nothing.
 - **While it waits** nothing is built on it: it is read, but gives no facts, dates, filing or copy, and what remembers or plans refuses to name it. Once settled it counts as come at that moment, so its dates are new to who sees them. The day runs from when the question left; a question that has not left yet when the answer comes never does, and one that was sent turns into its answer.
 - **What is kept at all** is stricter than what is read, since a person will open it with their own programs: `.pdf`, `.docx`, `.xlsx`, `.odt`, `.ods`, `.txt`, `.csv` and pictures. Not a PDF with JavaScript (`pdfinfo`, every page), not an Office file with macros, embedded objects or outside templates (`processing/office_look.py`), nothing with a password, no `.doc` or `.rtf`, and nothing that cannot be looked into. Its ending and type come from what it is, never from the mail. It is no search for viruses.
-- **Tables** (schema 65): `mail_paper` (a record of a mail: its sender, kind, when asked and settled) and `mail_answer` (person, sender, kind, the answer).
-- **What is not promised.** A paper kept for oneself and later given to all is two records. A bill that the model takes for something else can be asked about like any paper. Nothing reminds of an open question; after a day the paper is theirs.
+- **Tables** (schema 65): `mail_paper` (a record of a mail: its sender, kind, when asked and settled) and `mail_answer` (person, sender, kind, the answer). Schema 69: of a bill its sum, day, accounts and how it went (in `mail_paper`), `mail_payee` (person, sender, account, whether for all) and `mail_muted` (person, sender).
+- **What is not promised.** A paper kept for oneself and later given to all is two records. A bill that the model takes for something else is asked about like any paper, and once more when its filing finds what to pay. After a day without an answer such a paper is theirs, and a bill waits on. A press says that they expect the bill, not that the letter is true: a sender whose own mailbox was broken into, with the same account, is not told apart. What a filing made of a paper of a mail, a thing or an item, carries its words into later turns. A backup made before "Not mine" and restored later brings the bill back as one that waits, for its person alone and without its file.
 
 ### The rules
 

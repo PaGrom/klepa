@@ -2939,6 +2939,9 @@ test("klepa__module: only the first block is stored (#635)", () => {
   const twenty = Array.from({ length: 20 }, (_, nth) => `4294967295.${nth}`).join(" ");
   const cases: [Record<string, unknown>, unknown][] = [
     [moduleResult([MODULE_STUB, FOUND]), { ...kept, content: stub }],
+    // #986: a page of a paper that came by mail, shown by a tool of Core's own
+    [{ ...moduleResult(["[klepa module] mail_page", FOUND]), toolName: "klepa__view_page" },
+      { ...kept, toolName: "klepa__view_page", content: [{ type: "text", text: "[klepa module] mail_page" }] }],
     // the numbers of what it found, as Core writes them (several.ITEM, MAX_ITEMS), and nothing else after the tool
     ...["77.9 77.8", "77.9", "2-77.9 77.9 12-77.8", twenty].map((items): [Record<string, unknown>, unknown] => [
       moduleResult([`${MODULE_STUB}: ${items}`, FOUND]), { ...kept, content: [{ type: "text", text: `${MODULE_STUB}: ${items}` }] },

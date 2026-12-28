@@ -210,7 +210,7 @@ def test_the_papers_of_a_mail_are_wired(core_db, monkeypatch):
     host = SimpleNamespace(tools=SimpleNamespace(messages=messages))
     attachments, gatekeeper = SimpleNamespace(), SimpleNamespace()
     outbox, events = Outbox(conn, None, EventLog(conn)), EventLog(conn)
-    evidence, jobs = SimpleNamespace(conn=conn), SimpleNamespace()
+    evidence, jobs = SimpleNamespace(conn=conn, incoming_dir=cfg.incoming_dir), SimpleNamespace()
     for on in (False, True):
         monkeypatch.setattr(app.keeper, "KEEPS", on)
         hub = SimpleNamespace(builtins={}, opener=SimpleNamespace())
@@ -220,6 +220,7 @@ def test_the_papers_of_a_mail_are_wired(core_db, monkeypatch):
         assert attachments.whose_pressed == whose.pressed
         assert gatekeeper.on_kept == whose.closed
         assert whose.chats["member"] == MEMBER
+        assert (whose.bills.jobs, whose.bills.incoming_dir) == (jobs, cfg.incoming_dir)
         assert list(hub.builtins) == (["mail_keep"] if on else [])
     kept = hub.builtins["mail_keep"].__self__
     assert (kept.evidence, kept.jobs, kept.whose, kept.opener) == (evidence, jobs, whose, hub.opener)

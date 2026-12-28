@@ -337,6 +337,25 @@ def pay(scene, item, row, by="owner"):
     assert scene.conn.execute("SELECT state FROM due_period WHERE id = ?", (row,)).fetchone()[0] == "done"
 
 
+@pytest.mark.parametrize("accepted", [None, 1.0])
+def test_what_a_paper_of_a_mail_made_is_marked_as_the_letters(scene, accepted):
+    """#986: Klepa's own line of it too, until its person said yes."""
+    filing = filed(scene, "owner")
+    scene.conn.execute(
+        "INSERT INTO mail_paper(evidence_id, person_id, sender, shown, subject, kind, created_at, accepted_at) "
+        "SELECT evidence_id, 'owner', 'bills@energy.example', 'Energy', 'Papers', 'contract', 1, ? FROM filing",
+        (accepted,),
+    )
+    item = matters.new_item(scene.conn, space_id="shared", created_by="owner", text="visit the notary",
+                            on_date=date(2027, 1, 20), rule=None, todo=False, kind="event", now=NOW,
+                            source="document")  # fmt: skip
+    effect(scene, filing, "added", item)
+    scene.notices.send_due()
+    said = [text.splitlines()[0] for _, text, _ in messages(scene)]
+    added = scene.locale.text("filed_added").format(text="visit the notary")
+    assert set(said) == {f"From the mail, bills@energy.example: {added}" if accepted is None else added}
+
+
 @pytest.mark.parametrize("named", [True, False])
 def test_a_new_bill_paid_meanwhile_is_not_asked_for(scene, named):
     """#784: the filing's own words ask for the money. The bill repeats, so it is told of, with its button."""
