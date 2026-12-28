@@ -30,6 +30,9 @@ TEXT_KEYS = (
     "album_left_shared",
     "failed",
     "hold",
+    "limited",  # #1164: the account's usage limit is used up; the owner's words are the service texts
+    "limited_open",
+    "limited_long",
     "closed_channel",  # #557: written to while OpenClaw's channel is closed
     "turn_failed",
     "turn_failed_owner",
@@ -133,6 +136,8 @@ TEXT_KEYS = (
     "forget_many_button",
     "migrated_by",
     "reminder_fire",
+    "reminder_no_words",
+    "plan_no_words",
     "reminder_when",
     "reminder_from",
     "reminder_late",
@@ -174,6 +179,7 @@ TEXT_KEYS = (
     "fact_moved",  # bills PR 2a: a deadline moved with its document
     "kept_lost",  # #1120
     "fact_back_button",
+    "family_list",
     "fact_moved_back",
     "fact_reminder_dropped",
     "fact_button_off",
@@ -311,6 +317,8 @@ TEXT_KEYS = (
     "workflow_summary_empty",
 )
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
+    "limited": ("until",),
+    "limited_long": ("until",),
     "forget_many": ("when", "lines"),
     "forget_many_button": ("lines",),
     "reminder_changed_by": ("who", "text", "when"),
@@ -518,6 +526,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "upgrade_done": ("version",),
     "upgrade_done_paused": ("version",),
     "upgrade_not_done": ("version", "log"),
+    "upgrade_limited": ("version", "until", "klepa", "config"),
     "upgrade_rolled_back": ("version", "previous", "since", "log"),
     "upgrade_stuck": ("version", "log", "klepa", "config"),
     "button_expired": (),
@@ -610,6 +619,8 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_tabs_unbound": (),
     "alert_host_model_auth": ("klepa", "config"),
     "alert_host_model_unavailable": ("reason",),
+    "alert_host_model_limited": ("until",),
+    "alert_host_model_limited_open": (),
     "alert_host_silent": (),
     "alert_host_slow": (),
     "alert_host_exited": (),
@@ -772,7 +783,14 @@ def _one_few(rest: str) -> Callable[[int], str]:
 
 
 # CLDR plural categories for whole numbers: rule id -> (categories, rule).
+# #1039, #1153: what a number of few digits is the number of, one kind each: so two languages' words for it are one
+NUMBERED = ("room", "floor", "gate", "seat", "platform", "carriage", "row", "door", "flat", "house", "locker")
 OWN_WORDS = (
+    *NUMBERED,
+    "number",
+    "or",
+    "by",
+    "limit",
     "me",
     "you",
     "links",
@@ -861,6 +879,13 @@ class Locale:
     asking: tuple[str, ...] = ()  # #786: how the words that ask for a reminder begin
     for_all: tuple[str, ...] = ()  # #802: phrases that say a fact is for everyone
     anyones: tuple[str, ...] = ()  # #937: phrases that end a thing for whoever it is
+    for_family: tuple[str, ...] = ()  # #1169: phrases that say a thing is the family's
+    both: tuple[str, ...] = ()  # and those of a button that says it
+    ours: tuple[str, ...] = ()  # the words that call a list the family's
+    lists: tuple[str, ...] = ()  # the words for a list
+    list_words: tuple[str, ...] = ()  # the other words of a title that tell no more than "a list"
+    nots: tuple[str, ...] = ()  # the words of a "no"
+    forgetting: tuple[str, ...] = ()  # and those after which it is none: "do not forget"
     asks: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #832: by `ASKS`
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
@@ -1143,7 +1168,10 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     if not isinstance(birth, list) or not all(is_text(word) and word == word.lower() for word in birth):
         raise fail("birthday.words must be a list of lower-case words")
     names = raw.get("names") or {}  # as common: a locale without them leaves it to the others'
-    for key in ("short", "doubtful", "everyone", "asking", "for_all", "anyones"):
+    for key in (
+        "short", "doubtful", "everyone", "asking", "for_all", "anyones", "for_family", "both", "ours", "lists",
+        "list_words", "nots", "forgetting",
+    ):  # fmt: skip
         lines = names.get(key) or []
         if not isinstance(lines, list) or not all(is_text(line) for line in lines):
             raise fail(f"names.{key} must be a list of texts")
@@ -1214,6 +1242,13 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         asking=tuple(names.get("asking") or []),
         for_all=tuple(names.get("for_all") or []),
         anyones=tuple(names.get("anyones") or []),
+        for_family=tuple(names.get("for_family") or []),
+        both=tuple(names.get("both") or []),
+        ours=tuple(names.get("ours") or []),
+        lists=tuple(names.get("lists") or []),
+        list_words=tuple(names.get("list_words") or []),
+        nots=tuple(names.get("nots") or []),
+        forgetting=tuple(names.get("forgetting") or []),
         asks={key: tuple(asks.get(key) or []) for key in ASKS},
         counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )

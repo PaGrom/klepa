@@ -11,7 +11,7 @@ import functools
 import itertools
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import NamedTuple
 
 from .locale import available_locales, common_words, load_locale, month_words
@@ -30,6 +30,10 @@ _CLAUSE = re.compile(r"[,;:.!?()\u2026\u2013\u2014]|\s-\s")
 _CLAUSE_OF_TEXT = re.compile(r"[,;:.!?()\u2026\u2013\u2014](?=\s|$)|\s-\s")  # but no point inside "1.5"
 _EDGES = " .,;:!?()\"'\u00ab\u00bb\u201c\u201d\u201e\u2018\u2019\u2026\u2013\u2014"
 _WORD = re.compile(r"[^\W\d_]+")
+_NUMBER = re.compile(r"\d+|\b[IVXLCDM]+\b")
+# by their sound: a surname that says that a man bears it, or a woman, and a patronymic
+_HIS, _HERS = re.compile(r"(?:ov|ev)$"), re.compile(r"(?:ova|eva|ina|aia)$")
+_FATHERS = re.compile(r"(?:[oe]vic|ic|[oe]vna|icna)$")
 _INSIDE = re.compile(
     r"[\w,;)\"'\u00bb\u201d\u2019-]\s*[\"'(\u00ab\u201c\u201e\u2018]?$"
 )  # what stands before a word inside a sentence
@@ -151,6 +155,104 @@ def is_name_of(given: str, name: str) -> bool:
     return any(sound in names for sound in sounds) and all(sound in names or sound in rest for sound in sounds)
 
 
+def is_full_name_of(given: str, name: str, surnames: Collection[str]) -> bool:
+    """Whether a full name, as a paper has it, is this member's: a first name of theirs with one of these surnames, and
+    a patronymic at the most. The short forms of a man's and a woman's name may be the same, and then the surname has to
+    tell which of them it is: neither her father Aleksandr nor her brother is Sasha."""
+    names, own = _forms_of(name).names, {_sound(word) for word in _words(name)}
+    heard = sounds(given)
+    theirs = [each for each in map(sounds, surnames) if each and all(sound in heard for sound in each)]
+    if not theirs:
+        return False
+    first = [sound for sound in heard if sound not in theirs[0]]
+    if len(first) == 2:  # the patronymic stands behind the first name
+        first = first[:1] if _FATHERS.search(first[1]) else []
+    if len(first) != 1 or first[0] not in names:
+        return False
+    woman = first[0].endswith("a")
+    twins = [name for name in names if name.endswith("a") != woman and _alike(name, first[0])]
+    says = _HERS if woman else _HIS
+    return first[0] in own or not twins or any(says.search(sound) for sound in theirs[0])
+
+
+def _alike(one: str, other: str) -> bool:
+    """Whether two first names differ in their endings alone: Aleksandar and Aleksandra, Eugene and Eugenia."""
+    shared = max(3, min(len(one), len(other)) - 2)
+    return one[:shared] == other[:shared]
+
+
+def sounds(text: str) -> list[str]:
+    """The words of a text by their sound, so that one written in either script is the same."""
+    return [_sound(word) for word in _words(text)]
+
+
+def same_across(one: str, other: str) -> bool:
+    """Whether two names of anything are the same one in two scripts. In one script a letter more is another name, and
+    a number is the same one in either, a Roman one too: by its sound "II" would be "I"."""
+    if has_cyrillic(one) == has_cyrillic(other) or _NUMBER.findall(one) != _NUMBER.findall(other):
+        return False
+    heard = sounds(one)
+    return heard == sounds(other) and len("".join(heard)) >= SHORTEST_ACROSS
+
+
+Surnames = tuple[tuple[str, tuple[str, ...]], ...]
+
+
+@functools.lru_cache(maxsize=4096)
+def member_of(given: str, names: tuple[str, ...], surnames: Surnames = ()) -> str | None:
+    """The one of these names a name given alone is; None when it is nobody's, or could be two people's. `surnames`: by
+    the name, those that member has beside it."""
+    known = dict(surnames)
+    found = [
+        name
+        for name in names
+        if is_name_of(given, name) or is_full_name_of(given, name, [*known.get(name, ()), *_rest(name)])
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def _rest(name: str) -> list[str]:
+    """What a member's name has beside the first name."""
+    first = _forms_of(name).names
+    return [word for word in _words(name) if _sound(word) not in first]
+
+
+def written_as(text: str, name: str, names: tuple[str, ...], surnames: Surnames) -> str | None:
+    """How a page calls this member: the longest name on it that is theirs. A first name is not theirs alone beside
+    another word with a capital, for that may be a stranger's surname."""
+    words, firsts = list(_WORD.finditer(text)), _forms_of(name).names
+
+    def beside(at: int) -> bool:
+        """The word at this place and the one before it stand in one name."""
+        return 0 < at < len(words) and not text[words[at - 1].end() : words[at].start()].strip(" ") and (
+            words[at].group()[0].isupper() and words[at - 1].group()[0].isupper()
+        )  # fmt: skip
+
+    for at, word in enumerate(words):
+        if _sound(_folded(word.group())) not in firsts:
+            continue
+        begin, end = at, at
+        while beside(begin) and at - begin < 2:
+            begin -= 1
+        while beside(end + 1) and end - at < 2:
+            end += 1
+        for start, stop in sorted(
+            ((one, two) for one in range(begin, at + 1) for two in range(at, end + 1)),
+            key=lambda span: span[0] - span[1],
+        ):
+            if start == stop and begin != end:
+                continue
+            found = text[words[start].start() : words[stop].end()]
+            if member_of(found, names, surnames) == name:
+                return found
+    return None
+
+
+def stands_in(text: str, name: str) -> bool:
+    """Whether a text has each word of this name as it is written."""
+    return set(_words(name)) <= set(_words(text))
+
+
 def called_all(said: str) -> bool:
     """Whether what was said asks for everyone of the family ("remind us"): by a phrase, for "us" alone says less."""
     spoken = f" {' '.join(_words(said))} "
@@ -181,6 +283,82 @@ def says_for_all(said: str) -> bool:
     """#802: whether "for everyone" stands in what was said at all. What the person means by it the model judges."""
     spoken = f" {' '.join(_words(_unlinked(said)))} "
     return any(phrase in spoken for phrase in _for_all())
+
+
+APART = 2  # "our shopping list", but not "our doctor has sent a list"
+
+
+class _Listing(NamedTuple):
+    """How one language puts a thing before the family (#1169)."""
+
+    phrases: tuple[str, ...]
+    both: tuple[str, ...]  # what a button may say for it, which says nothing else
+    ours: frozenset[str]
+    lists: frozenset[str]
+    plain: frozenset[str]  # with `ours` and `lists`, all a title may say that tells no more than "a list"
+    nots: frozenset[str]
+    but: frozenset[str]  # "do not forget" is no refusal
+
+
+@functools.cache
+def _listings() -> tuple[_Listing, ...]:
+    def words(given: Sequence[str]) -> frozenset[str]:
+        return frozenset(_folded(word) for word in given)
+
+    def phrases(given: Sequence[str]) -> tuple[str, ...]:
+        return tuple(f" {' '.join(_words(phrase))} " for phrase in given)
+
+    return tuple(
+        _Listing(phrases(one.for_family), phrases(one.both),
+                 *map(words, (one.ours, one.lists, one.list_words, one.nots, one.forgetting)))
+        for one in map(load_locale, available_locales())
+    )  # fmt: skip
+
+
+def _refuses(words: Sequence[str]) -> bool:
+    """Whether a clause says no, in any language: "not on our list", but not "do not forget"."""
+    nots = frozenset().union(*(one.nots for one in _listings()))
+    but = frozenset().union(*(one.but for one in _listings()))
+    return any(word in nots and not but & set(words[nth + 1 : nth + 3]) for nth, word in enumerate(words))
+
+
+def says_family(said: str) -> bool:
+    """#1169: whether what a person said puts a thing before the whole family: "for us", "for both", or a list that is
+    called the family's. Clause by clause, so a "not" is heard. What they mean by it the model judges."""
+    for clause in _CLAUSE_OF_TEXT.split(_unlinked(said)):
+        words = _joined(_words(clause))
+        if _refuses(words):
+            continue
+        spoken = f" {' '.join(words)} "
+        for one in _listings():
+            near = any(
+                word in one.ours and one.lists & set(words[nth + 1 : nth + 1 + APART]) for nth, word in enumerate(words)
+            )
+            if near or any(phrase in spoken for phrase in one.phrases):
+                return True
+    return False
+
+
+def chooses_family(button: str) -> bool:
+    """The same of the button they pressed, where "both of us" is all that it says."""
+    words = _words(button)
+    spoken = f" {' '.join(words)} "
+    return not _refuses(words) and (
+        says_family(button) or any(phrase in spoken for one in _listings() for phrase in one.both)
+    )
+
+
+def _joined(words: Sequence[str]) -> list[str]:
+    """With a word for a list that is written in two made one: "to-do"."""
+    lists = frozenset().union(*(one.lists for one in _listings()))
+    pairs = {nth for nth, (one, other) in enumerate(itertools.pairwise(words)) if one + other in lists}
+    return [word + words[nth + 1] if nth in pairs else word for nth, word in enumerate(words) if nth - 1 not in pairs]
+
+
+def is_plain_list(title: str) -> bool:
+    """Whether a title says "a list" of the family or the home, and of nothing in particular: no packing list."""
+    words = set(_joined(_words(title)))
+    return any(words & one.lists and words <= one.ours | one.lists | one.plain for one in _listings())
 
 
 @functools.cache

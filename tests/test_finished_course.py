@@ -328,7 +328,7 @@ def test_so_it_says_only_of_what_repeats(box):  # noqa: F811
 
 def week_of(box):  # noqa: F811
     summaries = Week.__new__(Week)  # only what `items` reads
-    summaries.conn, summaries.zone = box[0].conn, ZONE
+    summaries.conn, summaries.zone, summaries.clock = box[0].conn, ZONE, box[0].clock
     summaries.events = EventLog(box[0].conn)
     return [item.text for item in summaries.items("owner", date(2027, 1, 15), date(2027, 1, 21), left=True)]
 

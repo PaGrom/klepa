@@ -13,7 +13,6 @@ from klepa_core import app, db
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.messages import OwnMessages
-from klepa_core.host.supervisor import GatewayState
 from klepa_core.modules.bundle import pinned, read_bundle
 from klepa_core.modules.desk import forbidden_hosts
 from klepa_core.modules.store import CALL_LOG_SECONDS, RUNNING, ModuleStore
@@ -128,7 +127,7 @@ def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
             turns=SimpleNamespace(),
             boots=SimpleNamespace(boot_id="boot-1"),
         ),
-        supervisor=SimpleNamespace(paused=False, state=GatewayState.RUNNING, channel=SimpleNamespace(is_open=True)),
+        supervisor=SimpleNamespace(paused=False, answers=True, channel=SimpleNamespace(is_open=True)),
         queue=SimpleNamespace(held=lambda chat: False),
     )
     family = SimpleNamespace(api=SimpleNamespace(delete_message=None), enqueue_text=None)

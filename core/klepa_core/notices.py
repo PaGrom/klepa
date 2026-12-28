@@ -893,7 +893,8 @@ class Notices:
         quotes, sent = text("filed_kept_quotes"), self._of(move) if move.silent else ""
         if not matters.item_visible(self.conn, person, item):  # by the name they knew, and nothing of it as it is
             gone = text("filed_not_yours_of" if move.silent else "filed_not_yours")
-            return str(gone.format(name=nested(brief(move.name), quotes), sent=sent))
+            name = self.reminders.named_to(person, item, move.name)
+            return str(gone.format(name=nested(brief(name), quotes), sent=sent))
         name, when = nested(brief(self._known_as(person, move)), quotes), self._when(item)
         after = f", {when}" if when else ""
         no_more = [text("filed_remind_not_you")] if move.took_off(person) else []
@@ -947,6 +948,7 @@ class Notices:
         ended, name = move.rows[-1]["ended"], str(move.item["text"])
         if person in move.saw and ended is not None and float(move.item["updated_at"]) <= float(ended):
             name = move.name
+        name = self.reminders.named_to(person, move.item, name)
         stood = (move.before, move.now)
         ends = {date.fromisoformat(str(each[one])) for each in stood for one in ("day", "end") if each[one]}
         return timeless(name, ends, {str(each["time"]) for each in stood if each["time"]})
@@ -1067,7 +1069,7 @@ class Notices:
                 labels, numbered = named_labels(
                     self.locale.text("filed_no_button"),
                     self.locale.text("filed_no_alone") if alone else None,
-                    [str(item["text"]) for item in shown],
+                    [self._called(person, item) for item in shown],
                     MESSAGE_CHARS - MORE_ROOM - len("\n".join(lines)),
                 )
                 for (_, at), line in zip(added, numbered, strict=False):  # Core's own line takes the number
@@ -1112,7 +1114,8 @@ class Notices:
         (#680); a new period is told with no button (I9). What was paid since is not asked for (#784): its filing's own
         line is not taken; a new bill, whose next days still come, is told as paid, and a period only to who did not
         pay it. Nothing is told of a thing they may not see now (#788), but that a moved one reminds them no more.
-        `moves`: the things moved that have a line here, each by its first filing (#874)."""
+        `moves`: the things moved that have a line here, each by its first filing (#874). What was forgotten or is kept
+        from this person since is in no line (#1153): a filing's own that says it is not taken."""
         lines: list[str] = []
         added: list[tuple[sqlite3.Row, int | None]] = []
         by_filing: dict[int, list[sqlite3.Row]] = {}
@@ -1154,12 +1157,14 @@ class Notices:
             when = [self._moment(item) for item in (*(move.item for move in its_moves), *others)]
             own = own and all(when.count(self._moment(move.item)) == 1 for move in its_moves)
             own = own and not self._waits(filing, effects)
+            if own and self.reminders.says_more(person, str(said), self._came(of)):
+                own, changed = False, {int(row["id"]) for row in kept if row["kind"] == "added"}  # with its day
             if own:
                 lines.append(str(said))
             for row in kept:
                 item = items[int(row["item_id"])]
                 if not own:
-                    line = self._plain(row, item, paid=int(row["id"]) in paid)
+                    line = self._plain(row, item, paid=int(row["id"]) in paid, name=self._called(person, item))
                     line += self._as_it_is(item, person) if int(row["id"]) in changed else ""
                     lines.append(self._as_of_a_mail(filing, line))
                 if row["kind"] == "added":
@@ -1287,19 +1292,30 @@ class Notices:
             return line
         return self.locale.text("mail_says").format(sender=sent_by(self.locale, paper), line=line)
 
-    def _plain(self, effect: sqlite3.Row, item: sqlite3.Row, *, paid: bool = False) -> str:
+    def _came(self, effect: sqlite3.Row) -> float:
+        """When the paper of this filing came: what it says is as old. One with no time, when it was filed (#1153)."""
+        [record] = self.conn.execute(
+            "SELECT evidence_id FROM filing WHERE extraction_id = ?", (effect["filing_id"],)
+        ).fetchone()
+        return matters.came_at(self.conn, str(record)) or float(effect["created_at"])
+
+    def _called(self, person: str, item: sqlite3.Row) -> str:
+        """The thing's words for this person (#1153)."""
+        return self.reminders.named_to(person, item, str(item["text"]))
+
+    def _plain(self, effect: sqlite3.Row, item: sqlite3.Row, *, paid: bool = False, name: str) -> str:
         if effect["kind"] == "period":
             period = self.conn.execute(
                 "SELECT COALESCE(label, due_on) FROM due_period WHERE id = ?", (effect["row_id"],)
             ).fetchone()
             named = "" if period is None else str(period[0])
             if paid:
-                return str(self.locale.text("filed_added_paid").format(text=f"{item['text']}, {named}"))
-            return str(self.locale.text("filed_period").format(text=item["text"], period=named))
+                return str(self.locale.text("filed_added_paid").format(text=f"{name}, {named}"))
+            return str(self.locale.text("filed_period").format(text=name, period=named))
         bill = item["nudge"] or effect["row_id"] is not None  # else a thing done, which nobody pays for
         added = "filed_added_paid" if paid and bill else "filed_added"
         key = added if effect["kind"] == "added" else "filed_closed"
-        return str(self.locale.text(key).format(text=item["text"]))
+        return str(self.locale.text(key).format(text=name))
 
     def _ask(self, person: str, chat: int, effects: list[sqlite3.Row], now: float) -> int:
         """The oldest question among these effects, if none of them was asked yet; the others are never asked, nor one
@@ -1464,12 +1480,14 @@ class Notices:
         dates = birthdays = 0
         closed: list[str] = []
         alone: list[str] = []  # bills and periods nothing reminds of
+        names: dict[int, str] = {}  # as the owner is told them
         for item, kinds in did.items():
             row = self.conn.execute(
                 "SELECT i.*, COALESCE(m.state, 'open') AS thing FROM item i LEFT JOIN matter m ON m.id = i.matter_id "
                 "WHERE i.id = ?",
                 (item,),
             ).fetchone()
+            names[item] = self._called(self.owner, row)
             live = row["state"] == "open" and row["thing"] == "open"
             bill = bool(row["nudge"]) or item in given
             unpaid = [period for period in given.get(item, {}).values() if period["state"] != "done"]
@@ -1478,13 +1496,13 @@ class Notices:
             if promised:
                 bills.append(item)
             elif "closed" in kinds:
-                closed.append(str(row["text"]))
+                closed.append(names[item])
             if live and bill:
                 shown = {int(period["id"]) for period in waits.get(item, [])}
                 missed = late if promised else [period for period in unpaid if int(period["id"]) not in shown]
-                alone += [self._period_named(row["text"], period) for period in missed]
+                alone += [self._period_named(names[item], period) for period in missed]
                 if not (promised or given.get(item) or shown or "closed" in kinds):
-                    alone.append(self._short(row["text"]))
+                    alone.append(self._short(names[item]))
             if live and "added" in kinds and not bill:
                 if self._birthday(row):
                     birthdays += 1
@@ -1498,7 +1516,7 @@ class Notices:
             first += f" {self.locale.count('bills', len(bills))}{self._paid(bills, paid, waits)}."
         lines = [first]
         if waiting:
-            named = [self._period_named(row["text"], row) for row in waiting]
+            named = [self._period_named(names[int(row["item_id"])], row) for row in waiting]
             lines.append(text("catchup_waiting").format(items=self._named(named)))
         if alone:
             lines.append(text("catchup_alone").format(items=self._named(alone)))
@@ -1656,7 +1674,7 @@ class Notices:
             return False
         key, chat = str(button["outbound_key"]), int(button["chat_id"])
         self.reminders.take_off(person, item, keep=[int(one["id"]) for one in theirs])
-        text = self._kept_words(person, str(row["text"]), theirs)
+        text = self._kept_words(person, self._called(person, row), theirs)
         with transaction(self.conn):
             self.conn.execute("UPDATE button_action SET used_at = ? WHERE id = ?", (str(self.clock()), button["id"]))
             self.outbox.enqueue_text(f"filed_kept:{button['id']}", chat, text, reply_to=self.outbox.message_id(key))

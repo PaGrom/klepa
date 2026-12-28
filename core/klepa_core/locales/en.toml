@@ -11,6 +11,9 @@ big_file_downloading = "Got a big file, I'm downloading it: this takes a few min
 too_large_local = "This file is larger than 2 GB, and Telegram does not give such files even to my own server. Please send it another way: in parts or compressed."
 failed = "I couldn't get this file from Telegram. Please send it again."
 hold = "I'm under maintenance right now. I saved your message and will answer later."
+limited = "I've used up my answers for now and get new ones around {until}. I saved your message and will answer it then, no need to send it again."
+limited_open = "I've used up my answers for now. I saved your message and will answer it as soon as I get new ones, no need to send it again. If that takes longer than a day, please write to me again."
+limited_long = "I've used up my answers for now and get new ones only around {until}. Please write to me again after that."
 closed_channel = "I'm not available right now. I'll see your message and answer when I'm back. If a day goes by, please write again."
 turn_failed = "I couldn't answer just now: something broke on my side, and the owner knows. Please ask again a bit later."
 turn_failed_owner = "I couldn't answer just now: something broke on my side. I've sent you the details as a System message. Please ask again a bit later."
@@ -123,6 +126,8 @@ interim_cancelled = "Cancelled. The file is saved."
 cancelled_named = "Cancelled: {what}. The file is saved."
 migrated_by = "{name} (moved over)"  # stage 3c: who sent an original the old Klepa kept
 reminder_fire = "Reminder: {text}"
+reminder_no_words = "Reminder: something is set for this time, but I can no longer say what it is."
+plan_no_words = "something I can no longer name"
 reminder_when = "When: {when}"
 reminder_from = "from {name}"
 reminder_late = "(late by {late})"
@@ -164,6 +169,7 @@ month_empty = "🗓 Nothing is planned for this month."
 fact_moved = "{text}: moved to {date}."
 kept_lost = "I was restored from a backup and no longer know what exactly you asked me to keep to yourself from this: {papers}. So I tell the others nothing from it. If it is no secret any more, write to me that everyone may hear it."
 fact_back_button = "Put it back"
+family_list = "Family list"
 fact_moved_back = "Put back on {date}."
 fact_reminder_dropped = "Its reminder went: it would have come after that day. Tell me when to remind you."
 fact_button_off = "The question with a button about reminding the other of you is off now. If it is still wanted, tell me again."
@@ -371,6 +377,17 @@ asking = ["remind", "nudge", "ping", "notif"]
 for_all = ["for everyone", "for everybody", "for all", "for us", "for both of us", "for the whole family", "for the family", "for our family", "with everyone", "with everybody", "with the family", "let everyone know", "let everybody know", "everyone should know", "so everyone knows", "tell everyone", "make it shared"]
 # whoever a thing is for: a removal said so takes another member's too (#937)
 anyones = ["for anyone", "for anybody", "for any of us", "for either of us"]
+# the family's list (#1169), whole words in every form: for_family, phrases that say a thing is the family's; both, what
+# a button says for that; ours and
+# lists, the words that call a list the family's, and those for a list; list_words, the other words of a title that tell
+# no more than "a list"; nots and forgetting, the words of a "no", and those after which it is none ("do not forget")
+for_family = ["for everyone", "for everybody", "for all of us", "for us", "for both", "for both of us", "for the two of us", "for the whole family", "for the family", "for our family", "so we both see", "so everyone sees", "list for the family", "list of the family"]
+both = ["both", "all of us", "the whole family", "whole family", "everyone", "everybody"]
+ours = ["family", "our", "shared", "common", "joint"]
+lists = ["list", "lists", "todo", "todos", "chores", "tasks"]
+list_words = ["to", "the", "a", "of", "for", "s", "and", "things", "household", "home", "house", "everyone", "us", "both"]
+nots = ["not", "t", "dont", "cannot", "never", "no", "without", "off"]
+forgetting = ["forget"]
 
 # whether what a person said asks for a reminder of somebody they do not name ("remind her now too", #832; with asking
 # of names): whole words or phrases, but past and noun, which are how a word begins
@@ -439,6 +456,7 @@ upgrade_running = "An upgrade is running already; I will write when it is done."
 upgrade_done = "✅ Klepa is now version {version}."
 upgrade_done_paused = "✅ Klepa is now version {version}. She is still paused: press Resume when she may answer again."
 upgrade_not_done = "Version {version} could not be made ready; Klepa runs as before. Log: {log}"
+upgrade_limited = "⏳ I did not begin the upgrade to {version}: the model's usage limit is used up until about {until}. Klepa runs as before. After that, at the Mac:\n{klepa} upgrade --config {config}"
 upgrade_rolled_back = "⚠️ The upgrade to {version} failed; I went back to {previous}. Messages sent since {since} may not have arrived: ask for them again. Log: {log}"
 upgrade_stuck = "🆘 The upgrade to {version} failed, and going back failed too. Help is needed at the Mac:\n{klepa} service status --config {config}\nlog: {log}"
 button_expired = "This button no longer works."
@@ -535,6 +553,8 @@ alert_tabs_unbound = "⚠️ OpenClaw no longer lets me join my tab and the rest
 alert_host_update_unread = "⚠️ The host handed over something Core could not read ({shape}), so nobody answered it. A gateway update may have changed how it names chats."
 alert_host_model_auth = "⚠️ The model refused its sign-in: people get a fixed reply until it works again. Run\n{klepa} host login --config {config}\na new setup-token for Claude, or sign in to ChatGPT again. If the host stopped, press Resume."
 alert_host_model_unavailable = "⚠️ The model did not answer the start check ({reason}). The host runs anyway: people get an apology for each message until the model answers again."
+alert_host_model_limited = "⏳ The model's usage limit is used up until about {until}. Klepa keeps what people write, tells them until when, and answers by herself once the limit is back; what is older than a day by then stays unanswered. There is nothing you need to do."
+alert_host_model_limited_open = "⏳ The model's usage limit is used up, and the provider does not say until when. Klepa keeps what people write, tells them so, and answers by herself once the limit is back; what is older than a day by then stays unanswered."
 alert_egress_failed = "⚠️ The egress proxy does not start. The host cannot reach the model."
 alert_processing_unavailable = "⚠️ Attachments are kept but not read ({missing}). They wait: once what is missing is installed and Core restarts, they are read."
 alert_memory_search_degraded = "⚠️ Memory search works by keywords only: the files of the local search are missing or changed. Notes are still kept. To fetch the files again: {command} host install --config {config}"
@@ -743,6 +763,23 @@ little = [
 # asks: what asks to remember and says nothing itself; knows: with a "not" it is a secret too;
 # others: who it is, a fact that names somebody must not say by itself
 [own_words]
+# what a number is the number of (#1039, #1153), each form by itself: words that also mean something else beside a
+# number ("office 7 pm", "class 7") are left out
+room = ["room", "rooms", "ward"]
+floor = ["floor"]
+gate = ["gate"]
+seat = ["seat", "seats"]
+platform = ["platform"]
+carriage = ["carriage"]
+row = ["row"]
+door = ["door"]
+flat = ["flat", "apartment"]
+house = ["house"]
+locker = ["locker"]
+number = ["number"]
+limit = ["more", "less", "over", "exceed", "most", "max", "maximum"]
+by = ["by", "before", "until", "till"]
+or = ["or"]
 me = ["i", "me", "my", "mine", "myself"]
 you = ["you", "your", "yours", "yourself"]
 links = ["a", "an", "the", "is", "are", "am", "'s", "'re", "'m"]

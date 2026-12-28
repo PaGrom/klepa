@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db, filing, keeping, periods, restore, retention, upgrade_job
+from . import botapi, db, filing, keeping, next_value, periods, restore, retention, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
@@ -53,6 +53,7 @@ from .host.instruction import instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
 from .host.ledger import Ledger
+from .host.limits import LimitWords
 from .host.masks import Masks
 from .host.messages import OwnMessages
 from .host.peek import ServicePeek
@@ -98,6 +99,7 @@ from .processing.removal import remove as remove_folder
 from .processing.sandbox import sandbox_available, sandbox_for
 from .recurrence import in_quiet_hours
 from .reminders import Reminders
+from .rounds import store as rounds_store
 from .schedule import DailyJob, Scheduler
 from .selfcheck import FullPath
 from .servicebot import ServiceBot, tell_dead, tell_unbound
@@ -655,7 +657,12 @@ def _host(
     tools.model = cfg.host.model or "model"  # named in what the model reads (extractor "model <id>")
     tools.blocked = supervisor.turns_blocked
     tools.put_back = cfg.locale.text("fact_back_button")  # #1039
+    tools.family_list = cfg.locale.text("family_list")  # #1169
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
+    knowledge.members = list(names.values())
+    knowledge.surnames = lambda: {
+        names[person]: read["last_name"] for person, read in standins.forms(conn).items() if person in names
+    }
     # a person's hides are journalled (stage 4c part 4A), signed with the key a restore checks them by (#1131)
     knowledge.journal = PrivacyJournal(conn, load_or_create_key(cfg.signing_key_path))
     with db.transaction(conn):
@@ -909,7 +916,7 @@ def _open_to_jobs(host: HostParts) -> Callable[[], bool]:
 
     def ready() -> bool:
         gate = host.supervisor.channel
-        open_ = host.supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
+        open_ = host.supervisor.answers and gate is not None and gate.is_open
         return open_ and not host.queue.held(None)
 
     return ready
@@ -1107,7 +1114,7 @@ def _replay(
 
     def ready() -> bool:  # and not while a restore's forget waits (1b-7a, F5)
         gate = supervisor.channel
-        open_ = supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
+        open_ = supervisor.answers and gate is not None and gate.is_open
         return open_ and not host.queue.held(None)
 
     return Replay(
@@ -1159,7 +1166,7 @@ def _file_turns(
 
     def ready() -> bool:
         gate = supervisor.channel
-        return supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
+        return supervisor.answers and gate is not None and gate.is_open
 
     return FileTurns(
         conn, host.queue, adapter.turns, journal, _turn_rpc(cfg, adapter), events, ready,
@@ -1443,6 +1450,7 @@ def _drafts(
         archive_per_hour=cfg.archive_per_hour,  # #419
     )
     host.reader.failing = adapter.failing
+    host.reader.limited = lambda: host.supervisor.limit.on
     host.reader.forgetting, host.reader.days = host.tools.forgetting, host.tools.days
     host.reader.knowledge = host.tools.knowledge  # stage 3b: a new text version retires older extracted facts
     drafts = Drafts(
@@ -1592,6 +1600,7 @@ async def _voice_retention(cfg: Config, store: EvidenceStore, alerts: Alerts, da
     ModuleStore(store.conn, cfg.modules_dir, cfg.module_keys_dir).forget_old()
     link.forget_old(store.conn, now=time.time())
     forget_old_looks(store.conn, now=time.time())
+    rounds_store.forget_old(store.conn, time.time())
     WebSearches(store.conn, events, zone=ZoneInfo(cfg.timezone)).forget_old()
     removed = await retention.remove_expired(
         store.conn, incoming_dir=store.incoming_dir, documents=store.documents, key=store.key,
@@ -1839,6 +1848,9 @@ async def run_service(
                 )
                 if host is not None:
                     host.tools.voice_days = cfg.retention.voice_days
+                    if host.tools.knowledge is not None:  # #1126
+                        begin_values = functools.partial(next_value.on_day, host.tools.knowledge)
+                        scheduler.jobs.append(DailyJob("next_values", next_value.BEGIN_AT, begin_values))
                 reminders = Reminders(  # stage 4a: sent by Core itself, also while the host is held
                     conn,
                     outbox,
@@ -2006,7 +2018,9 @@ async def run_service(
                         side_loops.append(("main_sessions", main_prune.run))
                 if host is not None:  # stage 4c: a person's message without an answer for ten minutes
                     adapter, gateway = host.adapter, host.supervisor
-                    silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)
+                    silence = Silence(conn, alerts, lambda: gateway.answers)
+                    gateway.limit_words = LimitWords(conn, journal, host.queue, outbox, alerts, cfg.locale,
+                                                     ZoneInfo(cfg.timezone), gateway.limit)  # fmt: skip
                     boot, begin = _ledger_parts(cfg, host)  # v3: a lost message is told to the person
                     alone = None if begin is None or forget_reset is None else forget_reset.alone(begin)
                     skipped = Skipped(conn, journal, outbox, cfg.locale, events, cfg.quiet_hours,

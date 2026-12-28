@@ -21,6 +21,8 @@ from helpers import BASE_CONFIG, with_host
 from klepa_core import __main__ as cli
 from klepa_core import __version__, db, macos, upgrade, upgrade_job
 from klepa_core.app import acquire_lock
+from klepa_core.host.limits import used_up_until
+from klepa_core.host.runtime import HostRuntimeError
 from klepa_core.watchdog import BRIEF_NAME, write_private_json
 
 SINCE = 1_800_000_000.0
@@ -425,6 +427,7 @@ class World:
         self.slow, self.raises = slow, raises  # seconds a host install takes; (words in argv, exception) to raise
         self.folders = ([], [])  # the runtime folders the old and the new version name
         self.ps = "/sbin/launchd\n"  # what runs on this Mac; None: ps fails
+        self.usage = {}  # what the running gateway says of the account's usage limits, or how the call fails
         self.pending = None  # a gate the new Core passes only after the first poll
         self.root = tmp_path / "Klepa"
         self.agents = tmp_path / "agents"
@@ -510,8 +513,13 @@ class World:
     def go(self, **kwargs):
         return upgrade.upgrade(
             self.cfg, self.config_path, run=self, get=self.get, send=self.send, clock=self.clock, sleep=self.sleep,
-            agents_dir=self.agents, root=self.root, say=lambda line: None, **kwargs,
+            agents_dir=self.agents, root=self.root, **{"say": lambda line: None, "usage": self.ask_usage, **kwargs},
         )  # fmt: skip
+
+    def ask_usage(self, cfg):
+        if isinstance(self.usage, BaseException):
+            raise self.usage
+        return self.usage
 
     def kinds(self):
         kinds = []
@@ -998,3 +1006,72 @@ def test_an_upgrade_that_failed_early_withdraws_the_upgrading_line_too(world):
     _starting(w.cfg, "RETRY_WAIT")
     assert w.go() is upgrade.Outcome.FAILED_EARLY
     assert _states(w.cfg.core_db_path)[f"{upgrade_job.STARTING_KEY}0"] == "FAILED"
+
+
+# ---- the account's usage limit is used up (#1164) --------------------------------------------------------------------
+def usage(percent, *, provider="anthropic", ends=SINCE + 74 * 60):
+    """The gateway's `usage.status`, as OpenClaw 2026.12.16 answers."""
+    window = {"label": "5h", "usedPercent": percent, "resetAt": int(ends * 1000)}
+    week = {"label": "Week", "usedPercent": 40, "resetAt": int((SINCE + 5 * 86400) * 1000)}
+    return {"updatedAt": int(SINCE * 1000), "providers": [{"provider": provider, "windows": [window, week]}]}
+
+
+def of_the_model(w):
+    return w.cfg.host.model.split("/", 1)[0]
+
+
+def test_an_upgrade_does_not_begin_while_the_limit_is_used_up(world):
+    w = world(own_gateway=True)
+    w.usage = usage(100, provider=of_the_model(w))
+    said = []
+    assert w.go(say=said.append) is upgrade.Outcome.LIMITED
+    assert w.kinds() == []  # nothing is built, and Core was never stopped
+    until = w.cfg.locale.moment(datetime.fromtimestamp(SINCE + 74 * 60, ZoneInfo(w.cfg.timezone)))
+    (_, _, text), = w.sent  # fmt: skip
+    assert text == w.cfg.locale.service_text("upgrade_limited", version=NEW, until=until)
+    assert any("usage limit is used up until" in line for line in said)
+
+
+@pytest.mark.parametrize("case", ["enough", "another provider's", "over by now", "no answer"])
+def test_an_upgrade_begins_when_the_limit_is_not_known_to_be_used_up(world, case):
+    w = world(own_gateway=True)
+    w.usage = {
+        "enough": usage(99, provider=of_the_model(w)),
+        "another provider's": usage(100, provider="another"),
+        "over by now": usage(100, provider=of_the_model(w), ends=SINCE - 1),
+        "no answer": HostRuntimeError("the gateway does not answer"),
+    }[case]
+    assert w.go() is upgrade.Outcome.UPGRADED
+
+
+def test_what_the_gateway_asked_long_ago_is_asked_for_again(world):
+    """OpenClaw answers with what it has, and asks the provider meanwhile."""
+    w = world(own_gateway=True)
+    old = usage(3, provider=of_the_model(w)) | {"updatedAt": int((SINCE - 86400) * 1000)}
+    answers = [old, usage(100, provider=of_the_model(w))]
+    assert w.go(usage=lambda cfg: answers.pop(0)) is upgrade.Outcome.LIMITED
+    assert answers == []
+
+
+def test_an_end_that_is_no_time_stops_no_upgrade(world):
+    w = world(own_gateway=True)
+    w.usage = usage(100, provider=of_the_model(w), ends=SINCE * 1e6)
+    assert w.go() is upgrade.Outcome.UPGRADED
+
+
+def test_without_its_own_gateway_no_limit_is_asked_for(world):
+    w = world()
+    w.usage = AssertionError("nobody to ask")
+    assert w.go() is upgrade.Outcome.UPGRADED
+
+
+@pytest.mark.parametrize("answer", [{}, {"providers": 5}, {"providers": [5, {"provider": "a", "windows": [5, {}]}]},
+                                    {"providers": [{"provider": "a", "windows": [{"usedPercent": 100}]}]}])  # fmt: skip
+def test_an_answer_of_another_form_says_nothing_of_the_limit(answer):
+    assert used_up_until(answer, "a", SINCE) is None
+
+
+def test_the_later_of_two_used_up_windows_counts():
+    answer = usage(100, provider="a")
+    answer["providers"][0]["windows"][1]["usedPercent"] = 100
+    assert used_up_until(answer, "a", SINCE) == SINCE + 5 * 86400

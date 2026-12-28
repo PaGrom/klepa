@@ -11,6 +11,9 @@ big_file_downloading = "Dobila sam veliki fajl, preuzimam ga: to će potrajati n
 too_large_local = "Ovaj fajl je veći od 2 GB, a takve fajlove Telegram ne daje ni mom sopstvenom serveru. Pošalji ga, molim te, drugačije: u delovima ili kompresovan."
 failed = "Nisam uspela da preuzmem ovaj fajl iz Telegrama. Pošalji ga, molim te, ponovo."
 hold = "Trenutno sam na održavanju. Sačuvala sam tvoju poruku i odgovoriću kasnije."
+limited = "Potrošila sam svoje odgovore za sada, a nove dobijam oko {until}. Sačuvala sam tvoju poruku i tada ću odgovoriti na nju, ne moraš da je šalješ ponovo."
+limited_open = "Potrošila sam svoje odgovore za sada. Sačuvala sam tvoju poruku i odgovoriću na nju čim dobijem nove, ne moraš da je šalješ ponovo. Ako to potraje duže od jednog dana, piši mi, molim te, ponovo."
+limited_long = "Potrošila sam svoje odgovore, a nove dobijam tek oko {until}. Piši mi, molim te, ponovo posle toga."
 closed_channel = "Trenutno nisam dostupna. Videću poruku i odgovoriću čim se vratim. Ako prođe 24 sata, napiši mi ponovo."
 turn_failed = "Nisam uspela da odgovorim: nešto se pokvarilo kod mene, i vlasnik to već zna. Pitaj ponovo malo kasnije, molim te."
 turn_failed_owner = "Nisam uspela da odgovorim: nešto se pokvarilo kod mene, detalje sam poslala kao sistemsku poruku. Pitaj ponovo malo kasnije, molim te."
@@ -123,6 +126,8 @@ interim_cancelled = "Otkazala sam. Fajl je sačuvan."
 cancelled_named = "Otkazala sam: {what}. Fajl je sačuvan."
 migrated_by = "{name} (preneto)"
 reminder_fire = "Podsećam: {text}"
+reminder_no_words = "Podsetnik: za ovo vreme je nešto zakazano, ali više ne mogu da kažem šta."
+plan_no_words = "nešto što više ne mogu da imenujem"
 reminder_when = "Kada: {when}"
 reminder_from = "od {name}"
 reminder_late = "(zakasnila sam {late})"
@@ -164,6 +169,7 @@ month_empty = "🗓 Ovog meseca ništa nije zakazano."
 fact_moved = "{text}: pomerila sam na {date}."
 kept_lost = "Posle vraćanja iz rezervne kopije ne znam više šta tačno želiš da ne pričam iz ovoga: {papers}. Zato ostalima ništa odatle ne govorim. Ako to više nije tajna, napiši mi da to smeju svi da znaju."
 fact_back_button = "Vrati"
+family_list = "Porodična lista"
 fact_moved_back = "Vratila sam na {date}."
 fact_reminder_dropped = "Podsetnik sam uklonila: stigao bi posle roka. Reci kad da te podsetim."
 fact_button_off = "Pitanje sa dugmetom o podsetniku za drugog je skinuto. Ako je i dalje potreban, reci mi ponovo."
@@ -383,6 +389,17 @@ asking = ["podset", "podseć", "podsjet", "podsjeć", "подсет", "подс�
 for_all = ["za sve", "za nas", "za celu porodicu", "za cijelu porodicu", "za porodicu", "za našu porodicu", "sa svima", "neka svi znaju", "da svi znaju", "svima nama", "celoj porodici", "за све", "за нас", "за целу породицу", "за цијелу породицу", "за породицу", "за нашу породицу", "са свима", "нека сви знају", "да сви знају", "свима нама", "целој породици"]
 # whoever a thing is for: a removal said so takes another member's too (#937)
 anyones = ["nikome", "nikom", "ni za koga", "никоме", "ником", "ни за кога"]
+# the family's list (#1169), whole words in every form: for_family, phrases that say a thing is the family's; both, what
+# a button says for that; ours and
+# lists, the words that call a list the family's, and those for a list; list_words, the other words of a title that tell
+# no more than "a list"; nots and forgetting, the words of a "no", and those after which it is none ("do not forget")
+for_family = ["za sve nas", "za nas", "za celu porodicu", "za cijelu porodicu", "za porodicu", "za našu porodicu", "za oboje", "za nas dvoje", "da svi vide", "da oboje vidimo", "lista porodice", "zajedničke obaveze", "porodične obaveze", "за све нас", "за нас", "за целу породицу", "за цијелу породицу", "за породицу", "за нашу породицу", "за обоје", "за нас двоје", "да сви виде", "заједничке обавезе", "породичне обавезе"]
+both = ["oboje", "oboma", "svima", "celoj porodici", "cijeloj porodici", "cela porodica", "обоје", "обома", "свима", "целој породици", "цела породица"]
+ours = ["porodični", "porodična", "porodičnu", "porodičnoj", "porodične", "porodičnog", "porodičnom", "naš", "naša", "našu", "našoj", "naše", "našeg", "našem", "zajednički", "zajednička", "zajedničku", "zajedničkoj", "zajedničke", "zajedničkog", "zajedničkom", "породични", "породична", "породичну", "породичној", "породичне", "породичног", "породичном", "наш", "наша", "нашу", "нашој", "наше", "нашег", "нашем", "заједнички", "заједничка", "заједничку", "заједничкој", "заједничке", "заједничког", "заједничком"]
+lists = ["lista", "listu", "listi", "liste", "listom", "spisak", "spisku", "spiska", "spiskom", "popis", "popisu", "popisa", "obaveze", "obaveza", "poslovi", "poslova", "zadaci", "zadataka", "листа", "листу", "листи", "листе", "листом", "списак", "списку", "списка", "списком", "попис", "попису", "пописа", "обавезе", "обавеза", "послови", "послова", "задаци", "задатака"]
+list_words = ["za", "kuću", "kući", "kućni", "kućne", "kućnih", "i", "po", "kuće", "sve", "nas", "za", "кућу", "кући", "кућни", "кућне", "кућних", "и", "по", "куће", "све", "нас", "за"]
+nots = ["ne", "nije", "nemoj", "nemojte", "bez", "osim", "не", "није", "немој", "немојте", "без", "осим"]
+forgetting = ["zaboravi", "zaboravite", "zaboraviti", "zaboraviš", "заборави", "заборавите", "заборавити"]
 
 [names.endings]
 "a" = "e i u om"
@@ -462,6 +479,7 @@ upgrade_running = "Ažuriranje je već u toku; javiću kad se završi."
 upgrade_done = "✅ Klepa je sada verzija {version}."
 upgrade_done_paused = "✅ Klepa je sada verzija {version}. I dalje je na pauzi: pritisni „Nastavi” kad ponovo sme da odgovara."
 upgrade_not_done = "Verzija {version} nije mogla da se pripremi; Klepa radi kao i pre. Log: {log}"
+upgrade_limited = "⏳ Nisam počela ažuriranje na {version}: limit modela je potrošen otprilike do {until}. Klepa radi kao i pre. Posle toga, za Mekom:\n{klepa} upgrade --config {config}"
 upgrade_rolled_back = "⚠️ Ažuriranje na {version} nije uspelo; vratila sam {previous}. Poruke poslate od {since} možda nisu stigle: zamoli da ih pošalju ponovo. Log: {log}"
 upgrade_stuck = "🆘 Ažuriranje na {version} nije uspelo, a ni vraćanje na prethodnu verziju. Potrebna je pomoć za Mekom:\n{klepa} service status --config {config}\nlog: {log}"
 button_expired = "Ovo dugme više ne važi."
@@ -558,6 +576,8 @@ alert_tabs_unbound = "⚠️ OpenClaw mi više ne dozvoljava da spojim moju kart
 alert_host_update_unread = "⚠️ Host je predao nešto što Core nije mogao da pročita ({shape}), pa niko nije odgovorio. Možda je ažuriranje gateway-a promenilo format četova."
 alert_host_model_auth = "⚠️ Model nije prihvatio prijavu: dok ponovo ne proradi, ljudi dobijaju fiksni odgovor. Pokreni\n{klepa} host login --config {config}\nnovi setup-token za Claude, ili se ponovo prijavi na ChatGPT. Ako je host zaustavljen, pritisni „Nastavi”."
 alert_host_model_unavailable = "⚠️ Model nije odgovorio na početnu proveru ({reason}). Host ipak radi: na svaku poruku ljudi dobijaju izvinjenje dok model ponovo ne odgovori."
+alert_host_model_limited = "⏳ Limit modela je potrošen otprilike do {until}. Klepa čuva sve što joj ljudi pišu, kaže im do kada da čekaju i sama odgovara kad se limit vrati; na ono što je tada starije od jednog dana neće odgovoriti. Ne moraš ništa da radiš."
+alert_host_model_limited_open = "⏳ Limit modela je potrošen, a provajder ne kaže do kada. Klepa čuva sve što joj ljudi pišu, kaže im to i sama odgovara kad se limit vrati; na ono što je tada starije od jednog dana neće odgovoriti."
 alert_egress_failed = "⚠️ Proksi za odlazni saobraćaj ne može da se pokrene. Host ne može da dođe do modela."
 alert_processing_unavailable = "⚠️ Prilozi se čuvaju, ali se ne čitaju ({missing}). Čekaju: kada se instalira ono što nedostaje i jezgro ponovo pokrene, biće pročitani."
 alert_memory_search_degraded = "⚠️ Pretraga memorije radi samo po ključnim rečima: fajlovi lokalne pretrage nedostaju ili su izmenjeni. Beleške se i dalje čuvaju. Da ponovo preuzmete fajlove: {command} host install --config {config}"
@@ -786,6 +806,28 @@ little = [
 # in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;
 # not: one that is lost turns the fact round; ends: what is written after a number; secret: it is no family fact then
 [own_words]
+# what a number is the number of (#1039, #1153), each form by itself: words that also mean something else beside a
+# number ("office 7 pm", "class 7") are left out
+room = [
+    "soba", "sobe", "sobi", "sobu", "kabinet", "kabineta", "kabinetu", "ordinacija", "ordinacije", "ordinaciji",
+    "ordinaciju", "učionica", "učionice", "učionici", "učionicu", "соба", "собе", "соби", "собу", "кабинет",
+    "кабинета", "кабинету", "ординација", "ординације", "ординацији", "ординацију", "учионица", "учионице",
+    "учионици", "учионицу",
+]
+floor = ["sprat", "sprata", "spratu", "спрат", "спрата", "спрату"]
+gate = ["gejt", "gejta", "gejtu", "гејт", "гејта", "гејту"]
+seat = ["sedište", "sedišta", "sedištu", "седиште", "седишта", "седишту"]
+platform = ["peron", "perona", "peronu", "перон", "перона", "перону"]
+carriage = ["vagon", "vagona", "vagonu", "вагон", "вагона", "вагону"]
+row = []
+door = ["vrata", "vratima", "врата", "вратима"]
+flat = ["stan", "stana", "stanu", "стан", "стана", "стану"]
+house = ["kuća", "kuće", "kući", "kuću", "кућа", "куће", "кући", "кућу"]
+locker = ["ormarić", "ormarića", "ormariću", "ормарић", "ормарића", "ормарићу"]
+number = ["broj", "broja", "broju", "број", "броја", "броју"]
+limit = ["više", "manje", "preko", "najviše", "maksimum", "maks", "више", "мање", "преко", "највише", "максимум", "макс"]
+by = ["do", "pre", "до", "пре"]
+or = ["ili", "или", "nego", "već", "него", "већ"]
 me = [
     "ja", "mene", "me", "meni", "mi", "mnom", "moj", "moja", "moje", "moji", "mog", "moga", "mojoj", "mom", "mome",
     "mojim", "mojih", "moju", "ја", "мене", "ме", "мени", "ми", "мном", "мој", "моја", "моје", "моји", "мог", "мога",

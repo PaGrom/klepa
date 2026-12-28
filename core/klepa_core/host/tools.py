@@ -41,6 +41,7 @@ from ..knowledge import (
     Said,
     normalize,
     quoted_in,
+    same_name,
 )
 from ..locale import birth_words, common_words, day_parts, weekday_words
 from ..matters import day_of, item_visible
@@ -55,6 +56,7 @@ from ..recurrence import KINDS as REPEAT_KINDS
 from ..recurrence import WEEKDAY_NAMES, next_date
 from ..reminders import Reminders
 from ..search import Hit, find, reindex_page
+from ..set_before import comes_without
 from ..signing import canonical_json
 from ..still_says import (
     gives_away,
@@ -321,6 +323,7 @@ class ToolBox:
         self.days: DayNotes | None = None  # #1031: a member's own sentences of a day
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.put_back = "Put it back"  # #1039: Core's own button under an answer, in the locale's words
+        self.family_list = "Family list"  # #1169: the thing Core makes for it, in the locale's words
         self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
         self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
         self.links: LinkReader | None = None  # #737: the runs that read a page
@@ -1355,13 +1358,13 @@ def _birthdays(box: ToolBox, caller: Caller, said: str) -> list[str]:
 
 def _familys_own(box: ToolBox, params: dict[str, Any]) -> bool:
     """The family's memory has this field of this thing: what is told now is its new value."""
-    kind, about = _field(params.get("field"), params.get("what")), normalize(params.get("about") or "")
+    kind, about = _field(params.get("field"), params.get("what")), params.get("about") or ""
     rows = box.conn.execute(
         "SELECT e.name FROM fact f JOIN entity e ON e.id = f.entity_id WHERE f.space_id = 'shared' "
         "AND f.superseded_by IS NULL AND f.status != 'hidden' AND f.field_kind = ?",
         (kind,),
     )
-    return any(normalize(row["name"]) == about for row in rows)
+    return any(same_name(about, str(row["name"])) for row in rows)
 
 
 RECORDING_TOO = "; the voice message itself is theirs alone now too: say so in a few words"  # #1032
@@ -1759,6 +1762,10 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         answer["say"] += out_of_sight.WITHOUT_ITS_SENTENCE if found.aside else ""
         still = _still_said(box, caller, str(row["id"]), said)  # after it: what it put right does not stand
         answer["say"] += one_space.beside(settled, still, box) + still
+    if space != "shared" and asked_for and not caller.background:
+        told = knowledge.said(done.key)
+        answer["say"] = answer.get("say", "")
+        answer["say"] += _comes_without(box, caller, [*hid, *found.held], told, _others(box, caller), answer["say"])
     if not caller.background:
         answer[one_space.WAS] = {"statement": params["statement"], "quote": params["quote"]}
         answer[one_space.WAS] |= {out_of_sight.TYPED: True} if isinstance(source, MessageSource) else {}
@@ -2323,6 +2330,39 @@ def _open_lost(box: ToolBox, caller: Caller, record: str, *, undo: bool) -> dict
     return {"status": "restored", "item": f"keep:{record}", "say": "the others may hear all of that record again"}
 
 
+COMES_WITHOUT = (  # #1153
+    "; what was set with it is due as before and comes without it now: {things}. Say so in a few words; where no words "
+    "are left, ask what it should say, or whether to drop it"
+)
+
+
+def _comes_without(
+    box: ToolBox, caller: Caller, keys: Collection[str], facts: Collection[Said], people: Collection[str], said: str
+) -> str:
+    """Which plans say less from now on, and to whom where the caller still hears it all; not what the answer has named
+    already."""
+    found = comes_without(
+        box.conn, lambda key, fact: key in keys or fact in facts, caller.person_id, people, box.clock()
+    )
+
+    def to_whom(ident: str, whom: Collection[str]) -> str:
+        """Everybody else who sees it: that one of them is told it all the same, for they keep it, is not to be heard
+        here."""
+        if caller.person_id in whom:
+            return ""
+        item = box.conn.execute("SELECT * FROM item WHERE id = ?", (ident.removeprefix("i"),)).fetchone()
+        others = [one for one in dict.fromkeys(box.members.values()) if one != caller.person_id]
+        seen = [box.names.get(one, one) for one in others if item_visible(box.conn, one, item)]
+        return f" for {', '.join(seen)}"
+
+    things = [
+        f"{ident} (“{text}”" + (f", from now on “{left}”)" if left else ") has no words left") + to_whom(ident, whom)
+        for ident, text, left, whom in found
+        if f"{ident} (" not in said
+    ]
+    return COMES_WITHOUT.format(things=", ".join(things)) if things else ""
+
+
 def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     undo = params.get("undo", False)
@@ -2383,6 +2423,9 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         still = _still_said(box, caller, str(fact["source_evidence_id"]), said)
         done |= {"say": still.removeprefix("; ")} if still else {}
         done["rest"] = THE_REST.format(said=said.statement)
+    if kind == "fact":
+        less = _comes_without(box, caller, [key], (), set(box.members.values()), done.get("say", ""))
+        done |= {"say": (done.get("say", "") + less).removeprefix("; ")} if less else {}
     return done
 
 
