@@ -2300,11 +2300,11 @@ def _comes_without(
     found = comes_without(
         box.conn, lambda key, fact: key in keys or fact in facts, caller.person_id, people, box.clock()
     )
-    everybody = len(set(people)) == len(set(box.members.values()))
+    everybody = set(box.members.values())
     things = [
         f"{ident} (“{text}”"
         + (f", from now on “{left}”)" if left else ") has no words left")
-        + ("" if everybody else f" for {', '.join(box.names.get(one, one) for one in whom)}")
+        + ("" if set(whom) == everybody else f" for {', '.join(box.names.get(one, one) for one in whom)}")
         for ident, text, left, whom in found
         if f"{ident} (" not in said
     ]
@@ -2372,9 +2372,7 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         done |= {"say": still.removeprefix("; ")} if still else {}
         done["rest"] = THE_REST.format(said=said.statement)
     if kind == "fact":
-        kept_only = knowledge.keeper(params["item"]) == caller.person_id
-        whom = _others(box, caller) if kept_only else set(box.members.values())
-        less = _comes_without(box, caller, [key], (), whom, done.get("say", ""))
+        less = _comes_without(box, caller, [key], (), set(box.members.values()), done.get("say", ""))
         done |= {"say": (done.get("say", "") + less).removeprefix("; ")} if less else {}
     return done
 

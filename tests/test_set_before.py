@@ -11,6 +11,7 @@ from klepa_core import set_before
 from klepa_core.events import EventLog
 from klepa_core.knowledge import Said
 from klepa_core.not_told import NOT_TOLD
+from klepa_core.recurrence import Rule
 from klepa_core.reminders import Reminders
 from klepa_core.week import Week
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
@@ -689,3 +690,89 @@ def test_what_another_keeps_is_not_told_by_the_answer_to_a_forget(home):
     done = forgets(home, room, who=MEMBER)
     assert "from now on" in done["say"]
     assert "ring" not in json.dumps(done)
+
+
+# ---- the lines to somebody else --------------------------------------------------------------------------------------
+def lines_to(home, chat=OWNER):
+    rows = home[0].conn.execute("SELECT payload FROM outbound WHERE chat_id = ? ORDER BY id", (chat,))
+    return [json.loads(row[0])["text"] for row in rows]
+
+
+@pytest.mark.parametrize("change", [{"remind": [{"for": "both", "time": "09:00"}]}, {"remind": []}])
+@pytest.mark.parametrize(("text", "left"), [("dentist, room 7", "dentist"), ("room 7", "something I can no longer")])
+def test_another_who_changes_it_does_not_say_it_to_its_author(home, change, text, left):
+    room = knows(home)
+    plan = plans(home, text)
+    forgets(home, room)
+    call(home, "plan", {"id": plan["id"]} | change, says(home, MEMBER, "at 9 instead, for both; or not at all"))
+    told = lines_to(home)
+    assert any(left in one for one in told)
+    assert not any("room" in one for one in told)
+
+
+@pytest.mark.parametrize(("text", "left"), [("rent, code 4711", "rent"), ("4711", "something I can no longer")])
+def test_a_bill_somebody_drops_is_named_without_it_too(home, text, left):
+    code = knows(home, "The code of the rent is 4711", about="rent")
+    bill = {"text": text, "date": "2027-01-25", "repeat": {"kind": "monthly", "day": 25}, "nudge": True}
+    plan = call(home, "plan", bill, says(home, OWNER, f"remind me of the bill on the 25th of each month: {text}"))
+    home[0].conn.execute("UPDATE item SET space_id = 'shared', source = 'document'")  # the household's
+    forgets(home, code)
+    call(home, "drop", {"id": plan["id"]}, says(home, MEMBER, "drop that bill"))
+    told = lines_to(home)
+    assert any(left in one for one in told)
+    assert not any("4711" in one for one in told)
+
+
+def test_the_week_says_that_a_plan_has_no_words_left(home):
+    room = knows(home)
+    plans(home, "room 7")
+    forgets(home, room)
+    tools = home[0]
+    week = Week(tools.conn, tools.outbox, tools.reminders.locale, tools.reminders.members, ZONE, (time(23), time(8)),
+                True, EventLog(tools.conn), clock=tools.clock)  # fmt: skip
+    start = datetime(2027, 1, 18).date()
+    assert [one.text for one in week.items("member", start, start, left=False)] == ["something I can no longer name"]
+
+
+def test_a_reminder_made_by_a_press_has_the_time_of_its_question(home):
+    tools = home[0]
+    since = tools.clock() - 60
+    day = datetime(2027, 1, 18).date()
+    tools.reminders.create(
+        creator="owner", recipients=["member"], text="dentist, room 7", rule=Rule("once"), start=day, at=time(10),
+        exact=False, night_ok=False, private=False, run_id=None, since=since,
+    )  # fmt: skip
+    for table in ("item", "reminder"):
+        assert tools.conn.execute(f"SELECT text_at FROM {table}").fetchone()[0] == since
+
+
+def test_the_answer_names_only_what_this_forgetting_took(home):
+    room = knows(home)
+    ring = plans(home, "buy bread. Pick up the ring")
+    visit = plans(home, "dentist, room 7")
+    keeps_the_ring(home)
+    said = forgets(home, room)["say"]
+    assert f"{visit['id']} (" in said
+    assert f"{ring['id']} (" not in said
+
+
+def test_who_forgets_what_they_kept_hears_that_they_are_not_told_it_either(home):
+    plan = plans(home)
+    run = says(home, OWNER, "Only for me: the dentist is in room 7")
+    mine = {"statement": "The dentist is in room 7", "quote": "the dentist is in room 7", "about": "dentist"}
+    kept = call(home, "remember", mine | {"private": True}, run)["fact"]
+    done = forgets(home, kept)
+    assert comes(home)["Owner"][0] == "Reminder: dentist"
+    assert plan["id"] in done["say"]
+
+
+def test_who_takes_the_familys_fact_away_after_keeping_it_hears_for_whom(home):
+    room = knows(home)
+    plans(home)
+    run = says(home, OWNER, "The dentist is in room 7, and that is only for me")
+    mine = {"statement": "The dentist is in room 7", "quote": "The dentist is in room 7", "about": "dentist"}
+    first = call(home, "remember", mine | {"private": True}, run)
+    then = call(home, "forget", {"item": room}, run)
+    said = first.get("say", "") + then.get("say", "")
+    assert "from now on \u201cdentist\u201d) for Member" in said
+    assert "for Owner" not in said
