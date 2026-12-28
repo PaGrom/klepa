@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from helpers import BASE_CONFIG, channel_host
 from klepa_core import app
+from klepa_core.host import standins
 from klepa_core.host.gateway import LaunchdGateway
 from klepa_core.host.runtime import adapter_sha256
 
@@ -144,6 +145,12 @@ def test_the_notes_a_restore_put_back_are_off_in_every_way_to_them(make_config, 
         conn.execute("INSERT INTO note_forget(item, words, asker, agent, state, restored, created_at, changed_at) "
                      "VALUES ('words:1', 'tea', 'owner', 'm1', 'waiting', 1, 1, 1)")  # fmt: skip
         assert [parts.adapter.notes_off(agent) for agent in ("m1", "m2")] == [True, False]
+        knows = parts.tools.knowledge
+        assert knows.members == [member.name for member in cfg.members]  # #1058
+        assert knows.surnames() == {}
+        for person, surname in ((cfg.members[0].person_id, "Winter"), ("who left", "Smith")):
+            standins.see(conn, person, surname, "", 1.0)
+        assert knows.surnames() == {cfg.members[0].name: ["Winter"]}
         assert ["plumber" in parts.adapter.memory_part(agent) for agent in ("m1", "m2")] == [False, True]
         before = alerts_logged(conn)
         parts.tools.forgetting.alert()
@@ -683,7 +690,6 @@ def test_cores_channel_gateway_gives_each_member_their_agent(make_config, short_
     """#494: at its start Core stores each member's index and binds their messages to their own agent; a hold or an
     install, which run before Core, read what it stored."""
     from klepa_core import db
-    from klepa_core.host import standins
 
     section = (
         f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
@@ -714,7 +720,6 @@ def test_channel_mode_puts_each_member_on_their_agent_and_probes_the_model_on_on
     from klepa_core.alerts import Alerts
     from klepa_core.events import EventLog
     from klepa_core.gatekeeper.outbox import Outbox
-    from klepa_core.host import standins
     from klepa_core.journal import InboundJournal
 
     cfg = channel_cfg(make_config, short_dir, tmp_path)

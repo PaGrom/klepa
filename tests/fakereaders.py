@@ -63,6 +63,22 @@ else:
         print(size.group(1) if size else "800x600")
 """
 
+# As poppler's: what is in the pages it was told to look at, the first one when it was told of none.
+PDFINFO = r"""
+args = sys.argv[1:]
+source = args[-1]
+inside(source)
+pages = open(source, "rb").read().decode("utf-8", "replace").split("PAGEBREAK")
+if "LOCKED" in pages[0]:
+    sys.exit("Command Line Error: Incorrect password")
+if "BROKEN" in pages[0]:
+    sys.exit("Syntax Error: Couldn't find trailer dictionary")
+looked = pages if "-l" in args else pages[:1]
+if "OTHERWISE" not in pages[0]:
+    print("JavaScript:      " + ("yes" if any("SCRIPT" in page for page in looked) else "no"))
+print("Encrypted:       " + ("yes (print:no copy:yes)" if "NOPRINT" in pages[0] else "no"))
+"""
+
 WHISPER = r"""
 args = sys.argv[1:]
 source, base = args[args.index("-f") + 1], args[args.index("-of") + 1]
@@ -162,6 +178,7 @@ def install(folder: Path) -> dict[str, Path]:
         "pdftoppm": PDFTOPPM,
         "pdfseparate": PDFSEPARATE,
         "pdfunite": PDFUNITE,
+        "pdfinfo": PDFINFO,
         "textutil": TEXTUTIL,
     }.items():
         path = folder / name
@@ -186,6 +203,7 @@ def processing_config(tmp_path: Path) -> ProcessingConfig:
         pdftoppm=programs["pdftoppm"],
         pdfseparate=programs["pdfseparate"],
         pdfunite=programs["pdfunite"],
+        pdfinfo=programs["pdfinfo"],
         textutil=programs["textutil"],
     )
 

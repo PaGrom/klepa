@@ -173,7 +173,8 @@ async def test_outside_text_cannot_open_cores_marks(stand):
         stand.says = Answer(bad, error=error)
         answer = await stand.ask()
         assert answer.error is error
-        assert answer.text == HEAD + ("[file] [[OPENCLAW_INTERNAL_CONTEXT_BEGIN]] [[SYSTEM_PROMPT_UPDATE_ESCAPED]]")
+        said = "[file] [[OPENCLAW_INTERNAL_CONTEXT_BEGIN]] [[SYSTEM_PROMPT_UPDATE_ESCAPED]]"
+        assert answer.text == (module.FAILED if error else "") + HEAD + said
 
 
 async def test_a_call_has_20_seconds_in_all(stand, monkeypatch):

@@ -28,7 +28,7 @@ import stat
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -83,7 +83,7 @@ from .runkind import INTERNAL_KINDS, RunKind, agent_of, run_kind
 from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
 from .tools import ANSWER_MAX, Outside, Picture, ToolBox, ToolRefused, parse_call
-from .turns import JOB_PREFIX, REPLAY_PREFIX, REPORT_SECONDS, Prompt, Turn, TurnRegistry
+from .turns import AGAIN, IN_NEW_TAB, JOB_PREFIX, REPLAY_PREFIX, REPORT_SECONDS, Prompt, Turn, TurnRegistry
 from .websearch import REASONS, WEB_SEARCH, WebSearches
 
 if TYPE_CHECKING:
@@ -115,6 +115,7 @@ UNHEARD_KEY = "sends_unheard"  # host_setting: these waits, for a Core that star
 TABS_GRACE_SECONDS = 120.0  # a tab not bound for this long, with the gateway running, is a fault and not a start
 FINAL_KINDS = frozenset({"billing", "model"})  # and never after one of these; a refused sign-in may be renewed
 CALL_ID_MAX = 256
+LIMIT_MOST_SECONDS = 60 * 86400  # what a provider may say of its usage limit's end (#1164)
 # #577: Core's runs of a person's message (a quick answer pressed, a message no run answered, a file batch, a quoted
 # text) go through the gateway's agent RPC, which shows its operator as the sender and drops any prompt it is given;
 # this says whose it is
@@ -214,6 +215,9 @@ class _Out:
     answer: bool = False  # one of them was no words of failure
     arrived: bool = False  # Telegram has one of them
     over: bool = False  # the run ended well
+    sent: int = 0  # how many OpenClaw said had reached Telegram
+    # when each was let out, by the ledger's clock; None: words of failure
+    said_at: list[float | None] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -614,8 +618,8 @@ class AdapterServer:
                 return {"ok": True, "instruction": filing_instruction(self.locale.code),
                         "tools_allow": list(FILING_TOOLS), "failure": ""}  # fmt: skip
             if kind == "extraction":  # stage 3b
-                return {"ok": True, "instruction": extractor_instruction(), "tools_allow": list(EXTRACTOR_TOOLS),
-                        "failure": ""}  # fmt: skip
+                return {"ok": True, "instruction": extractor_instruction(self.locale.code),
+                        "tools_allow": list(EXTRACTOR_TOOLS), "failure": ""}  # fmt: skip
             return {
                 "ok": True,
                 "instruction": self.reader_instruction,
@@ -634,6 +638,8 @@ class AdapterServer:
             extra.append(WEB_SEARCH)
         if own is not None and self.modules is not None and (modules := self.modules.part(own)):
             extra.append(MODULE)
+        if own is not None and self.modules is not None:
+            modules += self.modules.not_theirs(own)
         return {
             "ok": True,
             "instruction": self.instruction
@@ -697,12 +703,18 @@ class AdapterServer:
             self.turns.mark_forwarded(run_id)
         probe = self._model_probe_runs.pop(run_id, None)
         if probe is not None:  # the gate's model probe, which no chat of a person carries
+            if not ok and self._limit(message, False):
+                reason = "limit"
             self.supervisor.on_model_probe_reply(probe, ok, None if ok else reason)
             return {"ok": True}
+        self._limit(message, ok)
         out = self._out_of(run_id)
         out.replies, out.whole = out.replies + 1, message.get("one_message") is True
         out.answer |= ok
+        out.said_at.append(self.turns.clock() if ok else None)
         replied = self.turns.replied(run_id, out.answer)  # words of failure behind an answer do not undo it (#1021)
+        if out.sent >= len(out.said_at):  # the word that it was sent came first
+            self._told(run_id, out.said_at[-1])
         self._wait_for(run_id, out)
         kind = None if replied is None else replied[0]
         if kind not in (None, "reading"):  # OpenClaw sent it: the row is answered
@@ -737,15 +749,39 @@ class AdapterServer:
         """#815: the provider refused the request of a run, and the plugin asks before the words of failure leave.
         `again`: they do not; Core begins the conversation anew and answers the message."""
         run_id = message.get("run_id")
-        if not isinstance(run_id, str) or not _RUN_ID.match(run_id) or self.repairs is None:
+        if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True, "again": False}
         if message.get("forwarded") is True:
             self.turns.mark_forwarded(run_id)
-        again = self.repairs.refused(run_id, refusal_code(message.get("error_code")))
+        if self._limit(message, False):
+            again = self._waits_for_the_limit(run_id)
+        elif self.repairs is None:
+            again = False
+        else:
+            again = self.repairs.refused(run_id, refusal_code(message.get("error_code")))
         if again:
             self._between.pop(run_id, None)  # its failed attempt was its last
             self.events.log("turn_refused", {"again": True})
         return {"ok": True, "again": again}
+
+    def _limit(self, message: dict[str, Any], ok: bool) -> bool:
+        """#1164: what the end of a run, anybody's or a background job's, says of the account's usage limit. True when
+        it is used up."""
+        seconds = message.get("limit_seconds")
+        if ok:
+            self.supervisor.model_answered()
+        elif type(seconds) is int and 0 <= seconds <= LIMIT_MOST_SECONDS:
+            self.supervisor.limit_used_up(seconds)
+            return True
+        return False
+
+    def _waits_for_the_limit(self, run_id: str) -> bool:
+        """The run met the used-up limit: its message is answered once it is back, and its person reads until when
+        (`LimitWords`). Not one whose second run it was: there is never a third."""
+        if not self.turns.waits_for_answer(run_id) or run_id.endswith((AGAIN, IN_NEW_TAB)):
+            return False
+        self.turns.refused(run_id)
+        return True
 
     def _turn_end(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         """An attempt of a run is over, and with it the run, unless it failed and OpenClaw makes another
@@ -805,13 +841,18 @@ class AdapterServer:
         """A failed attempt nothing followed was the run's last."""
         due = [run_id for run_id, (at, _) in self._between.items() if self.mono() - at >= ATTEMPT_SECONDS]
         for run_id in due:
-            _, message = self._between.pop(run_id)
+            at, message = self._between.pop(run_id)
+            left = message.get("limit_seconds")
+            if type(left) is int and left > 0:  # as long ago as the attempt; one that is back by now says nothing
+                left -= int(self.mono() - at)
+                message = message | {"limit_seconds": left if left > 0 else None}
             try:
                 self._run_over(run_id, message)
             except Exception:  # one run's trouble must not end the link
                 log.exception("settling a run's end failed")
 
     def _run_over(self, run_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        self._limit(message, message.get("success") is True)
         self._search_runs.pop(run_id, None)
         admitted = run_id in self._admitted
         self._admitted.pop(run_id, None)
@@ -856,7 +897,7 @@ class AdapterServer:
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
         self._between.pop(run_id, None)
-        unheard = self._unheard.get(run_id)
+        out, unheard = self._out_of(run_id), self._unheard.get(run_id)  # before `_heard`, which forgets it
         if unheard is not None and not (unheard.refused and message["success"]):  # else another part arrived
             self._heard(run_id)
         self._out_of(run_id).arrived |= message["success"]
@@ -868,6 +909,8 @@ class AdapterServer:
         if message["success"]:  # 1b-7a (F3): the answer left: a draft's PDF may follow it
             if message.get("other") is not True:  # else a reply beside the one that failed, of which it says nothing
                 self.turns.reply_sent(run_id)
+                out.sent += 1
+                self._told(run_id, out.said_at[out.sent - 1] if out.sent <= len(out.said_at) else None)
             self._closed(run_id, "replied")  # also one the gateway sent after its restart: its report may have died
             asked = self.turns.asked(run_id)
             sent = as_id(message.get("message_id"))
@@ -897,6 +940,11 @@ class AdapterServer:
             asked = self.turns.asked(run_id)
             if asked is not None and self.run_ended is not None:  # no other answer comes that Core's lines could follow
                 self.run_ended(*asked)
+
+    def _told(self, run_id: str, said_at: float | None) -> None:
+        """#1174: what a module told of as new before these words of the model's has reached the person."""
+        if self.modules is not None and said_at is not None:
+            self.modules.store.told(run_id, said_at)
 
     def _out_of(self, run_id: str) -> _Out:
         if run_id in self._unheard:
@@ -1099,7 +1147,8 @@ class AdapterServer:
             "turn_registered" if turn.registered else "turn_refused",
             {"reason": turn.reason, "chat_id": chat_id},
         )
-        if not turn.registered or self.supervisor.turns_blocked():
+        limited = self.supervisor.limit.on
+        if not turn.registered or self.supervisor.turns_blocked() or limited:
             self._admitted.pop(str(run_id), None)  # blocked: no attempt follows, and its message is recovery's at once
         late = turn.reason == "answered" and str(run_id).startswith(REPLAY_PREFIX)
         if not turn.registered and chat_id is not None and answers is not None:
@@ -1112,6 +1161,10 @@ class AdapterServer:
             text = self.locale.text("hold")
             if turn.registered:
                 self.turns.ended(str(run_id))  # over, and no answer: its text's own send closes nothing
+        elif turn.registered and limited:  # #1164: its message waits; its person reads so once, from Core (LimitWords)
+            self.turns.ended(str(run_id))
+            self.turns.once_more(str(run_id))
+            return {"outcome": "block", "message": "", "internal": True}
         elif turn.registered:  # its prompt was built with Core's instruction: Core answered prompt_built with it
             self._admitted.pop(str(run_id), None)
             self._admitted[str(run_id)] = None

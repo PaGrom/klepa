@@ -63,7 +63,7 @@ def standing(
         why = _ENDINGS.get(str((state or {}).get("ending")))
         return None if why is None else f"{here}Klepa told them why it cannot go on: {why}. {_ONLY_THIS}"
     if left <= 0:
-        return f"{here}The half hour is over, and nothing is linked. If they want to go on, call {tool} again."
+        return f"{here}The half hour is over, and that account is not linked. If they want to go on, call {tool} again."
     if searching:
         return f"{here}Its mail server is being looked for right now. Klepa's own message comes within a minute."
     leave = f"To leave it they write: {cancel}."

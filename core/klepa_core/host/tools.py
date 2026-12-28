@@ -22,7 +22,7 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .. import held, keeping, own_voice, payments
+from .. import held, keeping, own_voice, papers, payments
 from ..called import bent, called, says_for_all, speaks_for
 from ..daynotes import REFUSED_WISH, DayNotes
 from ..db import transaction
@@ -41,6 +41,7 @@ from ..knowledge import (
     Said,
     normalize,
     quoted_in,
+    same_name,
 )
 from ..locale import birth_words, common_words, day_parts, weekday_words
 from ..matters import day_of, item_visible
@@ -323,6 +324,7 @@ class ToolBox:
         self.days: DayNotes | None = None  # #1031: a member's own sentences of a day
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.put_back = "Put it back"  # #1039: Core's own button under an answer, in the locale's words
+        self.family_list = "Family list"  # #1169: the thing Core makes for it, in the locale's words
         self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
         self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
         self.links: LinkReader | None = None  # #737: the runs that read a page
@@ -853,7 +855,7 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     rows = {
         row["id"]: row
         for row in box.conn.execute(
-            "SELECT id, kind, original_name, caption, label, received_at, authenticated_subject, space_id "
+            "SELECT id, kind, original_name, caption, label, received_at, authenticated_subject, space_id, channel "
             f"FROM evidence WHERE id IN ({','.join('?' * len(ids))})",
             ids,
         )
@@ -871,7 +873,7 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             "caption": _clean(caption),
             "label": _clean(label),
             "date": day_of(row["received_at"], box.zone),
-            "from": box.names.get(row["authenticated_subject"], row["authenticated_subject"]),
+            "from": _came_from(box, row),
         }
         version = _version(box, record_id)
         if version is not None:  # a document Core made from photos: which version of it
@@ -966,6 +968,20 @@ def _record(box: ToolBox, caller: Caller, record_id: str, tool: str | None = Non
     return row
 
 
+def _came_from(box: ToolBox, row: sqlite3.Row) -> str:
+    name = str(box.names.get(row["authenticated_subject"], row["authenticated_subject"]))
+    return f"by mail, kept by {name}" if row["channel"] == "mail" else name  # #986: it is not their word
+
+
+def record_to_build_on(box: ToolBox, caller: Caller, record_id: str) -> sqlite3.Row:
+    """A record a fact, a thing or a proof may name: not a paper of a mail that waits (#986), for it may go to the
+    family yet, and what was built on it would stay behind."""
+    row = _record(box, caller, record_id)
+    if papers.waits(box.conn, str(row["id"])):
+        raise ToolRefused("Klepa has asked them whose it is: this works once they chose")
+    return row
+
+
 TEXT_NOTES = {  # said with the record it is about, so the tool's own text need not tell them all in every turn
     "reading": "being read: seconds, a long recording or scan minutes",
     "waiting": "until the owner installs what reading it needs",
@@ -1014,7 +1030,7 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "caption": _clean(told.line(row["caption"])),
         "label": _clean(told.line(row["label"])),
         "date": day_of(row["received_at"], box.zone),
-        "from": box.names.get(row["authenticated_subject"], row["authenticated_subject"]),
+        "from": _came_from(box, row),
         "mime": _clean(row["mime"]),  # as the sender's app gave it
         "size": row["size"],
         "state": row["state"],
@@ -1338,13 +1354,13 @@ def _birthdays(box: ToolBox, caller: Caller, said: str) -> list[str]:
 
 def _familys_own(box: ToolBox, params: dict[str, Any]) -> bool:
     """The family's memory has this field of this thing: what is told now is its new value."""
-    kind, about = _field(params.get("field"), params.get("what")), normalize(params.get("about") or "")
+    kind, about = _field(params.get("field"), params.get("what")), params.get("about") or ""
     rows = box.conn.execute(
         "SELECT e.name FROM fact f JOIN entity e ON e.id = f.entity_id WHERE f.space_id = 'shared' "
         "AND f.superseded_by IS NULL AND f.status != 'hidden' AND f.field_kind = ?",
         (kind,),
     )
-    return any(normalize(row["name"]) == about for row in rows)
+    return any(same_name(about, str(row["name"])) for row in rows)
 
 
 RECORDING_TOO = "; the voice message itself is theirs alone now too: say so in a few words"  # #1032
@@ -1539,7 +1555,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     had: sqlite3.Row | None = None
     found = out_of_sight.Found()
     if "record" in params:
-        row = _record(box, caller, params["record"])
+        row = record_to_build_on(box, caller, params["record"])
         page = params.get("page", 1)
         text = box.conn.execute(
             "SELECT text FROM evidence_text WHERE evidence_id = ? AND page = ?", (row["id"], page)

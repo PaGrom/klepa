@@ -41,7 +41,8 @@ _HEIF = (b"heic", b"heix", b"heim", b"heis", b"hevc", b"mif1", b"msf1")
 
 
 class Unwanted(Exception):
-    """It is not opened. `why`: archive, program, password, password_or_old, mismatch, recording or unknown."""
+    """It is not opened. `why`: archive, program, password, password_or_old, mismatch, recording or unknown;
+    of a file that would be kept also old_format, active or unreadable (`Readers.keepable`)."""
 
     def __init__(self, why: str) -> None:
         super().__init__(why)

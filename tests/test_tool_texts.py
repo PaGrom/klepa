@@ -61,5 +61,5 @@ def test_what_is_worth_remembering_stands_in_the_instructions():
     """A person's turn and an extraction each have it in their own; the tool said it a second time."""
     assert "deadlines, numbers, addresses, who is who, decisions" in instruction("en")
     assert "On a conflict, ask which is right" in instruction("en")
-    assert "document and account numbers, names and who is who, addresses, decisions" in extractor_instruction()
-    assert "at most 300 characters" in extractor_instruction()
+    assert "document and account numbers, names and who is who, addresses, decisions" in extractor_instruction("en")
+    assert "at most 300 characters" in extractor_instruction("en")
