@@ -1726,7 +1726,9 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     ):  # the person hears it was kept for them alone (I7)
         answer["say"] = "kept for this person alone: say so in the line"
         if had is not None:  # no secret, wherever else the family reads it
-            answer["say"] += FAMILY_KNOWS.format(key=had["key"], said=had["statement"])
+            record = had["source_evidence_id"]
+            words = MAIL_FACT.format(record=record) if papers.unconfirmed(box.conn, record) else had["statement"]
+            answer["say"] += FAMILY_KNOWS.format(key=had["key"], said=words)
         elif isinstance(source, MessageSource):
             settled = one_space.settle(box, caller, done.key, [now, *knowledge.said(done.key)])
             say = (

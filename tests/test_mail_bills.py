@@ -45,12 +45,12 @@ async def paper(store, tmp_path, *, words=LETTER, waits=False, one=BILL, space="
     return str(row["id"])
 
 
-def remembered(conn, record, statement="the landlord has the new account 1234567890"):
+def remembered(conn, record, statement="the landlord has the new account 1234567890", space="personal:owner"):
     conn.execute(
         "INSERT INTO fact(key, version, space_id, statement, quote, source_kind, source_evidence_id, source_page, "
-        "status, derived_under_external, created_by, created_at) VALUES ('k1', 1, 'personal:owner', ?, "
+        "status, derived_under_external, created_by, created_at) VALUES ('k1', 1, ?, ?, "
         "'new account is 1234567890', 'record', ?, 1, 'extracted', 0, 'owner', 1)",
-        (statement, record),
+        (space, statement, record),
     )
 
 
@@ -113,6 +113,20 @@ async def test_a_fact_of_an_unknown_sender_is_named_and_not_said(box, store, tmp
     said = call(box, "search", {"query": "landlord"})["facts"][0]
     assert "1234567890" in said["statement"]
     assert "from" not in said
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_that_the_family_knows_it_already_is_said_without_a_strangers_words(box, store, tmp_path, confirmed):  # noqa: F811
+    record = await paper(store, tmp_path, space="shared")
+    remembered(store.conn, record, "The landlord is Anna", "shared")
+    if confirmed:
+        store.conn.execute("INSERT INTO mail_answer VALUES ('owner', ?, 'contract', 1, 1)", (SENDER,))
+    turn(box, OWNER, "run-1", "only for me: the landlord is anna", 10)
+    said = call(
+        box, "remember", {"statement": "the landlord is anna", "quote": "the landlord is anna", "private": True}
+    )
+    assert "the family's memory has this already (fact:k1" in said["say"]
+    assert ("The landlord is Anna" in said["say"]) is confirmed
 
 
 @pytest.mark.parametrize("known", ["mail_payee", "accepted"])
