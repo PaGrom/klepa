@@ -518,6 +518,15 @@ def test_only_what_is_said_of_the_same_thing_goes_and_no_half_is_left(home, fact
         ("CT room 7 dentist", "CT dentist"),
         ("dentist not in room 7, room 9", "dentist, room 9"),
         ("dentist room 7 or 8 bring the card", "dentist bring the card"),
+        ("dentist, room 7 at 9:30", "dentist, at 9:30"),
+        ("dentist, room 7 at 9", "dentist, at 9"),
+        ("dentist, room 7 on Monday", "dentist, Monday"),
+        ("dentist, room 7 on 18 January", "dentist, on 18 January"),
+        ("dentist, room 7 9:30", "dentist, 9:30"),
+        ("dentist, not in room 7 but at 9", "dentist"),
+        ("dentist in room 7 or 9:30", "dentist or 9:30"),
+        ("dentist (card (blue), room 7)", "dentist (card (blue))"),
+        ("at room 7, 9:30", ""),
     ],
 )
 def test_what_does_not_belong_to_the_number_stays(home, text, left):
@@ -525,6 +534,31 @@ def test_what_does_not_belong_to_the_number_stays(home, text, left):
     at = home[0].ticking.now
     forgets(home, room)
     assert set_before.Unsaid(home[0].conn, "owner", home[0].clock()).left(text, at) == left
+
+
+@pytest.mark.parametrize(
+    ("statement", "about", "more", "text"),
+    [
+        (
+            "The dentist costs 100 euro",
+            "dentist",
+            {"field": "number", "what": "price", "value": "100"},
+            "the school costs 100 euro",
+        ),
+        (
+            "The dentist costs 1200 euro",
+            "dentist",
+            {"field": "number", "what": "price", "value": "1200"},
+            "dentist, line 1200",
+        ),
+        ("The theatre has row 7", "theatre", {}, "cinema, row 7"),
+    ],
+)
+def test_the_same_number_of_another_thing_stays(home, statement, about, more, text):
+    key = knows(home, statement, about=about, **more)
+    at = home[0].ticking.now
+    forgets(home, key)
+    assert set_before.Unsaid(home[0].conn, "owner", home[0].clock()).left(text, at) == text
 
 
 @pytest.mark.parametrize(

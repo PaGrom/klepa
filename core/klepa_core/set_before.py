@@ -10,6 +10,7 @@ nothing ("I am afraid of the dentist" takes nothing from "dentist, 9 am"), unles
 from __future__ import annotations
 
 import functools
+import itertools
 import json
 import re
 import sqlite3
@@ -304,7 +305,8 @@ def _less(
     else:
         start, end = start if denied is None else denied, end if more is None else more
     left = _tidy(part[: words[start].start()], part[words[end - 1].end() :])
-    return left if _says_something(left) else "", denied is not None
+    stays = _says_something(left) or (denied is None and _says_when(left))
+    return left if stays else "", denied is not None
 
 
 def _is_quantity(one: _Unsaid) -> bool:
@@ -357,8 +359,6 @@ def _belongs_to_it(words: Sequence[re.Match[str]], start: int, end: int, one: _U
         glue = low in day_glue() or (glue and not joined)
         label = label or bool(kinds_of(low) & its_kinds)
         away = away or not (joined or glue or label)
-        if away and not _is_quantity(one):
-            return None
     return None
 
 
@@ -617,6 +617,13 @@ def _hangs_on(part: str, denied: bool) -> bool:
     return low in own_words("or") or (
         denied and low not in day_glue() and not kinds_of(low) and not _says_something(part)
     )
+
+
+def _says_when(text: str) -> bool:
+    """Of "room 7 at 9:30" the "at 9:30" is the plan's own hour."""
+    words = _WORD.findall(normalize(text))
+    led = any(word in day_glue() and after[0].isdigit() for word, after in itertools.pairwise(words))
+    return led or _A_DATE.search(text) is not None or not (month_words().keys() | weekday_words()).isdisjoint(words)
 
 
 def _says_something(text: str) -> bool:
