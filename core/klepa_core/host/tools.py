@@ -17,7 +17,7 @@ import sqlite3
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -117,8 +117,8 @@ READ_LATER = (
 )
 # #1123: to the turn, or the reading, that remembers a value of a paper second
 BESIDE = (
-    'of this very value there is already: "{said}". Is that the same fact in other words, call remember once more '
-    "exactly as now, and the two become one. Does either say anything else, leave it so: both stay"
+    'of this very value there is already: "{said}". If either says anything the other does not, do nothing: both '
+    "stay. Only if they are one fact in other words, call remember once more exactly as now, and they become one"
 )
 EXTRACT_FACTS = 30  # stage 3b: the facts one extraction's turn may remember
 READER_ONLY = ("save_text",)  # what no person's turn may call: only a reading writes a page's text
@@ -434,7 +434,7 @@ class ToolBox:
                 or (name == "remember" and checked.get("record") != record)
             ):
                 raise ToolRefused("an extraction may only read its own record and remember from it")
-            once_more = 0 if self.knowledge is None else self.knowledge.shown_to(caller.run_id)  # #1123
+            once_more = 0 if self.knowledge is None else self.knowledge.joined_by(caller.attempt)  # #1123
             if name == "remember" and self._remembered(caller.run_id) - once_more > EXTRACT_FACTS:
                 raise ToolRefused(f"an extraction remembers at most {EXTRACT_FACTS} facts: that is all, finish")
             result = tool.run(self, caller, checked)
@@ -465,7 +465,10 @@ class ToolBox:
             ).fetchone()
             if done is not None:  # another run of this message did it: its answer again, nothing done twice
                 out_of_sight.button(self, caller, json.loads(done[0]))
-                return one_space.without(json.loads(done[0]))
+                again = one_space.without(json.loads(done[0]))
+                if isinstance(again, dict):  # #1123: said once more, it would only come back
+                    again.pop("beside", None)
+                return again
         removing = tool.removes is not None and tool.removes(checked)
         along = removing and tool.along is not None and tool.along(self, caller, checked)
         if removing and self._removed(caller.run_id):
@@ -543,7 +546,8 @@ class ToolBox:
                     (run_id,),
                 )
         if int(run["sender_id"]) in self.readers:
-            return self._reading(run_id, int(run["chat_id"]), run["message_id"])
+            made = self._reading(run_id, int(run["chat_id"]), run["message_id"])
+            return made if made.extraction is None else replace(made, attempt=f"{run_id}@{run['prompt_built_at']}")
         person = self.members.get(int(run["sender_id"]))
         if person is None:
             raise ToolRefused("the turn is not a member's")
@@ -1635,6 +1639,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             by_core=space != "shared" and not asked_for and not present,  # a present is a secret as if they had asked
             reading=caller.extraction is not None,
             asked=not caller.background and (by_word or bool(params.get("private"))),
+            attempt=caller.attempt,
             first=None
             if moved is None
             else lambda: lost.append(

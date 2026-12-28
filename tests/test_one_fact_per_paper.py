@@ -3,6 +3,7 @@ own words. Whoever comes second is stored, and told what the other has of that v
 become one with their reminders; else both stay, for one date may mean two things."""
 
 from datetime import date
+from itertools import count
 
 import pytest
 
@@ -32,6 +33,7 @@ READ_DAY = {"statement": "Nora Winter's passport is valid until 2036-12-20", "ab
 @pytest.fixture
 def talk(mem):  # noqa: F811
     mem[0].readers = {reader_of(space): space for space in SPACES}
+    mem[0].knowledge.ticks = lambda: next(SECONDS)
     turn(mem, OWNER, "run-1", "here is a paper", 10)
     read_document(mem[0], "old", text=OLD)
     read_document(mem[0], "new", text=NEW)
@@ -93,6 +95,9 @@ START = {"statement": "The lease starts on 2027-01-01", "about": "lease of the f
 
 def leads_to(mem, fact):  # noqa: F811
     return "fact:" + mem[0].knowledge.key_now(fact["fact"].removeprefix("fact:"))
+
+
+SECONDS = count(step=5)  # each call comes after the model has seen the answer of the one before
 
 
 BOTH = [
@@ -178,10 +183,74 @@ def test_the_thing_the_family_had_stays_whoever_renewed_it(talk):
 
 
 def test_to_say_it_once_more_does_not_count_against_the_most_facts(talk, monkeypatch):
-    monkeypatch.setattr("klepa_core.host.tools.EXTRACT_FACTS", 2)
+    monkeypatch.setattr("klepa_core.host.tools.EXTRACT_FACTS", 3)
     said(talk, SAID, SAID_DAY)
     read(talk, READ, READ_DAY)
     assert now(talk) == BOTH
+
+
+def test_to_be_shown_the_other_is_no_way_round_the_most_facts(talk, monkeypatch):
+    """A paper that has the reading say one value under many names, after the answer took it."""
+    monkeypatch.setattr("klepa_core.host.tools.EXTRACT_FACTS", 3)
+    said(talk, SAID)
+    with pytest.raises(ToolRefused, match="at most 3"):
+        read(talk, *(READ | {"about": f"passport {name}"} for name in "abcdefgh"), one=False)
+
+
+def test_a_persons_own_word_is_not_replaced(talk):
+    """They said it themselves, and then the answer has it from the paper too."""
+    turn(talk, OWNER, "run-0", "the new passport of Nora has the number 550199", 9)
+    call(talk, "remember", SAID | {"quote": "number 550199"}, run_id="run-0")
+    read(talk, READ)
+    [again] = said(talk, SAID)
+    assert "beside" not in again
+    rows = talk[0].conn.execute("SELECT status FROM fact WHERE superseded_by IS NULL ORDER BY id").fetchall()
+    assert [row[0] for row in rows] == ["confirmed", "extracted"]
+
+
+def test_two_calls_at_once_are_no_yes(talk):
+    """The model had not seen the answer of the first when it sent the second."""
+    read(talk, READ)
+    talk[0].knowledge.ticks = lambda: 1.0
+    said(talk, SAID)
+    assert len(now(talk)) == 2
+
+
+def test_a_resumed_attempt_is_asked_again(talk):
+    """OpenClaw resumes a run under the same id: what is sent anew is no second word."""
+    said(talk, SAID)
+    read(talk, READ, one=False)
+    conn = talk[0].conn
+    conn.execute("UPDATE extraction SET state = 'running'")
+    conn.execute("UPDATE host_run SET prompt_built_at = prompt_built_at + 60 WHERE run_id = 'ext-new-1'")
+    assert "beside" in answered(talk[0], "new", call="resumed", run="ext-new-1", **READ)
+    assert len(now(talk)) == 2
+
+
+def test_a_fact_held_back_is_not_shown(talk, monkeypatch):
+    [done] = read(talk, READ)
+    monkeypatch.setattr("klepa_core.held.back", lambda *_, **__: {done["fact"].removeprefix("fact:"): {"second"}})
+    [answer] = said(talk, SAID, one=False)
+    assert "beside" not in answer
+
+
+def test_a_third_time_changes_nothing(talk):
+    [done] = read(talk, READ)
+    said(talk, SAID)
+    [again] = said(talk, SAID, one=False)
+    assert (again["status"], again["fact"]) == ("same", done["fact"])
+    assert "beside" not in again
+    assert now(talk) == BOTH[:1]
+
+
+def test_an_answer_told_again_to_a_later_attempt_asks_nothing(talk):
+    """The stored answer comes each time: to say it once more would never end."""
+    read(talk, READ)
+    said(talk, SAID, one=False)
+    talk[0].conn.execute("UPDATE host_run SET prompt_built_at = prompt_built_at + 60 WHERE run_id = 'run-1'")
+    [again] = said(talk, SAID, one=False)
+    assert again["status"] == "remembered"
+    assert "beside" not in again
 
 
 def test_the_answer_after_the_reading_finds_it_known(talk):

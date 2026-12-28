@@ -173,7 +173,16 @@ def _places(words: str, text: str) -> list[int]:
     return [found.start() for found in re.finditer(re.escape(words), text)]
 
 
+_SaidBy = tuple[str, str, str, str]  # the attempt of a run, and its thing, statement and quote
 SHOWN_AT_MOST = 500  # facts whose other wording a run was shown: those of turns long over go first
+SEEN_AFTER = 0.5  # seconds: no model answers sooner, and calls sent together come within milliseconds
+
+
+def _put[T](kept: dict[_SaidBy, T], by: _SaidBy, one: T) -> None:
+    kept.pop(by, None)
+    while len(kept) >= SHOWN_AT_MOST:
+        del kept[next(iter(kept))]
+    kept[by] = one
 
 
 class KeptOf(NamedTuple):
@@ -549,8 +558,10 @@ class Knowledge:
         self.journal: PrivacyJournal | None = None  # set by the app: a person's hides go into the privacy journal
         self.forgetting: Forgetting | None = None  # #627: what the members' notes say of a forgotten thing
         self.events = events
-        # #1123: by the run and its own fact, the other's that it was shown, and in which words of its own
-        self._shown: dict[tuple[str, str], tuple[str, str, str]] = {}
+        # #1123: by the attempt of a run and what it said, the other's fact that it was shown, and when
+        self._shown: dict[_SaidBy, tuple[str, float]] = {}
+        self._joined: dict[_SaidBy, str] = {}  # and what became of the two once it said so again
+        self.ticks: Callable[[], float] = time.monotonic
         self.members: Sequence[str] = ()  # the names the family's members have in Klepa (#1058)
         # by that name, the surnames Telegram gave for them: a paper calls them by their full name
         self.surnames: Callable[[], Mapping[str, Collection[str]]] = dict
@@ -580,6 +591,7 @@ class Knowledge:
         reading: bool = False,
         asked: bool = False,
         first: Callable[[], object] | None = None,
+        attempt: str | None = None,
     ) -> Remembered:
         """`by_core`: it goes to one person's space though they did not ask for that (#1034). `first`: what is written
         with the fact or not at all (#1032)."""
@@ -633,8 +645,10 @@ class Knowledge:
                     "ORDER BY id DESC LIMIT 1",
                     (json.dumps(things.meant), field_kind, space),
                 ).fetchone()
-            twin = None
+            twin, by = None, (attempt or "", str(entity or ""), statement, quote)
             if entity_id is not None and isinstance(source, RecordSource) and as_said.value is not None:
+                if (one := self.current([space], self._joined.get(by, ""))) is not None:  # #1123: and yet again
+                    return told("same", str(one["key"]), int(one["version"]))
                 twin = self._same_of_the_page(source, space, as_said, str(entity or ""), current, reading)
             equal = current is not None and (
                 _value_key(current["field_value"], field_kind) == _value_key(field_value, field_kind)
@@ -662,9 +676,11 @@ class Knowledge:
                     version = self._kept_again(
                         str(current["key"]), space, source, quote, person, run_id, call_id, asked
                     )
-                    if twin is not None and self._said_once_more(run_id, str(current["key"]), twin, as_said):
-                        return told("same", *self._join(str(current["key"]), str(twin["key"]), reading))
-                    return self._show(told("same", str(current["key"]), version), twin, run_id, as_said)
+                    if twin is not None and self._said_once_more(by, twin):
+                        key, version = self._join(str(current["key"]), str(twin["key"]), reading)
+                        _put(self._joined, by, key)
+                        return told("same", key, version)
+                    return self._show(told("same", str(current["key"]), version), twin, by)
             if current is not None and status == "extracted" and current["status"] == "confirmed":
                 known = self.conn.execute(  # the final review's I6: the same conflict once
                     "SELECT key, version, field_value FROM fact WHERE conflict_with = ? AND superseded_by IS NULL "
@@ -726,7 +742,7 @@ class Knowledge:
             self.events.log("memory_fact", {"key": key, "version": version, "status": result})
             done = told(result, key, version)
             if result != "conflict":
-                done = self._show(done, twin, run_id, as_said)
+                done = self._show(done, twin, by)
         if (  # stage 4b part 2: a reminder bound to this deadline asks its creator, once this is committed
             self.date_changed is not None
             and current is not None
@@ -747,7 +763,9 @@ class Knowledge:
         and the field its own way. What the other of the two has from the same place of the page: the same value of the
         same kind, where the two quotes meet, and the very same quote for a small number, for that comes twice in a
         sentence. Of several, the one in the nearest words. Two facts of one reading, or of one answer, are two; so are
-        those of two members."""
+        those of two members. A person's own word is never one with a paper's, and one held back is shown to nobody."""
+        if current is not None and current["status"] != "extracted":
+            return None
         found = []
         for row in self.conn.execute(
             "SELECT f.*, e.name AS about, EXISTS (SELECT 1 FROM extraction_fact n JOIN extraction x "
@@ -763,6 +781,8 @@ class Knowledge:
             whose = {self.member_called(name) for name in (about, str(row["about"]))} - {None}
             if bool(row["was_read"]) != reading and len(whose) < 2 and _one_of_a_place(said, its, source.text):
                 found.append(row)
+        away = held.back(self.conn, self.clock()) if found else {}
+        found = [row for row in found if row["key"] not in away]
         near = SequenceMatcher(b=" ".join(sounds(said.statement)), autojunk=False)
 
         def nearness(row: sqlite3.Row) -> float:
@@ -771,24 +791,23 @@ class Knowledge:
 
         return max(found, key=nearness, default=None)
 
-    def _show(self, done: Remembered, twin: sqlite3.Row | None, run_id: str | None, said: Said) -> Remembered:
+    def _show(self, done: Remembered, twin: sqlite3.Row | None, by: _SaidBy) -> Remembered:
         """Both are stored, and who came second sees the other's words: whether one date means two things is not in the
         words Core can compare."""
-        if twin is None or run_id is None:
+        if twin is None or not by[0]:
             return done
-        while len(self._shown) >= SHOWN_AT_MOST:
-            del self._shown[next(iter(self._shown))]
-        self._shown[run_id, done.key] = (str(twin["key"]), said.statement, said.quote)
+        _put(self._shown, by, (str(twin["key"]), self.ticks()))
         return replace(done, beside=str(twin["statement"]))
 
-    def _said_once_more(self, run_id: str | None, key: str, twin: sqlite3.Row, said: Said) -> bool:
-        """The same run says the same again after it was shown this one: they are one."""
-        shown = None if run_id is None else self._shown.get((run_id, key))
-        return shown == (str(twin["key"]), said.statement, said.quote)
+    def _said_once_more(self, by: _SaidBy, twin: sqlite3.Row) -> bool:
+        """The same attempt says the same again after it was shown this one: they are one. Not when both calls came at
+        once: then the model had seen nothing."""
+        key, at = self._shown.get(by, ("", 0.0))
+        return key == twin["key"] and self.ticks() - at >= SEEN_AFTER
 
-    def shown_to(self, run_id: str | None) -> int:
-        """How many facts this run may say once more: that is no new one."""
-        return sum(run == run_id for run, _ in self._shown)
+    def joined_by(self, attempt: str) -> int:
+        """How many times this attempt said a fact once more: that is no new one."""
+        return sum(by[0] == attempt for by in self._joined)
 
     def _join(self, mine: str, its: str, reading: bool) -> tuple[str, int]:
         """The two facts are one from here, in the caller's transaction, and what hung on either hangs on it: the one
