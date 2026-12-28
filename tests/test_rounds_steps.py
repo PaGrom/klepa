@@ -197,8 +197,8 @@ def test_with_the_mode_off_there_is_neither_step_nor_tool(work):
 def test_each_step_has_an_instruction_of_its_own_and_one_tool(work):
     for kind, tool in (("pick", "pick"), ("when", "when_it_matters")):
         instruction, tools = work.steps.turn(kind)
-        assert tools == [tool]
-        assert f"klepa__{tool}" in instruction
+        assert tools == [f"klepa__{tool}"]  # as the gateway names it, or it lets no call through
+        assert tools[0] in instruction
 
 
 def test_the_app_connects_them_only_when_they_are_on(work, monkeypatch, tmp_path):

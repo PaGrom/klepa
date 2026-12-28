@@ -76,8 +76,8 @@ class Steps:
         return None if unit is None else self.of_kind[unit.kind].prompt(unit.number)
 
     def turn(self, kind: str) -> tuple[str, list[str]]:
-        """What a run of this kind is told, and the tool it may call."""
-        return self._told[kind], [self.tool[kind]]
+        """What a run of this kind is told, and the tool it may call, by the gateway's name for it."""
+        return self._told[kind], [f"klepa__{self.tool[kind]}"]
 
     def recover(self) -> list[int]:
         """At Core's start: what was cut short begins anew. The messages of those runs, which are nobody's now."""
