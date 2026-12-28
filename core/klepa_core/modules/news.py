@@ -23,5 +23,7 @@ def between(new: Bundle, old: str) -> list[str]:
 
 
 def gaps(new: Bundle, old: str, skipped: Collection[str]) -> bool:
-    """The log does not name the installed version, or one that was offered since: then more may be missing."""
-    return any(version not in new.changes for version in (old, *(one for one in skipped if newer(one, old))))
+    """The log does not name the installed version, or one between it and this that was offered: then more may be
+    missing."""
+    since = (one for one in skipped if newer(one, old) and not newer(one, new.version))
+    return any(version not in new.changes for version in (old, *since))

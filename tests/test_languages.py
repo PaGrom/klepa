@@ -1064,7 +1064,11 @@ def test_the_update_card_as_the_owner_reads_it():
         "• каждый сможет подключить несколько аккаунтов",
     ]
     assert update.text().split("\n") == ["🧩 Почта: обновить?", "0.2.0 → 0.4.3", "", *body]
-    assert update.result().split("\n") == ["Готово. Почта: обновлено до 0.4.3.", "", *body]
+    assert update.result().split("\n") == [
+        "Готово. Почта: обновлено до 0.4.3.",
+        "",
+        *(one.removesuffix(" (была пропущена)") for one in body),
+    ]
     from_the_first = dataclasses.replace(update, old="0.1.0")
     assert "И ещё 1 изменение: кнопка «О модуле», там «Все изменения»." in from_the_first.text().split("\n")
 

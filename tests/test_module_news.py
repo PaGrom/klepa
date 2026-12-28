@@ -13,7 +13,7 @@ from klepa_core.modules.process import ModuleFailed
 from klepa_core.servicebot import BUTTON_TTL_SECONDS
 from klepa_core.telegram.client import BadRequest
 from modules_kit import write_bundle
-from test_module_desk import stand  # noqa: F401  the fixture
+from test_module_desk import LISTED, stand  # noqa: F401  the fixture
 
 
 def changes(**by_version):
@@ -202,7 +202,7 @@ async def test_the_card_itself_becomes_the_result_and_no_message_follows(chat):
     await chat.press("About the module")
     text, labels = chat.last()
     assert "0.2.0" in text
-    assert "is there" not in text
+    assert "can be installed" not in text
     assert labels == ["All changes"]
 
 
@@ -232,7 +232,7 @@ async def test_what_was_skipped_can_be_had_from_about_the_module(chat):
     await chat.press("Skip this version")
     await chat.press("About the module")
     text, labels = chat.last()
-    assert "Version 0.2.0 is there." in text
+    assert "Version 0.2.0 can be installed." in text
     assert "0.1.0" in text
     assert labels == ["Update to 0.2.0", "All changes"]
 
@@ -249,7 +249,7 @@ async def test_what_was_skipped_can_be_had_from_about_the_module(chat):
     assert chat.stand.store.get("demo").version == "0.2.0"
     assert not (chat.stand.store.root / "_later" / "demo").exists()
     await chat.press("About the module")
-    assert "is there" not in chat.last()[0]
+    assert "can be installed" not in chat.last()[0]
 
 
 async def test_a_card_that_ran_out_loses_nothing(chat):
@@ -259,7 +259,7 @@ async def test_a_card_that_ran_out_loses_nothing(chat):
     await chat.stand.desk.look()
     assert chat.stand.requests() == []
     text, rows = await chat.stand.desk.list_pressed("modules:demo")
-    assert "Version 0.2.0 is there." in text
+    assert "Version 0.2.0 can be installed." in text
     assert chat.stand.store.skipped("demo") == []  # nobody said no to it
     assert rows[0] == [("Update to 0.2.0", "modules:update:demo")]
 
@@ -270,10 +270,10 @@ async def test_an_older_version_never_takes_the_place_of_a_newer_one_that_was_ke
     await chat.press("Skip this version")
     await chat.offered("0.2.0", V2)
     await chat.press("Skip this version")
-    assert "Version 0.3.0 is there." in (await chat.stand.desk.list_pressed("modules:demo"))[0]
+    assert "Version 0.3.0 can be installed." in (await chat.stand.desk.list_pressed("modules:demo"))[0]
     await chat.has("0.2.0", V2)
     assert chat.stand.store.skipped("demo") == ["0.3.0"]
-    assert "Version 0.3.0 is there." in (await chat.stand.desk.list_pressed("modules:demo"))[0]
+    assert "Version 0.3.0 can be installed." in (await chat.stand.desk.list_pressed("modules:demo"))[0]
     chat.stand.do(action="remove", module="demo")
     await chat.stand.desk.look()
     assert not (chat.stand.store.root / "_later" / "demo").exists()
@@ -288,7 +288,7 @@ async def test_a_kept_version_that_cannot_be_offered_is_told_once(chat):
     text, rows = await chat.stand.desk.list_pressed("modules:update:demo")
     assert "could not be installed" in text
     assert rows == []
-    assert "is there" not in (await chat.stand.desk.list_pressed("modules:demo"))[0]
+    assert "can be installed" not in (await chat.stand.desk.list_pressed("modules:demo"))[0]
     assert chat.stand.requests() == []
 
 
@@ -346,7 +346,7 @@ async def test_core_stopped_during_a_press_answers_once_and_rightly(chat, monkey
     assert labels == ["About the module"]
     assert chat.stand.requests() == []
     if "updated to" not in says:
-        assert "Version 0.2.0 is there." in (await chat.stand.desk.list_pressed("modules:demo"))[0]
+        assert "Version 0.2.0 can be installed." in (await chat.stand.desk.list_pressed("modules:demo"))[0]
 
 
 async def test_an_update_that_fails_leaves_the_way_back(chat, monkeypatch):
@@ -437,7 +437,7 @@ async def test_a_strangers_module_of_the_same_name_never_speaks_for_klepas_own(c
     await chat.press("Skip this version")
     assert not (chat.stand.store.root / "_later" / "demo").exists()  # nothing is kept that would replace hers
     text, _ = await chat.stand.desk.list_pressed("modules:demo")
-    assert "is there" not in text
+    assert "can be installed" not in text
 
 
 async def test_klepas_own_newer_version_is_the_one_that_ships(chat, monkeypatch, tmp_path):
@@ -449,7 +449,7 @@ async def test_klepas_own_newer_version_is_the_one_that_ships(chat, monkeypatch,
     await chat.stand.desk.look()
     await chat.press("Only me")
     text, rows = await chat.stand.desk.list_pressed("modules:demo")
-    assert "Version 0.2.0 is there." in text
+    assert "Version 0.2.0 can be installed." in text
     assert [label for [(label, _)] in rows] == ["Update to 0.2.0", "All changes"]  # though the installed has no log
 
     assert await chat.stand.desk.list_pressed("modules:update:demo") == ("", [])
@@ -459,3 +459,80 @@ async def test_klepas_own_newer_version_is_the_one_that_ships(chat, monkeypatch,
     assert "What changes in what it may do" not in text  # nothing did, and Klepa's own needs no line for that
     await chat.press("Update")
     assert chat.stand.store.get("demo").version == "0.2.0"
+
+
+# ---- found by the review ---------------------------------------------------------------------------------------------
+async def test_a_skipped_version_above_this_one_is_no_gap(chat):
+    await chat.has("0.1.0", V1)
+    await chat.offered("0.3.0", V3)
+    await chat.press("Skip this version")
+    await chat.offered("0.2.0", V2)
+    assert "gaps" not in chat.last()[0]
+
+
+async def test_a_way_back_is_promised_only_where_there_is_one(chat):
+    await chat.has("0.2.0", V2)
+    await chat.offered("0.1.0", V1)
+    await chat.press("Skip this version")
+    text, _ = chat.last()
+    assert text == "Demo: version 0.1.0 is skipped, 0.2.0 stays."
+    await chat.offered("0.3.0", V3)
+    await chat.press("Skip this version")
+    assert "Update to 0.3.0" in chat.last()[0]
+
+
+async def test_a_failed_update_says_where_to_try_again(chat, monkeypatch):
+    await chat.has("0.1.0", V1)
+    await chat.offered("0.2.0", V2)
+
+    def full(*_):
+        raise OSError("no space")
+
+    monkeypatch.setattr(chat.stand.store, "stage", full)
+    await chat.press("Update")
+    assert "Update to 0.2.0" in chat.last()[0]
+
+
+async def test_the_result_carries_no_marks_of_the_card(chat):
+    await chat.has("0.1.0", V1)
+    await chat.offered("0.2.0", V2)
+    await chat.press("Skip this version")
+    await chat.offered("0.2.0", V2)
+    assert "(was skipped)" in chat.last()[0]
+    await chat.press("Update")
+    assert "skipped" not in chat.last()[0]
+    await chat.offered("0.1.0", V1)
+    await chat.press("Update")
+    text, _ = chat.last()
+    assert text.startswith("Done. Demo is updated to 0.1.0.")
+    assert "no newer" not in text
+
+
+async def test_an_added_tool_does_not_hide_that_the_words_are_others(chat):
+    await chat.has("0.1.0", V1)
+    chat.stand.listed = [LISTED, {**LISTED, "name": "touch"}]
+    await chat.offered("0.2.0", V2, change=[("[[tool]]", '[[tool]]\nname = "touch"\nclass = "query"\n\n[[tool]]')])
+    text, _ = chat.last()
+    assert "new: touch" in text
+    assert "what Klepa is told of it has changed" in text
+
+
+async def test_a_kept_version_survives_a_failed_move(chat, monkeypatch):
+    await chat.has("0.1.0", V1)
+    await chat.offered("0.2.0", V2)
+    await chat.press("Skip this version")
+    await chat.offered("0.3.0", V3)
+
+    def broken(*_):
+        raise OSError("disk")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(desk_module.os, "rename", broken)
+        await chat.press("Skip this version")
+    assert "0.2.0" in (await chat.stand.desk.list_pressed("modules:demo"))[1][0][0][0]
+
+
+@pytest.mark.parametrize("text", ["Done.\u2019\u2019 Klepa sees: nothing", "Done.'' Klepa sees: nothing"])
+def test_two_single_marks_are_a_double_one(tmp_path, text):
+    with pytest.raises(BundleRefused):
+        bundle(tmp_path, "0.1.0", v0_1_0=text)

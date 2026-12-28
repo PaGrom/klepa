@@ -720,6 +720,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_log": ("title", "version"),
     "module_log_stranger": (),
     "module_skipped": ("title", "version", "old"),
+    "module_way_back": ("version",),
     "module_not_updated": ("title", "old"),
     "module_list_button": (),
     "module_list": (),

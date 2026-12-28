@@ -157,7 +157,7 @@ en = "It tells the weather of a place."
 
 - `en` must be there, other languages may. Keep the sentences of the old versions: the card shows every version between the installed one and the new one, and marks those that were skipped.
 - When there is a table, the version of the module itself must be in it, and none above it. At most 100 versions.
-- A sentence is one line of at most 200 characters (an emoji counts as two or more), with plain single spaces and no double quotation marks. It has nothing that Telegram makes tappable: no link, address or name with a dot (`example.org`), no `@name`, `#tag` or `/command`, no phone number.
+- A sentence is one line of at most 200 characters (an emoji counts as two or more), with plain single spaces and no double quotation marks, also not made of two single ones. It has nothing that Telegram makes tappable: no link, address or name with a dot (`example.org`), no `@name`, `#tag` or `/command`, no number of seven digits or more, so no date as `2026-12-28` either.
 - Without a table the card says that the author did not say what changed. When versions are missing it says that there are gaps.
 
 What the owner sees:

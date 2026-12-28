@@ -258,32 +258,50 @@ class ModuleDesk:
             text = await self._outcome(request, shown, choice)
         except Exception as exc:
             self.events.log("module_install_failed", {"error": type(exc).__name__})
-            text = self._not_updated(request, self._say("module_failed"))
+            text = await self._not_updated(request, self._say("module_failed"))
         await self._end(request, text)
 
     async def _outcome(self, request: Request, shown: str, choice: str) -> str:
         if choice == "update":
             text, done = await self._answer(request, shown, choice)
-            return text if done else self._not_updated(request, text)
+            return text if done else await self._not_updated(request, text)
         module = self.store.get(request.modules[-1])
         try:
             bundle = (await asyncio.to_thread(self._bundles, request))[-1]
         except BundleRefused:
-            return self._not_updated(request, self._say("module_changed"))
+            return await self._not_updated(request, self._say("module_changed"))
         if module is None:
             return self._say("module_gone")
-        self._skip(module, bundle)
-        return self._say("module_skipped", title=bundle.title, version=bundle.version, old=module.version)
+        await self._skip(module, bundle)
+        said = self._say("module_skipped", title=bundle.title, version=bundle.version, old=module.version)
+        return said + await self._way_back(module, bundle)
 
-    def _skip(self, module: Installed, bundle: Bundle) -> None:
-        if newer(bundle.version, module.version):
+    async def _skip(self, module: Installed, bundle: Bundle) -> None:
+        """A stranger's bundle by the name of one of Klepa's own says nothing of her versions."""
+        other = self._is_own(module) and not await asyncio.to_thread(ships, bundle)
+        if newer(bundle.version, module.version) and not other:
             self.store.skip(module.id, bundle.version)
 
-    def _not_updated(self, request: Request, why: str) -> str:
+    async def _not_updated(self, request: Request, why: str) -> str:
         module = self.store.get(request.modules[-1])
         if module is None:
             return why
-        return self._say("module_not_updated", title=module.title, old=module.version) + "\n\n" + why
+        text = self._say("module_not_updated", title=module.title, old=module.version) + "\n\n" + why
+        try:
+            bundle = (await asyncio.to_thread(self._bundles, request))[-1]
+        except BundleRefused:
+            return text
+        return text + await self._way_back(module, bundle)
+
+    async def _way_back(self, module: Installed, bundle: Bundle) -> str:
+        """Where this version can still be had, said only when it will be there (`_put_away`)."""
+        there = await asyncio.to_thread(self._newer, module)
+        kept = not self._is_own(module) and newer(bundle.version, module.version)
+        if kept and (there is None or newer(bundle.version, there.version)):
+            there = bundle
+        if there is None or there.version != bundle.version:
+            return ""
+        return "\n\n" + self._say("module_way_back", version=bundle.version)
 
     async def _end(self, request: Request, text: str) -> None:
         """One answer for each card, whoever comes to it: the press, or the next start of Core."""
@@ -305,7 +323,7 @@ class ModuleDesk:
         if self.bot.queued(f"{_RESULT}{request.name}"):
             await self._put_away(request)
             return True
-        text = self._not_updated(request, self._say("module_failed"))
+        text = await self._not_updated(request, self._say("module_failed"))
         with contextlib.suppress(RequestRefused, BundleRefused, OSError):
             chosen = _read_json(request.folder / _CHOICE)
             if chosen["choice"] == "skip":
@@ -355,21 +373,24 @@ class ModuleDesk:
         if not newer(bundle.version, module.version) or (there and newer(there[1].version, bundle.version)):
             return False
         place = self.store.root / LATER / module.id
-        await asyncio.to_thread(remove_folder, place)
-        place.mkdir(mode=0o700, parents=True)
+        place.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.rename(request.folder, place / request.name)
+        for older in [one for one in place.iterdir() if one.name != request.name]:
+            await asyncio.to_thread(remove_folder, older)
         return True
 
     def _kept(self, module: Installed) -> tuple[Request, Bundle] | None:
         """A stranger's version that is newer than the installed one and was passed over."""
-        place = self.store.root / LATER / module.id
+        place, found = self.store.root / LATER / module.id, None
         for folder in place.iterdir() if place.is_dir() else ():
             with contextlib.suppress(BundleRefused, RequestRefused, OSError):
                 request = _read_request(folder)
                 bundle = self._bundles(request)[-1]
-                if bundle.id == module.id and newer(bundle.version, module.version):
-                    return request, bundle
-        return None
+                if bundle.id == module.id and newer(
+                    bundle.version, module.version if found is None else found[1].version
+                ):
+                    found = request, bundle
+        return found
 
     def _shipped(self, module_id: str) -> Bundle | None:
         try:
@@ -969,7 +990,7 @@ class ModuleDesk:
             module = self.store.get(request.modules[-1])
             if module is not None:  # the card of a Klepa from before "Skip this version"
                 with contextlib.suppress(BundleRefused):
-                    self._skip(module, (await asyncio.to_thread(self._bundles, request))[-1])
+                    await self._skip(module, (await asyncio.to_thread(self._bundles, request))[-1])
             return self._say("module_declined" if module is None else "module_kept"), False
         try:
             bundles = await asyncio.to_thread(self._bundles, request)

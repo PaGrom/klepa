@@ -70,6 +70,7 @@ CHANGE_UNITS = 200  # UTF-16, as Telegram counts
 # sentence beside Core's own (#1226).
 _NOT_IN_A_CHANGE = re.compile(
     r"://|(?<!\w)[@#/]\w|\w\.[^\W\d_]{2,}|\d(?:[ ()-]*\d){6,}|  "
+    "|['`\u00b4\u2018\u2019\u201a\u201b]{2}"
     '|["\u201c\u201d\u201e\u201f\u00ab\u00bb\u2800\u3164\u115f\u1160\uffa0]'
 )
 LANGUAGE = re.compile(r"[a-z]{2}")
@@ -475,7 +476,8 @@ def _changes(value: object, own: str) -> dict[str, dict[str, str]]:
             if not sound or len(text.encode("utf-16-le")) // 2 > CHANGE_UNITS or _odd_space(text):
                 raise BundleRefused(
                     f"changes: {version}: {language} must be one line of at most {CHANGE_UNITS} characters, with no "
-                    "link, address, @name, #tag, /command or phone number, no double quotation mark, and plain single "
+                    "link, address, @name, #tag, /command or number of 7 digits or more (a date as 2026-12-28 is one), "
+                    "no double quotation mark, and plain single "
                     "spaces"
                 )
         found[version] = dict(texts)

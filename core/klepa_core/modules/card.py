@@ -57,7 +57,7 @@ class Card:
     def result(self, more: str = "") -> str:
         """What the card of an update becomes once it is done."""
         done = self.locale.service_text("module_updated", title=self.bundle.title, version=self.bundle.version)
-        return self._with_changes([done], [self._seen() if self.before is not None else [], [more]])
+        return self._with_changes([done], [self._seen() if self.before is not None else [], [more]], done=True)
 
     def details(self, newer: str = "") -> str:
         """All a module asks for and all Klepa will be told of it. Nothing of that is ever cut: only the line of what it
@@ -140,25 +140,27 @@ class Card:
         about = self.bundle.said(self.locale.code)
         return self._say("author_says", text=about["does"]) if about else ""
 
-    def _with_changes(self, head: list[str], rest: list[list[str]]) -> str:
+    def _with_changes(self, head: list[str], rest: list[list[str]], *, done: bool = False) -> str:
         """As many changes as there is room for; what Core says itself is never left out for them."""
         text = ""
         for room in range(CARD_CHANGES, -1, -1):
-            text = _joined(head, self._changes(room), *rest)
+            text = _joined(head, self._changes(room, done=done), *rest)
             if fits(text):
                 break
         return text
 
-    def _changes(self, room: int) -> list[str]:
+    def _changes(self, room: int, *, done: bool) -> list[str]:
         """What the log says of the versions between the installed one and this, the newest first."""
         assert self.old is not None
         if not news.newer(self.bundle.version, self.old):
-            return [self._say("changes_older", old=self.old)]
+            return [] if done else [self._say("changes_older", old=self.old)]
         if not self.bundle.changes:
             return [] if self.own else [self._say("changes_none")]
         versions = news.between(self.bundle, self.old)
         lines = [self._say("changes" if self.own else "changes_stranger")] if room else []
-        lines += log_lines(self.locale, self.bundle, versions[:room], own=self.own, skipped=self.skipped)
+        lines += log_lines(
+            self.locale, self.bundle, versions[:room], own=self.own, skipped=() if done else self.skipped
+        )
         if left := len(versions) - room:
             lines += [self._say("changes_more", count=self.locale.count("changes", left))] if left > 0 else []
         if news.gaps(self.bundle, self.old, self.skipped):
@@ -190,8 +192,7 @@ class Card:
         if _several(new) and not _several(old):
             found.append(self._say("new_several"))
         words = module_lines(described(new, self.tools))
-        # a new tool or account brings words of its own; that others went is said beside it
-        if not self.own and ({*self.before.words} - {*words} or (not found and list(self.before.words) != words)):
+        if not self.own and list(self.before.words) != words:
             found.append(self._say("new_words"))
         if self.own and not found:
             return []
