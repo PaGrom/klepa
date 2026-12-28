@@ -7,13 +7,10 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import date, time
-from typing import TYPE_CHECKING
 
 from . import held
 from .db import transaction
-
-if TYPE_CHECKING:
-    from .knowledge import Knowledge
+from .knowledge import Knowledge, RecordSource, Refused
 
 BEGIN_AT = time(0, 0)  # local
 NEXT = "next "
@@ -34,12 +31,27 @@ def begin(knowledge: Knowledge, today: date) -> int:
         f"SELECT * FROM fact f WHERE {_PLAIN} AND field_kind LIKE '%:{NEXT}%' AND field_kind NOT LIKE 'date:%' "
         "AND source_kind = 'record' AND status = 'extracted' ORDER BY id"
     ).fetchall():
-        if coming["key"] in away or not _day_has_come(conn, coming, today):
-            continue
-        current = _current(conn, coming)
-        if current is not None and current["key"] not in away:
-            begun += _takes_its_place(knowledge, coming, current)
+        try:
+            if coming["key"] in away or not _day_has_come(conn, coming, today):
+                continue
+            current = _current(conn, coming)
+            if current is not None and current["key"] not in away:
+                begun += _takes_its_place(knowledge, coming, current)
+        except Exception as exc:  # it stops no other
+            knowledge.events.log("next_value_failed", {"key": coming["key"], "error": type(exc).__name__})
     return begun
+
+
+def forgotten(conn: sqlite3.Connection, fact: sqlite3.Row, record: str) -> None:
+    """After a restore to a day before it began: who forgot this fact as that record gave it forgot the value that waits
+    there still as "next"."""
+    for row in conn.execute(
+        "SELECT * FROM fact WHERE entity_id = ? AND space_id = ? AND source_evidence_id = ? AND superseded_by IS NULL "
+        "AND status = 'extracted'",
+        (fact["entity_id"], fact["space_id"], record),
+    ).fetchall():
+        if fact["source_evidence_id"] != record and _is_next(row, fact):
+            conn.execute("UPDATE fact SET status = 'hidden' WHERE id = ?", (row["id"],))
 
 
 # current, seen, and nothing said against it
@@ -66,23 +78,22 @@ def _day_has_come(conn: sqlite3.Connection, coming: sqlite3.Row, today: date) ->
 
 def _current(conn: sqlite3.Connection, coming: sqlite3.Row) -> sqlite3.Row | None:
     """The one value it would take the place of: its field's name is the same without "next", as far as names go."""
-    kind, _, name = str(coming["field_kind"]).partition(":")
-    found = [
-        row
-        for row in conn.execute(
-            f"SELECT * FROM fact f WHERE {_PLAIN} AND entity_id = ? AND space_id = ? AND field_kind LIKE ?",
-            (coming["entity_id"], coming["space_id"], f"{kind}:%"),
-        )
-        if (NEXT + str(row["field_kind"]).partition(":")[2])[:NAME_AT_MOST] == name
-    ]
+    rows = conn.execute(
+        f"SELECT * FROM fact f WHERE {_PLAIN} AND entity_id = ? AND space_id = ? AND field_kind IS NOT NULL",
+        (coming["entity_id"], coming["space_id"]),
+    ).fetchall()
+    found = [row for row in rows if _is_next(coming, row)]
     return found[0] if len(found) == 1 else None
+
+
+def _is_next(coming: sqlite3.Row, current: sqlite3.Row) -> bool:
+    kind, _, name = str(current["field_kind"]).partition(":")
+    return bool(coming["field_kind"] == f"{kind}:{(NEXT + name)[:NAME_AT_MOST]}")
 
 
 def _takes_its_place(knowledge: Knowledge, coming: sqlite3.Row, current: sqlite3.Row) -> bool:
     """Remembered once more, as the current value: so a person's own word, a newer paper and what was forgotten count
     as they always do."""
-    from .knowledge import RecordSource, Refused
-
     conn = knowledge.conn
     text = conn.execute(
         "SELECT text FROM evidence_text WHERE evidence_id = ? AND page = ?",
@@ -91,12 +102,15 @@ def _takes_its_place(knowledge: Knowledge, coming: sqlite3.Row, current: sqlite3
     thing = conn.execute("SELECT name, type FROM entity WHERE id = ?", (coming["entity_id"],)).fetchone()
     if text is None or thing is None:
         return False
+    source = RecordSource(str(coming["source_evidence_id"]), int(coming["source_page"]), str(text[0]))
+    if knowledge._older(source, current):  # it waits for good: nothing is written of it each night
+        return False
     try:
         done = knowledge.remember(
             person=str(coming["created_by"]),
             space=str(coming["space_id"]),
             statement=str(coming["statement"]),
-            source=RecordSource(str(coming["source_evidence_id"]), int(coming["source_page"]), str(text[0])),
+            source=source,
             quote=str(coming["quote"]),
             entity=str(thing["name"]),
             entity_type=str(thing["type"]),

@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from helpers import OWNER, SPACES, reader_of
-from klepa_core import next_value
+from klepa_core import next_value, restore
 from klepa_core.events import EventLog
 from klepa_core.matters import new_item
 from klepa_core.schedule import DailyJob, Scheduler
@@ -249,6 +249,66 @@ def test_the_annex_read_again_after_its_day_leaves_one_value(home):
     read(home, "annex", NEXT, DAY, number=2)
     begin(home, date(2027, 9, 2))
     assert now(home) == NEW
+
+
+def test_a_broken_row_stops_no_other(home, monkeypatch):
+    read(home, "lease", RENT, RENT | {"about": "lease of the garage"})
+    read(home, "annex", NEXT, DAY)
+    paper(home, "garage", ANNEX, "2026-12-02")
+    read(home, "garage", NEXT | {"about": "lease of the garage"}, DAY | {"about": "lease of the garage"})
+    remember = home[0].knowledge.remember
+
+    def broken(**given):
+        if given["source"].evidence_id == "annex":
+            raise TypeError("the rent is 600")
+        return remember(**given)
+
+    monkeypatch.setattr(home[0].knowledge, "remember", broken)
+    assert begin(home) == 1
+    [failed] = home[0].conn.execute("SELECT data FROM event_log WHERE kind = 'next_value_failed'").fetchall()
+    assert "TypeError" in failed[0]
+    assert "600" not in failed[0]
+
+
+def test_what_is_forgotten_after_its_day_is_so_after_a_restore(home):
+    """The backup is from before the day: there the value still has its own row."""
+    [rent] = read(home, "lease", RENT)
+    read(home, "annex", NEXT, DAY)
+    conn = home[0].conn
+    backup = [dict(row) for row in conn.execute("SELECT * FROM fact")]
+    begin(home)
+    call(home, "forget", {"item": f"fact:{rent}"})
+    entry = dict(conn.execute("SELECT * FROM privacy_journal ORDER BY seq DESC LIMIT 1").fetchone())
+    conn.execute("DELETE FROM fact")
+    for row in backup:
+        conn.execute(f"INSERT INTO fact({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+    assert now(home) == BOTH
+    assert restore._apply(conn, entry) == "applied"
+    assert now(home) == {}
+
+
+def test_to_forget_the_old_value_leaves_the_next_after_a_restore_too(home):
+    [rent] = read(home, "lease", RENT)
+    read(home, "annex", NEXT, DAY)
+    call(home, "forget", {"item": f"fact:{rent}"})
+    entry = dict(home[0].conn.execute("SELECT * FROM privacy_journal ORDER BY seq DESC LIMIT 1").fetchone())
+    restore._apply(home[0].conn, entry)
+    assert now(home) == {"number:next monthly rent": "600"}
+
+
+def test_a_value_that_waits_for_good_closes_nothing_they_opened(home):
+    paper(home, "my-lease", LEASE, "2027-01-01", private=True)  # it came after its annex
+    paper(home, "my-annex", ANNEX, "2026-12-01", private=True)
+    [rent] = read(home, "my-lease", RENT, space="personal:owner")
+    for fact in (NEXT, DAY):
+        call(home, "remember", fact | {"record": "my-annex", "private": True})
+    home[0].knowledge.asked_to_keep("owner", rent)
+    before = [tuple(row) for row in home[0].conn.execute("SELECT * FROM keeping")]
+    unchanged(home)
+    said = home[0].conn.execute("SELECT COUNT(*) FROM keeping_said s JOIN keeping k ON k.id = s.keeping_id "
+                                "WHERE k.fact_key = ?", (rent,)).fetchone()  # fmt: skip
+    assert said[0] == 0
+    assert [tuple(row) for row in home[0].conn.execute("SELECT * FROM keeping")] == before
 
 
 def test_a_paper_without_its_text_stops_no_other(home):
