@@ -277,7 +277,8 @@ class FactMoves:
                     continue
                 answers = self.outbox.message_id(theirs) if put_back else None
                 text = self.locale.text("fact_moved" if answers is None else "fact_moved_back")
-                lines = [text.format(text=row["text"], date=day.strftime("%d.%m.%Y"))]
+                name = self.reminders.named_to(person, row, str(row["text"]))
+                lines = [text.format(text=name, date=day.strftime("%d.%m.%Y"))]
                 lines += [self.locale.text("fact_reminder_dropped")] if person in went else []
                 self.outbox.enqueue_text(
                     f"fact_moved_back:{theirs}" if put_back else theirs, self.members[person].telegram_id,
@@ -301,7 +302,8 @@ class FactMoves:
             return
         token = secrets.token_hex(16)
         label = self.locale.text("fact_back_button")
-        text = self.locale.text("fact_moved").format(text=row["text"], date=new.strftime("%d.%m.%Y"))
+        name = self.reminders.named_to(creator.person_id, row, str(row["text"]))
+        text = self.locale.text("fact_moved").format(text=name, date=new.strftime("%d.%m.%Y"))
         text = "\n".join([text, *lines])
         day = self._month_day(row)
         action = f"{ACTION}{row['id']}:{old.isoformat()}" + ("" if day is None else f":{day}")
