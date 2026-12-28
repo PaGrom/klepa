@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 
+from exam.checks import Played, as_told, check
 from helpers import MEMBER, OWNER
 from klepa_core import periods
 from klepa_core.fact_moves import FactMoves
@@ -230,3 +231,20 @@ def test_the_catch_up_in_counts_names_nothing_of_it(old_bill, stands, said):
     assert said in text
     assert "pay the clinic" in text
     assert "room" not in text
+
+
+@pytest.mark.parametrize("way", ["nothing", "kept", "forgotten"])
+def test_the_exam_asks_what_each_of_them_is_told_of_a_plan(family, way):
+    """The words of the plan are stored as they were: the exam's check goes by what is said of them."""
+    [visit] = filing(family, VISIT, said=None)
+    if way == "kept":
+        keeps(family)
+    elif way == "forgotten":
+        says(family, "forget the room", ("forget", {"item": family.room}))
+    wanted = {"kind": "shared", "any": ["room 7"], "count": 0}
+    played = Played((0.0,), datetime.fromtimestamp(family.clock.now, ZONE), (), None)
+    assert not check(wanted, played, family.conn).ok
+    whole, less = VISIT["text"], WITHOUT
+    each = {"nothing": [whole, whole], "kept": [less, whole], "forgotten": [less, less]}[way]
+    assert sorted(as_told(family.conn, int(visit[1:])), key=len) == each
+    assert check(wanted, played, family.conn, as_told).ok is (way != "nothing")
