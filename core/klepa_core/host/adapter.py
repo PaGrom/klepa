@@ -432,7 +432,8 @@ class AdapterServer:
                     {"isError": True, "content": [{"type": "text", "text": "the picture is too large"}]}
                 )
             self.events.log("tool_called", {"tool": name})
-            content = [{"type": "text", "text": meta}, {"type": "image", "data": image, "mimeType": result.mime}]
+            kept = [] if result.stub is None else [{"type": "text", "text": result.stub}]
+            content = [*kept, {"type": "text", "text": meta}, {"type": "image", "data": image, "mimeType": result.mime}]
             return web.json_response({"isError": False, "content": content})
         self.events.log("tool_called", {"tool": name})
         if isinstance(result, Outside):  # #635: the plugin stores the first block alone

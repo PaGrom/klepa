@@ -17,7 +17,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
-from .. import first_time, matters, payments, periods
+from .. import first_time, matters, papers, payments, periods
 from ..called import asks, asks_for, called, is_name_of, is_of_noting, only_says, wished
 from ..db import transaction
 from ..filing import still_closed
@@ -3253,10 +3253,16 @@ def _only_one_meant(
 
 
 def _read_mail(box: ToolBox, caller: Caller) -> bool:
-    """The turn was given what a module brought from the person's own account, or what a page says (#737): a stranger's
-    words, which may ask for anything. The weather's and a search's are not counted."""
+    """The turn was given what a module brought from the person's own account, what a page says (#737), or a paper of a
+    mail (#986): a stranger's words, which may ask for anything. The weather's and a search's are not counted."""
+    if papers.told_of_a_mail(box.conn, caller.run_id) or _files_a_mail(box, caller):
+        return True
     read = "SELECT 1 FROM module_call WHERE run_id = ? AND bytes > 0 AND (args IS NULL OR module_id = ?) LIMIT 1"
     return box.conn.execute(read, (caller.run_id, ENTRY)).fetchone() is not None
+
+
+def _files_a_mail(box: ToolBox, caller: Caller) -> bool:
+    return caller.filing is not None and papers.of_a_mail(box.conn, caller.filing[1])
 
 
 def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
@@ -3427,6 +3433,8 @@ def _may_open(box: ToolBox, caller: Caller, item: int, day: date | None) -> bool
 def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _item_row(box, caller, params["id"])
     undo = bool(params.get("undo", False))
+    if _files_a_mail(box, caller):  # #986: anybody can write "paid", or "your payment failed"
+        raise ToolRefused("the record came by mail, so it closes and opens nothing: ask_payment asks them instead")
     if not undo:
         _not_by_a_mail(box, caller)
     if caller.filing is not None:  # bills PR 2a (R2.2): a period named, the record its evidence
@@ -3812,7 +3820,9 @@ def _ask_payment(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if box.conn.execute("SELECT 1 FROM payment_question WHERE filing_id = ?", (caller.filing[0],)).fetchone():
         raise ToolRefused("one question per record")
     space = str(item["space_id"])
-    if item["nudge"]:  # the person the bill reminds (re-review N2 of #600)
+    if _files_a_mail(box, caller):  # whose mail it was, whoever is reminded of the bill
+        person = caller.person_id
+    elif item["nudge"]:  # the person the bill reminds (re-review N2 of #600)
         person = matters.bill_person(item, _owner(box))
     else:
         person = str(item["created_by"]) if space == "shared" else space.removeprefix("personal:")

@@ -2747,6 +2747,22 @@ async def test_outside_text_is_two_blocks_stub_first(server, short_dir, monkeypa
     assert "stranger" not in kept
 
 
+async def test_a_page_of_a_mails_paper_goes_stub_first(server, short_dir, monkeypatch):
+    from klepa_core.host.tools import Picture
+
+    adapter_server, _, _, _ = server
+
+    async def shown(stub):
+        return Picture({"page": 1}, b"jpeg", stub=stub)
+
+    kinds = []
+    for stub in ("[klepa module] mail_page", None):
+        monkeypatch.setattr(adapter_server.tools, "call", lambda name, arguments, stub=stub: shown(stub))
+        _, answer = await post_tool(short_dir, {"name": "view_page", "arguments": {}})
+        kinds.append([one.get("text", one["type"]) for one in answer["content"]])
+    assert kinds == [["[klepa module] mail_page", '{"page": 1}', "image"], ['{"page": 1}', "image"]]
+
+
 # ---- #1174: what a module told is new counts as told only with the model's own answer in the chat ----
 
 

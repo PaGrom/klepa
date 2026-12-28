@@ -43,6 +43,44 @@ def waits(conn: sqlite3.Connection, evidence_id: str) -> bool:
     return bool(conn.execute(f"SELECT {waiting('?')}", (evidence_id,)).fetchone()[0])
 
 
+# the record, and what it was cut out of or made from
+_MAIL = (
+    "WITH RECURSIVE of(id) AS (SELECT ? UNION SELECT s.value FROM of JOIN evidence e ON e.id = of.id, "
+    "json_each(e.derived_from) s) "
+    "SELECT e.id FROM of JOIN evidence e ON e.id = of.id WHERE e.channel = 'mail'"
+)
+
+
+def of_a_mail(conn: sqlite3.Connection, record: str | None) -> bool:
+    """Its words are a stranger's: it came out of a mail, or was cut or made from what did, and nobody sent it here."""
+    return conn.execute(f"{_MAIL} LIMIT 1", (record,)).fetchone() is not None
+
+
+def told_of_a_mail(conn: sqlite3.Connection, run_id: str) -> bool:
+    """The run was given what such a record says. Its session keeps nothing of that (`tools.Outside`): to guard this run
+    is enough."""
+    given = conn.execute(
+        "SELECT DISTINCT item FROM disclosure_log WHERE run_id = ? AND kind = 'record' "
+        "AND tool IN ('get', 'view_page')",
+        (run_id,),
+    ).fetchall()
+    return any(of_a_mail(conn, str(row["item"])) for row in given)
+
+
+def unconfirmed(conn: sqlite3.Connection, record: str | None) -> bool:
+    """It is of a mail, and its person never pressed a button for it as a bill, or for anything of its sender's."""
+    return any(
+        conn.execute(
+            "SELECT 1 FROM mail_paper p WHERE p.evidence_id = ? AND (p.accepted_at IS NOT NULL "
+            "OR EXISTS (SELECT 1 FROM mail_answer a WHERE a.person_id = p.person_id AND a.sender = p.sender) "
+            "OR EXISTS (SELECT 1 FROM mail_payee y WHERE y.person_id = p.person_id AND y.sender = p.sender))",
+            (row["id"],),
+        ).fetchone()
+        is None
+        for row in conn.execute(_MAIL, (record,)).fetchall()
+    )
+
+
 def settle(conn: sqlite3.Connection, evidence_id: str, space_id: str, now: float) -> bool:
     """It is this space's from now on, and came now: what is found in it is new to them, however long they thought. In
     the caller's transaction; False when it was settled before."""

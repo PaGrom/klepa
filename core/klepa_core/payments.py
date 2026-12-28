@@ -12,6 +12,7 @@ from datetime import date, timedelta
 from typing import NamedTuple
 
 from .knowledge import of_its_record
+from .papers import of_a_mail
 
 # an open period of a bill Klepa reminds of (`nudge`), its thing not closed
 _OPEN = (
@@ -200,4 +201,5 @@ def may_pay(conn: sqlite3.Connection, record: str, spaces: Collection[str]) -> l
         row = open_period(conn, int(doubt["row_id"]))
         if row is not None and doubt["record_space"] in spaces:
             found.setdefault(int(row["period"]), Match(row, str(doubt["record"]), ()))
+    found = {period: one for period, one in found.items() if not of_a_mail(conn, one.record)}  # #986: only asked about
     return sorted(found.values(), key=lambda one: (str(one.row["due_on"]), int(one.row["period"])))
