@@ -63,37 +63,22 @@ class Bills:
         return self.conn.execute(f"{_PAPERS}{where} ORDER BY p.created_at, p.evidence_id", values).fetchall()
 
     def _look(self, row: sqlite3.Row, now: float) -> None:
-        text, asked = self._text(str(row["evidence_id"])), row["asked_at"] is not None
+        self._read_on(str(row["evidence_id"]))
+        text, asked = _text(self.conn, str(row["evidence_id"])), row["asked_at"] is not None
         if text is None and not asked and now - float(row["created_at"]) < TEXT_SECONDS:
             return
         if text is not None and row["payees"] is None:  # read now, before the question or after it
             found = accounts(text)
-            self.conn.execute(
-                "UPDATE mail_paper SET payees = ? WHERE evidence_id = ?",
-                (json.dumps(sorted(found)), row["evidence_id"]),
-            )
             shared = self._of_a_series(row, found)
             if shared is not None:
                 self._accept(row, shared, "series")
                 return
             if asked and self._warning(row, found) != "mail_bill_other_account":
+                _found(self.conn, row, text)
                 return
         elif asked and not self._due_again(row, text, now):
             return
         self._ask(row, text, now)
-
-    def _text(self, evidence_id: str) -> str | None:
-        """None while it is read, or when nothing came of that."""
-        if self.conn.execute(
-            "SELECT 1 FROM job WHERE evidence_id = ?1 AND state IN ('queued', 'running') "
-            "UNION ALL SELECT 1 FROM reading WHERE evidence_id = ?1 AND state IN ('queued', 'running')",
-            (evidence_id,),
-        ).fetchone():
-            return None
-        pages = self.conn.execute(
-            "SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (evidence_id,)
-        ).fetchall()
-        return "\n".join(str(page["text"]) for page in pages) or None
 
     def _due_again(self, row: sqlite3.Row, text: str | None, now: float) -> bool:
         """Once more on the day before it is to be paid; when that is not known, on the second day."""
@@ -113,9 +98,10 @@ class Bills:
         whose = {accepted.get(account) for account in found}
         return next(iter(whose)) if len(whose) == 1 else None
 
-    def _warning(self, row: sqlite3.Row, found: frozenset[str]) -> str | None:
+    def _warning(self, row: sqlite3.Row, found: frozenset[str] | None) -> str | None:
+        """`found`: None when the paper is not read, or not all of it; nothing is said of its accounts then."""
         accepted = _accepted(self.conn, row)
-        if not accepted or (found and found <= accepted.keys()):
+        if found is None or not accepted or (found and found <= accepted.keys()):
             return None
         return "mail_bill_other_account" if found else "mail_bill_no_account"
 
@@ -134,6 +120,7 @@ class Bills:
                 markup, ids = self._drawn(choices)
                 self._rewrite(into, asked, markup)
                 self._arm(into, chat, evidence_id, ids, now)
+            _found(self.conn, row, text)
             self.conn.execute(
                 "UPDATE mail_paper SET again_at = CASE WHEN asked_at IS NULL THEN again_at ELSE ?1 END, "
                 "asked_at = COALESCE(asked_at, ?1) WHERE evidence_id = ?2",
@@ -142,18 +129,15 @@ class Bills:
 
     def _ask_held(self, row: sqlite3.Row, now: float) -> None:
         """Once: a paper kept as another kind has something to pay in it."""
-        evidence_id, text = str(row["evidence_id"]), self._text(str(row["evidence_id"])) or ""
-        found = accounts(text)
+        evidence_id, text = str(row["evidence_id"]), _text(self.conn, str(row["evidence_id"]))
         paper = self._until(row, text, self.whose.named(row))
         head = self.locale.text("mail_held").format(paper=paper, sender=self.whose.sender(row))
-        warning = self._warning(row, found)
+        warning = self._warning(row, None if text is None else accounts(text))
         asked = [head, *([] if warning is None else [self.locale.text(warning)]), self.locale.text("mail_held_ask")]
         with transaction(self.conn):
             self._send(evidence_id, self.whose.chats[str(row["person_id"])], "\n\n".join(asked), ("yes", "stay"), now)
-            self.conn.execute(
-                "UPDATE mail_paper SET again_at = ?, payees = ? WHERE evidence_id = ?",
-                (now, json.dumps(sorted(found)), evidence_id),
-            )
+            _found(self.conn, row, text)
+            self.conn.execute("UPDATE mail_paper SET again_at = ? WHERE evidence_id = ?", (now, evidence_id))
 
     def _send(self, evidence_id: str, chat: int, text: str, choices: tuple[str, ...], now: float) -> None:
         key, (markup, ids) = self._new_key(evidence_id), self._drawn(choices)
@@ -172,7 +156,7 @@ class Bills:
         given = str(row["sum"] or "").strip()
         bill = given if text is not None and sum_in(text, given) else self.whose.named(row)
         bill = self._until(row, text, bill)
-        warning = self._warning(row, frozenset() if text is None else accounts(text))
+        warning = self._warning(row, None if text is None else accounts(text))
         head = words("mail_bill").format(bill=bill, sender=self.whose.sender(row))
         return "\n\n".join([head, *([] if warning is None else [words(warning)]), words("mail_bill_ask")])
 
@@ -332,14 +316,17 @@ class Bills:
             papers.bring_back(self.conn, evidence_id)
             self.conn.execute("DELETE FROM mail_muted WHERE person_id = ? AND sender = ?", (person, row["sender"]))
             self.whose.spent(key)
-        if self.conn.execute(
-            "SELECT 1 FROM job WHERE evidence_id = ? AND state = 'cancelled'", (evidence_id,)
-        ).fetchone():
-            self.jobs.requeue(evidence_id)
+        self._read_on(evidence_id)
         [row] = self._rows("p.evidence_id = ?", evidence_id)
-        self._ask(row, self._text(evidence_id), now, into=key)
+        self._ask(row, _text(self.conn, evidence_id), now, into=key)
         self.whose.events.log("mail_bill_brought_back", {"evidence_id": evidence_id})
         return True
+
+    def _read_on(self, evidence_id: str) -> None:
+        """Its reading was stopped when it was put away, and it is back; also when Core stopped in between."""
+        stopped = "SELECT 1 FROM job WHERE evidence_id = ? AND state = 'cancelled'"
+        if self.conn.execute(stopped, (evidence_id,)).fetchone():
+            self.jobs.requeue(evidence_id)
 
     def _erase(self, row: sqlite3.Row) -> None:
         """The files first: a stop in the middle is taken up again, for the record still names them."""
@@ -355,6 +342,9 @@ class Bills:
         with transaction(self.conn):
             if others is None:
                 self.conn.execute("DELETE FROM thumb WHERE sha256 = ?", (digest,))
+            for key in self._open(evidence_id):  # it cannot be brought back any more
+                self.whose.spent(key)
+                self._rewrite(key, self.locale.text("mail_bill_refused").format(paper=self.whose.named(row)), None)
             papers.erase(self.conn, evidence_id)
         self.whose.events.log("mail_bill_erased", {"evidence_id": evidence_id})
 
@@ -367,10 +357,34 @@ def _accepted(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, bool]:
     return {str(one["account"]): bool(one["shared"]) for one in rows}
 
 
+def _text(conn: sqlite3.Connection, evidence_id: str) -> str | None:
+    """None until all of it is read, and when some of it never was: a page that could not be read may hold another
+    account."""
+    unread = conn.execute(
+        "SELECT 1 FROM job WHERE evidence_id = ?1 AND (state != 'done' OR note IS NOT NULL) "
+        "UNION ALL SELECT 1 FROM reading WHERE evidence_id = ?1 AND state IN ('queued', 'running') "
+        "UNION ALL SELECT 1 FROM scan_page s WHERE s.evidence_id = ?1 AND NOT EXISTS (SELECT 1 FROM evidence_text t "
+        "WHERE t.evidence_id = s.evidence_id AND t.page = s.page)",
+        (evidence_id,),
+    ).fetchone()
+    pages = conn.execute(
+        "SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (evidence_id,)
+    ).fetchall()
+    return None if unread else "\n".join(str(page["text"]) for page in pages) or None
+
+
+def _found(conn: sqlite3.Connection, row: sqlite3.Row, text: str | None) -> None:
+    """In the transaction of what follows from it: until then the paper counts as not looked at."""
+    if text is not None:
+        conn.execute(
+            "UPDATE mail_paper SET payees = ? WHERE evidence_id = ?",
+            (json.dumps(sorted(accounts(text))), row["evidence_id"]),
+        )
+
+
 def is_of_a_series(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
     """Of a `mail_paper`: it has accounts, and they said yes to all of them in bills of its sender."""
-    pages = conn.execute("SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (row["evidence_id"],))
-    found = accounts("\n".join(str(page["text"]) for page in pages.fetchall()))
+    found = accounts(_text(conn, str(row["evidence_id"])) or "")
     return bool(found) and found <= _accepted(conn, row).keys()
 
 

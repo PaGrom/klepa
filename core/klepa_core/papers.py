@@ -137,7 +137,7 @@ def bring_back(conn: sqlite3.Connection, evidence_id: str) -> None:
     )
     conn.execute(
         "UPDATE reading SET state = 'queued', attempts = 0, uncounted = 0, not_before = 0, host_message_id = NULL, "
-        "error = NULL, started_at = NULL, ended_at = NULL WHERE evidence_id = ? AND state = 'cancelled'",
+        "error = NULL, started_at = NULL, ended_at = NULL WHERE evidence_id = ? AND state IN ('cancelled', 'failed')",
         (evidence_id,),
     )
 
@@ -146,7 +146,9 @@ def erase(conn: sqlite3.Connection, evidence_id: str) -> None:
     """What was made of it; its file is gone. The row stays, so that a mail's file kept once more is a new record."""
     for table in ROWS:
         conn.execute(f"DELETE FROM {table} WHERE evidence_id = ?", (evidence_id,))
-    conn.execute("UPDATE evidence SET incoming_path = NULL, original_name = NULL WHERE id = ?", (evidence_id,))
+    conn.execute(
+        "UPDATE evidence SET incoming_path = NULL, original_name = NULL, disk_name = NULL WHERE id = ?", (evidence_id,)
+    )
     conn.execute(
         "UPDATE mail_paper SET shown = '', subject = '', sum = NULL, due_on = NULL, payees = NULL "
         "WHERE evidence_id = ?",

@@ -256,10 +256,43 @@ async def test_an_account_read_only_after_the_question(bench):
     bench.conn.execute("INSERT INTO mail_payee VALUES ('owner', ?, ?, 1, 1)", (SENDER, OLD))
     row = await bench.bill(None)
     bench.time += 600
-    assert "I found no account" in bench.asks()[0]
+    assert "account" not in bench.asks()[0]  # nobody knows yet
     bench.read(row, WORDS.replace(OLD, NEW))
     _, second = bench.asks(51)
     assert "not the one from before" in second
+
+
+@pytest.mark.parametrize("unread", [
+    "INSERT INTO scan_page(evidence_id, page) VALUES (?, 2)",  # its reading failed, or is not queued yet
+    "UPDATE job SET note = 'cut off' WHERE evidence_id = ?",
+    "UPDATE job SET state = 'failed' WHERE evidence_id = ?",
+])  # fmt: skip
+async def test_one_read_in_part_is_never_of_a_series(bench, unread):
+    """What was not read may name another account."""
+    bench.conn.execute("INSERT INTO mail_payee VALUES ('owner', ?, ?, 1, 1)", (SENDER, OLD))
+    row = await bench.bill()
+    bench.jobs.add(row["id"], "pdf")
+    bench.conn.execute("UPDATE job SET state = 'done'")
+    bench.conn.execute(unread, (row["id"],))
+    assert bench.asks() == []
+    bench.time += 600
+    [asked] = bench.asks()
+    assert "Are you expecting it?" in asked
+    assert "account" not in asked
+    assert bench.conn.execute("SELECT settled_at FROM mail_paper").fetchone()[0] is None
+
+
+async def test_a_stop_before_the_second_question_loses_no_warning(bench, monkeypatch):
+    bench.conn.execute("INSERT INTO mail_payee VALUES ('owner', ?, ?, 1, 1)", (SENDER, OLD))
+    row = await bench.bill(None)
+    bench.time += 600
+    bench.asks()
+    bench.read(row, WORDS.replace(OLD, NEW))
+    with monkeypatch.context() as patch:
+        patch.setattr(bench.whose.bills, "_send", lambda *_: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            bench.whose.bills.step()
+    assert "not the one from before" in bench.asks(51)[1]
 
 
 async def test_one_of_a_series_read_only_after_the_question(bench):
@@ -432,6 +465,9 @@ async def test_one_put_away_while_it_was_read_is_read_when_it_is_back(bench):
     assert bench.press("back")
     assert bench.conn.execute("SELECT state FROM job").fetchone()[0] == "queued"
     assert bench.record(row)["state"] == "stored"
+    bench.conn.execute("UPDATE job SET state = 'cancelled'")  # Core stopped right after they brought it back
+    bench.whose.bills.step()
+    assert bench.conn.execute("SELECT state FROM job").fetchone()[0] == "queued"
 
 
 async def test_a_day_later_it_is_gone(bench, monkeypatch):
@@ -553,7 +589,7 @@ def desk(fb, core_db, tmp_path):  # noqa: F811
 
 
 HELD_ASKS = (
-    "A paper from the mail has something to pay in it: contract \u201cTicket\u201d by 28 December\n"
+    "A paper from the mail has something in it to pay or to do by a day: contract \u201cTicket\u201d by 28 December\n"
     f"From: {SENDER}\n\nShall I remind you of it?"
 )
 
@@ -583,6 +619,22 @@ async def test_a_contract_that_bills_is_held_and_asked_about_once(desk):
     desk.begins()
     assert desk.does("plan", **RENT)["status"] == "planned"
     assert desk.record(row)["space_id"] == "personal:owner"
+
+
+async def test_a_thing_to_do_by_a_day_is_held_though_the_model_names_no_kind(desk):
+    """What is left out makes it due, as a bill is."""
+    await desk.contract()
+    desk.held("plan", text="Pay the invoice 499 EUR", date="2026-12-28")
+    assert desk.items() == []
+
+
+async def test_what_a_filing_calls_a_thing_leads_nowhere(desk):
+    await desk.contract()
+    desk.does("plan", text="Visit, see www.pay.example or call +49 30 1234567", date="2026-12-28", kind="event")
+    [text] = desk.items()
+    assert text.startswith("Visit")
+    assert "pay.example" not in text
+    assert "1234567" not in text
 
 
 async def test_do_not_remind_keeps_the_contract(desk):

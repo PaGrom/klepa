@@ -671,6 +671,7 @@ def _keeps_words(caller: Caller) -> None:
 
 def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     _asks_first(box, caller)
+    params = _unfollowed(box, caller, params, "title")
     recordings: list[tools.Recording | None] = []  # #1032: said once the matter is written
     answer = _matter_written(box, caller, params, recordings)
     for one in recordings:
@@ -1781,7 +1782,7 @@ def _to_be_paid(box: ToolBox, params: dict[str, Any]) -> bool:
     if params.get("kind") == "due" or params.get("nudge") or params.get("period") is not None:
         return True
     if "id" not in params:
-        return False
+        return "kind" not in params and matters.default_kind(bool(params.get("todo", True)), "document") == "due"
     item = _ident(params["id"], "i")
     bill = box.conn.execute(
         "SELECT 1 FROM item i WHERE i.id = ? AND (i.kind = 'due' OR i.nudge = 1 "
@@ -1791,8 +1792,17 @@ def _to_be_paid(box: ToolBox, params: dict[str, Any]) -> bool:
     return bill is not None
 
 
+def _unfollowed(box: ToolBox, caller: Caller, params: dict[str, Any], name: str) -> dict[str, Any]:
+    """What a filing calls a thing goes into Klepa's messages and reminders: after a paper of a mail with no link and
+    no number to call."""
+    if name not in params or not _files_a_mail(box, caller):
+        return params
+    return params | {name: whose.unfollowed(str(params[name]))}
+
+
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     _asks_first(box, caller, params)
+    params = _unfollowed(box, caller, params, "text")
     before = one_space.item_there(box, caller, params.get("id"))
     answer = _planned(box, caller, params)
     if _has_a_guess(answer.get("item", {})):
