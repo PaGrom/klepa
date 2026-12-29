@@ -80,8 +80,10 @@ def papers(own: Own, person: str, today: date, zone: ZoneInfo) -> list[Remark]:
     found = []
     for row in own.facts(person, "f.field_kind LIKE 'date:%'"):
         day, name = _ends(row, today), own.name(row)
-        seen = None if day is None or name is None else own.fact(person, row)
-        if seen is not None and not seen.own and not seen.kept:
+        if day is None or name is None or (seen := own.fact(person, row)) is None or seen.own:
+            continue
+        # of a paper's fact only its name is shown: "valid until", as another fact may say too, gives nothing away
+        if not (own.kept(person, name) if row["source_kind"] == "record" else seen.kept):
             said = datetime.fromtimestamp(float(row["created_at"]), zone).date()
             found.append(Remark("fact", str(row["key"]), f"{name} runs out on {day}", said, kind_of=PAPER))
     return found

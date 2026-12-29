@@ -177,6 +177,9 @@ def test_a_paper_that_runs_out_stands_there_by_its_name_and_day(home):
     home.conn.execute("UPDATE fact SET space_id = 'personal:member' WHERE key = ?", (kept,))
     assert [there.key for there in papers(home.own, "owner", TODAY, ZONE)] == [f"fact:{key}"]
     assert [there.key for there in papers(home.own, "member", TODAY, ZONE)] == [f"fact:{key}"]
+    home.fact("I have lost the passport", person="member", space="personal")
+    assert papers(home.own, "member", TODAY, ZONE) == []  # its name would tell what they keep
+    assert [there.key for there in papers(home.own, "owner", TODAY, ZONE)] == [f"fact:{key}"]
 
 
 def test_a_day_somebody_told_makes_their_own_words_a_paper_that_runs_out(home):
