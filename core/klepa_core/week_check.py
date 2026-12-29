@@ -14,7 +14,7 @@ from datetime import date, timedelta
 
 from .knowledge import normalize
 from .locale import common_words, day_glue, day_joins, little_words, month_words, weekday_numbers, weekday_words
-from .rounds.own import _bare, _said_as
+from .rounds.own import bare, said_as
 
 WEEK_CHARS, MONTH_CHARS, MUST_CHARS = 700, 1200, 80  # a summary's length, and for each thing past the fifth
 FEW_MUSTS = 5
@@ -179,8 +179,8 @@ def has_trace(text: str, thing: str) -> bool:
     small = little_words() | day_glue() | month_words().keys() | weekday_words()
     words = {word for word in _WORD.findall(normalize(thing)) if len(word) > 2 and word.isalpha()} - small
     wanted = words - common_words() or words
-    there = {_bare(word) for word in _WORD.findall(normalize(text))}
-    return not wanted or any(_said_as(_bare(word), one) for word in wanted for one in there)
+    there = {bare(word) for word in _WORD.findall(normalize(text))}
+    return not wanted or any(said_as(bare(word), one) for word in wanted for one in there)
 
 
 # ---- what nobody listed ----------------------------------------------------------------------------------------------

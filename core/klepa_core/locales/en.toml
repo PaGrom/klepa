@@ -741,6 +741,17 @@ units = [
     "km", "kg", "m", "miles", "kcal", "steps",
     "years",
 ]
+# what a sum is counted in, and what a street is called; "-" before one: the end of a word. A question of a look around
+# holds neither a sum nor a street with its number (#638)
+money = [
+    "eur", "euro", "euros", "usd", "dollar", "dollars", "buck", "bucks", "gbp", "pound", "pounds", "quid", "chf",
+    "franc", "francs", "cent", "cents",
+]
+streets = [
+    "street", "st", "road", "rd", "avenue", "ave", "lane", "drive", "boulevard", "blvd", "square", "crescent", "terrace",
+    "rue", "via", "viale", "calle", "rua",
+    "-strasse", "-straße", "-str", "-gasse", "-platz", "-weg", "-allee", "-straat", "-laan",
+]
 # how a paper says that its day comes back (#1046)
 repeats = [
     "every month", "each month", "every calendar month", "each calendar month", "every year", "each year",

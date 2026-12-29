@@ -59,6 +59,11 @@ def _numbers(text: str) -> dict[str, bool]:
     return found
 
 
+def names_money(text: str) -> bool:
+    """The text has a number written like money."""
+    return any(_numbers(text).values())
+
+
 def sum_in(text: str, given: str) -> bool:
     """`given` is one sum of money and nothing else, and the text has its number."""
     [*numbers] = _numbers(given).items()

@@ -766,6 +766,15 @@ units = [
     "km", "kg", "m", "metara", "koraka", "км", "кг", "метара",
     "godina", "godine", "година",
 ]
+# what a sum is counted in, and what a street is called (#638)
+money = [
+    "evra", "evro", "din", "dinar", "dinara", "dolar", "dolara", "franak", "franaka", "евра", "евро", "дин", "динар",
+    "динара", "долар", "долара", "франака",
+]
+streets = [
+    "ulica", "ulici", "ulice", "ul", "bulevar", "bulevaru", "bul", "trg", "trgu", "sokak", "sokaku", "kej", "keju",
+    "улица", "улици", "улице", "ул", "булевар", "булевару", "бул", "трг", "тргу", "сокак", "кеј", "кеју",
+]
 # how a paper says that its day comes back (#1046)
 repeats = [
     "svaki mesec", "svakog meseca", "svake godine", "svakog kvartala", "сваки месец", "сваког месеца",

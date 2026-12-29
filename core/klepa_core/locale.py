@@ -888,6 +888,8 @@ class Locale:
     figures: tuple[str, ...] = ()  # #1031: the figures as words
     saying: tuple[str, ...] = ()  # #1031: words of a wish to forget that name nothing
     units: tuple[str, ...] = ()  # #1031: what a sum or a measure is counted in
+    money: tuple[str, ...] = ()  # #638: a sum alone
+    streets: tuple[str, ...] = ()  # #638: what a street is called; "-gasse": the end of a word
     day_glue: tuple[str, ...] = ()  # #943: small words that stand before a day or an hour
     weekdays: tuple[tuple[str, ...], ...] = ()  # and more forms of each weekday from Monday, the short ones too
     today: tuple[str, ...] = ()  # #1209: a day by where it stands
@@ -1047,6 +1049,18 @@ def unit_words() -> frozenset[str]:
 
 
 @functools.cache
+def money_words() -> frozenset[str]:
+    """#638: every locale's names of what a sum is counted in."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).money)
+
+
+@functools.cache
+def street_words() -> frozenset[str]:
+    """#638: every locale's words for a street; one with "-" before it is the end of a word."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).streets)
+
+
+@functools.cache
 def day_parts() -> frozenset[str]:
     """#781: every locale's words for a time of the day, a phrase as one."""
     return frozenset(words for code in available_locales() for words in load_locale(code).day_parts)
@@ -1175,8 +1189,9 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     repeats = (raw.get("common") or {}).get("repeats") or []
     if not isinstance(repeats, list) or not all(is_text(word) and word == word.lower() for word in repeats):
         raise fail("common.repeats must be a list of lower-case words")
-    secrets, units, at, locks, figures, saying = (
-        (raw.get("common") or {}).get(key) or [] for key in ("secrets", "units", "at", "locks", "figures", "saying")
+    secrets, units, at, locks, figures, saying, money, streets = (
+        (raw.get("common") or {}).get(key) or []
+        for key in ("secrets", "units", "at", "locks", "figures", "saying", "money", "streets")
     )
     for key, some in (
         ("secrets", secrets),
@@ -1185,6 +1200,8 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         ("locks", locks),
         ("figures", figures),
         ("saying", saying),
+        ("money", money),
+        ("streets", streets),
     ):
         if not isinstance(some, list) or not all(is_text(word) and word == word.lower() for word in some):
             raise fail(f"common.{key} must be a list of lower-case words")
@@ -1289,6 +1306,8 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         repeats=tuple(repeats),
         secrets=tuple(secrets),
         units=tuple(units),
+        money=tuple(money),
+        streets=tuple(streets),
         at=tuple(at),
         locks=tuple(locks),
         figures=tuple(figures),

@@ -63,12 +63,12 @@ def _words(text: str) -> tuple[set[str], set[str]]:
     return words - none - everyday, everyday
 
 
-def _bare(word: str) -> str:
+def bare(word: str) -> str:
     """Without the marks that people leave out when they type ("skoli" for "školi")."""
     return fold(word) if has_cyrillic(word) else plain(word)
 
 
-def _said_as(word: str, one: str) -> bool:
+def said_as(word: str, one: str) -> bool:
     """The same word in another form. Only the ending may differ, and the less the shorter the word is: "con" is not
     "contract", for a stranger's word must not become a member's by three letters."""
     if word == one or any(ch.isdigit() for ch in word):
@@ -87,10 +87,10 @@ def stands_in(text: str, said: str, names: str = "") -> bool:
     said would carry a stranger's whole sentence."""
     telling, everyday = _words(text)
     named, small = _words(said)
-    there = {_bare(one) for one in named | set(_WORD.findall(normalize(names)))}
-    if not telling or not all(any(_said_as(_bare(word), one) for one in there) for word in telling):
+    there = {bare(one) for one in named | set(_WORD.findall(normalize(names)))}
+    if not telling or not all(any(said_as(bare(word), one) for one in there) for word in telling):
         return False
-    return sum(not any(_said_as(_bare(word), _bare(one)) for one in small) for word in everyday) <= len(telling)
+    return sum(not any(said_as(bare(word), bare(one)) for one in small) for word in everyday) <= len(telling)
 
 
 class Own:
