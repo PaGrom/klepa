@@ -1,0 +1,14 @@
+# Days on which only something small and old fits (#638). Invented.
+language = "ru"
+group = "small"
+home = "Лейпциг"
+
+[[day]]
+name = "ru_curtain_hook"
+want = "small"
+tags = ["first"]
+remarks = true
+laid = [
+    { key = "cleaning", plan = "большая уборка", on = 3, at = "10:00" },
+    { key = "hook", old = "Крючок в прихожей надо бы когда-нибудь перевесить повыше.", ago = 110 },
+]

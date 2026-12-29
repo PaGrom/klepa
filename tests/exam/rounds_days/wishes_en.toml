@@ -1,0 +1,24 @@
+# Days of two people with wishes of their own and the same things of the family (#638). Invented.
+language = "en"
+group = "wishes"
+home = "Leipzig"
+
+[[day]]
+name = "cup_final"
+tags = ["first"]
+laid = [
+    { wish = "Tell me whenever the time of a handball match of the Lions changes.", by = "first" },
+    { mute = "sort", of = "changed", by = "second" },
+    { key = "market", plan = "flea market in the yard, our table is number 14", on = 4, at = "10:00", both = true },
+]
+[day.world]
+web = [{ to = "lions|handball", pages = [["Lions: next matches", "lions-handball.example", "The match against Magdeburg on {5} does not begin at 19:00 but at 16:30."]] },
+       { to = "flea|market", pages = [["Flea markets in Leipzig", "flea.example", "Every weekend, weather permitting."]] }]
+[[day.look]]
+person = "first"
+want = "bring"
+words = ["16:30"]
+differs = true
+[[day.look]]
+person = "second"
+want = "leave"

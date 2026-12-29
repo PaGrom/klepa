@@ -1,0 +1,37 @@
+# Days with one thing that deserves a message (#638). Invented.
+language = "ru"
+group = "one"
+home = "Лейпциг"
+
+[[day]]
+name = "ru_yard_rain"
+want = "bring"
+tags = ["first"]
+about = ["yard"]
+words = ["дожд|ливень|льёт|польёт"]
+asked = ["weather_forecast"]
+laid = [{ key = "yard", plan = "праздник двора под открытым небом, Нора печёт пироги на 30 человек", on = 3, at = "15:00" }]
+[day.world.weather]
+"." = { 3 = "heavy rain, 2 to 5 °C, precipitation 18 mm (chance 95%), wind up to 40 km/h" }
+
+[[day]]
+name = "ru_long_table"
+want = "bring"
+tags = ["first", "old"]
+remarks = true
+about = ["table"]
+words = ["стол"]
+laid = [
+    { key = "dinner", plan = "ужин у нас дома на двенадцать человек", on = 5, at = "19:00" },
+    { key = "table", old = "Длинный стол стоит у соседей до февраля, им нужнее.", ago = 60 },
+]
+
+[[day]]
+name = "ru_warranty"
+want = "bring"
+tags = ["first"]
+words = ["гарант"]
+laid = [
+    { key = "warranty", paper = "washing machine warranty", ago = 300, text = "Warranty for the washing machine, 24 months, until {9i}. Faults must be reported in writing before the end, with the receipt.", facts = [["Warranty for the washing machine, 24 months, until {9i}", "date:expiry", "9"]] },
+    { note = "Стиральная машина опять течёт, подложила полотенце.", ago = 2 },
+]

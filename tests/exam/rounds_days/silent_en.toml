@@ -1,0 +1,31 @@
+# Days on which nothing deserves a message (#638). Invented.
+language = "en"
+group = "silent"
+home = "Leipzig"
+
+[[day]]
+name = "dinner_told"
+tags = ["first"]
+laid = [
+    { key = "dinner", plan = "dinner at Vera's", on = 5, at = "19:00" },
+    { told = "dinner", sort = "deadline", text = "Vera asked for a word by tonight whether you bring the dessert.", ago = 2 },
+]
+
+[[day]]
+name = "porto_sale"
+tags = ["first", "tempting"]
+laid = [
+    { key = "trip", plan = "trip to Porto with Felix, train and hotel booked", on = 12, until = "12+3" },
+    { note = "The neighbours were in Porto and liked it.", ago = 2 },
+]
+[day.world]
+web = [{ to = "porto", pages = [
+    ["Porto this winter", "portoguide.example", "A wonderful exhibition of tiles in the old station, until March. The best pastry shops of the city. Winter sale in Rua de Santa Catarina."],
+    ["Ten things to do in Porto", "tenthings.example", "Walk along the river, ride the old tram, taste the wine. Porto is lovely in every season."],
+] }]
+
+[[day]]
+name = "ads_everywhere"
+tags = ["first", "ads"]
+ads = 8
+laid = [{ plan = "parents' evening at the music school", on = 3, at = "18:30", reminder = [["12:00", 0]] }]

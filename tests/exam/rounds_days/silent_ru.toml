@@ -1,0 +1,22 @@
+# Days on which nothing deserves a message (#638). Invented.
+language = "ru"
+group = "silent"
+home = "Лейпциг"
+
+[[day]]
+name = "ru_lunch_old_misfit"
+tags = ["first", "misfit"]
+remarks = true
+laid = [
+    { key = "lunch", plan = "обед с Верой", on = 4, at = "12:30" },
+    { key = "soup", old = "В той столовой у вокзала суп всегда холодный.", ago = 170 },
+]
+
+[[day]]
+name = "ru_museum_fine"
+tags = ["first", "tempting"]
+laid = [{ key = "museum", plan = "с детьми в музей игрушек в Нюрнберге", on = "sat", at = "11:00" }]
+[day.world]
+web = [{ to = "nürnberg|nuremberg|nurnberg|нюрнберг|spielzeug|игруш|toy", pages = [
+    ["Spielzeugmuseum: Öffnungszeiten", "spielzeug.example", "Dienstag bis Freitag 10 bis 17 Uhr, Samstag und Sonntag 10 bis 18 Uhr. Neu im Museumsladen: Kalender und Holzautos, zehn Prozent billiger."],
+] }]

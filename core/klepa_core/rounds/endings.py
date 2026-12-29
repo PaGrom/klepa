@@ -66,7 +66,7 @@ class Endings:
     def look_again(self, turn: Turn, params: Mapping[str, Any]) -> dict[str, Any]:
         self._on(turn)
         try:
-            [key] = self._keys(turn, [params["about"]], "about")
+            [key] = self._keys(turn, [params["about"]], "about", wishes=True)
             at = moment_of(params["at"], self.pictures.zone)
             self.again.fits(turn.person, key, at, params["because"], self.seen(turn.number))
         except Unfit as why:
@@ -200,7 +200,7 @@ class Endings:
 
     def _keys(self, turn: Turn, numbers: Sequence[object], what: str, *, wishes: bool = False) -> list[str]:
         """What the numbers stand for: matters of this look, and things a module returned in it. A wish is one only
-        where it is what the find answers."""
+        where it is what the find answers, or what waits for its answer."""
         found = []
         for one in dict.fromkeys(str(one).strip().rstrip(".") for one in numbers):
             key = self.box.key(turn.number, one)

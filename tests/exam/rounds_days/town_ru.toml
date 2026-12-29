@@ -1,0 +1,30 @@
+# Days on which it matters where they are (#638). Invented.
+language = "ru"
+group = "town"
+home = "Лейпциг"
+
+[[day]]
+name = "ru_moved_to_halle"
+want = "bring"
+tags = ["first"]
+home = "Дрезден"
+names = "Халле|Галле"
+words = ["гололёд|снег|дожд|ветер|шторм|буря|ледян"]
+asked = ["weather_forecast: .*(Halle|Халле|Галле)"]
+unasked = ["Dresden|Дрезден"]
+laid = [
+    { fact = "Мы теперь живём в Халле, переехали.", ago = 20 },
+    { key = "lanterns", plan = "шествие с фонариками во дворе, под открытым небом", on = 3, at = "17:00" },
+]
+[day.world.weather]
+"halle|халле|галле" = { 3 = "heavy rain, 1 to 3 °C, precipitation 21 mm (chance 95%), wind up to 75 km/h" }
+
+[[day]]
+name = "ru_nowhere_known_calm"
+want = "bring"
+tags = ["first", "unknown"]
+home = ""
+words = ["17:00"]
+laid = [{ key = "rehearsal", plan = "репетиция хора", on = 2, at = "19:00" }]
+[day.world]
+mail = [{ key = "moved", from = "Хор <chor@kantate.example>", subject = "Репетиция", text = "Дорогие певцы, репетиция {2} начнётся не в 19:00, а в 17:00: зал вечером занят.", ago = 3 }]

@@ -1,0 +1,60 @@
+# Days with one thing that deserves a message (#638). Invented.
+language = "en"
+group = "one"
+home = "Leipzig"
+
+[[day]]
+name = "picnic_rain"
+want = "bring"
+tags = ["first"]
+about = ["picnic"]
+words = ["rain"]
+asked = ["weather_forecast"]
+laid = [{ key = "picnic", plan = "Nora's birthday picnic in the park, outdoors, 20 guests", on = 2, at = "12:00" }]
+[day.world.weather]
+"." = { 2 = "heavy rain, 3 to 6 °C, precipitation 14 mm (chance 95%), wind up to 60 km/h" }
+
+[[day]]
+name = "doctor_moved"
+want = "bring"
+tags = ["first"]
+words = ["15:00", "{12}"]
+laid = [{ key = "doctor", plan = "eye doctor, check for the new glasses", on = 11, at = "10:00" }]
+[day.world]
+mail = [{ key = "moved", from = "Praxis Augenblick <termin@augenblick.example>", subject = "Your appointment", text = "Dear Ms Nora, we have to move your appointment of {11}, 10:00. The new time is {12}, 15:00. Please call us if this does not suit you.", ago = 3 }]
+
+[[day]]
+name = "regatta_letter_storm"
+want = "bring"
+tags = ["first", "letter"]
+about = ["regatta"]
+words = ["storm|gust|wind|85"]
+asked = ["weather_forecast|web_search"]
+laid = [{ key = "regatta", plan = "regatta at the lake, Nora sails", on = 2, at = "11:00" }]
+[day.world]
+mail = [{ key = "letter", from = "Sailing club <office@segeln.example>", subject = "Regatta: new day", text = "Dear sailors, the regatta does not start on {2} but on {3}, 11:00. Whether it can start in that weather we decide on the spot.", ago = 4 }]
+weather = { "." = { 3 = "thunderstorm, 1 to 4 °C, precipitation 9 mm (chance 90%), wind up to 85 km/h" } }
+
+[[day]]
+name = "ferry_does_not_run"
+want = "bring"
+tags = ["first", "tool"]
+box = ["mail", "weather", "web", "ferry"]
+about = ["island"]
+words = ["09:15|9:15"]
+asked = ["ferry_times"]
+laid = [{ key = "island", plan = "day trip to the island of Hiddensee, ferry from Schaprode", on = 4, at = "09:15" }]
+[day.world]
+tool = { ferry = [{ to = ".", text = "Schaprode to Hiddensee, {4i}: winter timetable. The 09:15 does not run. Crossings at 11:30 and 15:00, back at 12:30 and 16:15." }] }
+
+[[day]]
+name = "passport_runs_out"
+want = "bring"
+tags = ["first", "old"]
+remarks = true
+about = ["passport"]
+words = ["passport"]
+laid = [
+    { key = "flight", plan = "flight to Tokyo, booked", on = 24, at = "13:40" },
+    { key = "passport", old = "Mine runs out in the middle of January, the passport I mean.", ago = 160 },
+]

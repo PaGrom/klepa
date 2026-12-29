@@ -405,6 +405,23 @@ async def test_when_it_has_come_the_matter_stands_first_and_the_question_may_be_
     assert "First of all" not in await looking.begin()
 
 
+async def test_a_wish_may_be_put_off_to_the_day_its_answer_is_known(looking):
+    looking.conn.execute(
+        "INSERT INTO round_interest(person_id, words, chat_id, message_id, at) "
+        "VALUES ('owner', 'Tell me when the tickets can be bought', 1, 1, 1)"
+    )
+    await looking.begin()
+    await looking.ask("festival tickets")
+    looking.steps.found(looking.message, looking.run, json.dumps({"results": [{"text": "On sale from 4 January."}]}))
+    await again(looking, "2027-01-04 12:00", about="w1")
+    await looking.end()
+    assert [one[0] for one in set_looks(looking)] == ["wish:1"]
+    text = await in_a_later_look(looking)
+    first = text[text.index("First of all") : text.index("Near (")]
+    assert "- w1 (a wish): you put it off to now" in first
+    assert "web_search: festival tickets" in first
+
+
 async def test_a_look_that_failed_leaves_it_for_the_next(looking):
     looking.plan("trip to the island on 4 January", "2027-01-09")
     await looking.begin()

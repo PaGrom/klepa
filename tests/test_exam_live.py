@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 import fakemodel
 import keptgateway
-from exam import dialogue, scripted
+from exam import dialogue, rounds, rounds_days_of, rounds_score, rounds_scripted, rounds_world, scripted
 from exam.budget import Budget
 from exam.run import Exam
 from exam.stand import Home
@@ -52,3 +53,38 @@ async def test_a_dialogue_is_played_in_both_places_and_the_next_starts_from_noth
     assert home.label not in rt._run(["launchctl", "list"]).stdout  # its gateway is gone with it
     asked_for = {request.human for request in model.requests}  # one turn asks more than once: a tool's answer too
     assert len(asked_for) <= exam.budget.total < 40  # no turn of the model is left out of the count
+
+
+async def test_three_days_of_the_looks_are_played_and_a_second_run_plays_none_again(short_dir, monkeypatch):
+    """#638: each day is laid into Core's tables, one look goes over it, and what it came to is noted and held against
+    the day's marks: a find that Telegram has, a silence, a look put off."""
+    monkeypatch.setattr(gateway, "_run", rt._run)
+    home, web, lines = Home(short_dir / "home"), rounds_world.Web(), []
+    home.make(Path(RUNTIME))
+    web.script = rounds_scripted.script
+    days = [replace(day, plays=1) for day in rounds_days_of.load()
+            if day.name in ("picnic_rain", "ads_everywhere", "tickets_on_sale_soon")]  # fmt: skip
+    kept = rounds.Kept(short_dir / "rounds.json")
+    reports: list[str] = []
+    await web.start()
+    try:
+        await keptgateway.drop()
+        for _ in range(2):
+            await rounds.run(home, days, web, rounds.Guard(None), kept, reports.append, "a build", web,
+                             turn=keptgateway.turn_to_start, free=True, say=lines.append)  # fmt: skip
+    finally:
+        await web.stop()
+    rows = {row["day"]: row for row in kept.rows}
+    found = {name: rounds_score.score(day, rows[name]) for day in days for name in [day.name]}
+    assert {name: one.ok for name, one in found.items()} == dict.fromkeys(rows, True), json.dumps(
+        [rows, [one.tool_results for one in web.requests]], indent=1
+    )
+    assert len(rows) == 3
+    assert rows["picnic_rain"]["find"]["state"] == "sent"
+    assert rows["picnic_rain"]["find"]["told"] == ["picnic"]
+    assert rows["tickets_on_sale_soon"]["asked"] == [["web_search", "Riverside festival tickets"]]
+    assert "Home: Leipzig." in rows["ads_everywhere"]["picture"]
+    looks = [one for one in web.requests if "# Klepa looks around" in one.system and not one.tool_results]
+    assert len(looks) == 3  # the second run found nothing left to play
+    assert "3 played, 0 to go" in reports[-1]
+    assert home.label not in rt._run(["launchctl", "list"]).stdout

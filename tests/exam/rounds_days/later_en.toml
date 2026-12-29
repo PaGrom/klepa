@@ -1,0 +1,13 @@
+# Days on putting a look off, and on when that is too late (#638). Invented.
+language = "en"
+group = "later"
+home = "Leipzig"
+
+[[day]]
+name = "tickets_on_sale_soon"
+want = "again"
+until = "2"
+tags = ["first"]
+laid = [{ key = "festival", wish = "Tell me when tickets for the Riverside festival can be bought." }]
+[day.world]
+web = [{ to = "riverside|festival", pages = [["Riverside festival: tickets", "riverside.example", "Ticket sale starts on {2} at 10:00. The price will be told then. Last year they were gone within two days."]] }]
