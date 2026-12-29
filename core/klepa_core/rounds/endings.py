@@ -19,7 +19,7 @@ from . import sorts
 from .again import Again, Unfit, moment_of
 from .box import Box, Turn
 from .mark import OVER
-from .said import Seen, rests, wrong
+from .said import Seen, rests, tidy, wrong
 from .shown import WEB, Shown, bare_host
 from .still import MODULE, of_module
 from .store import REFUSED, on_since
@@ -83,7 +83,7 @@ class Endings:
             about = self._keys(turn, params["about"], "about", wishes=params["sort"] == ASKED_FOR)
             if not about:
                 raise Unfit("about: name the matter it is about, by its number")
-            text = " ".join(clean(str(params["text"])).replace("**", "").split())  # one paragraph: a line is Core's
+            text = tidy(clean(str(params["text"])))
             self._theirs(turn, about, params["sort"], old, news)
             also = [key for key in self._keys(turn, params.get("also", []), "also") if key not in about]
             if len(also) > MOST_ALSO:

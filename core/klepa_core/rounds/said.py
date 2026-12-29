@@ -15,7 +15,7 @@ from datetime import date, timedelta
 
 from ..host.websearch import unhidden
 from ..kept import names_day
-from ..locale import available_locales, day_glue, day_joins, load_locale, money_words
+from ..locale import available_locales, day_glue, day_joins, figure_words, load_locale, money_words
 from ..payments import numbers_at, written_numbers
 from ..week_check import days_in, strange_times, strange_words, times_at, times_in, weekdays_in
 
@@ -24,8 +24,10 @@ _WORD = re.compile(r"\w+")
 _HOUR = re.compile(r"(?<![\d.,:])([01]?\d|2[0-3])(?:[.h]([0-5]\d))?(?![.,:]?\d)")
 _POINTED = re.compile(r"(\d{1,2})\.([0-5]\d)")
 _FIGURES = re.compile(r"\d+")
+_FORGOTTEN = re.compile(r"(?<=[^\W\d_])\.(?=([^\W\d_])[^\W\d_]*)")
+_MARK = re.compile(r"^\s*[a-z]?\d+\. ", re.MULTILINE)  # a matter's number in the picture
 _CONTACT = re.compile(  # what Telegram makes a press of, or a person reads as an address
-    r"://\S*|(?<!\w)@\w+|(?<![\w/])/[^\W\d_]\w*|[^\s.,;:!?()\"]*[^\W_]\.[^\W\d_]{2,}\S*"
+    r"://\S*|(?<!\w)@\w+|(?<![\w/$€£₽₴%])/[a-z]\w*|[^\s.,;:!?()\"]*[^\W_]\.[^\W\d_]{2,}\S*"
     r"|\w+\s+\.\s*[^\W\d_]{2,}|\w+\s*[\[({]\s*(?:\.|dot|at)\s*[\])}]\s*\w+|\w+\s+dot\s+\w+",
     re.IGNORECASE,
 )
@@ -56,11 +58,28 @@ class Seen:
 
     @functools.cached_property
     def numbers(self) -> set[str]:
-        """However each is written, and its figures alone."""
-        return {*written_numbers(self.text), *(str(int(one)) for one in _FIGURES.findall(self.text))}
+        """However each is written, its figures alone, and how many days it is to each day that was named."""
+        away = {str(abs((day - self.today).days)) for day in self.days}
+        return {*written_numbers(self.text), *(str(int(one)) for one in _FIGURES.findall(self.text)), *away}
+
+    @functools.cached_property
+    def sums(self) -> set[str]:
+        """What may be one: written as money, or a number that is none of a day, a time or a matter."""
+        money = {
+            number for start, end, number, sure in numbers_at(self.text) if sure or _counts_money(self.text, start, end)
+        }
+        rest = _MARK.sub(" ", _blank(self.text, _days_and_times(self.text, self.today)))
+        return money | set(written_numbers(rest))
 
     def has(self, day: date) -> bool:
         return day in self.days or names_day(self.text, day)
+
+
+def tidy(text: str) -> str:
+    """One paragraph, for a line below it is Core's; and the space that was forgotten behind a full stop, without which
+    two sentences would be read as a link. Latin letters keep theirs: "museum.Example" is one."""
+    text = " ".join(text.replace("**", "").split())
+    return _FORGOTTEN.sub(lambda stop: ". " if stop[1].isupper() and not stop[1].isascii() else ".", text)
 
 
 def wrong(text: str, seen: Seen) -> str | None:
@@ -70,7 +89,7 @@ def wrong(text: str, seen: Seen) -> str | None:
     if len(text) > MOST_CHARS:
         return f"text: at most {MOST_CHARS} characters, it has {len(text)}"
     text = _folded(text)
-    checks = (_cores, _links, _days, _times, _numbers, _sums)
+    checks = (_cores, _links, _days, _times, _numbers, _words)
     return next((why for check in checks if (why := check(text, seen)) is not None), None)
 
 
@@ -144,17 +163,23 @@ def _times(text: str, seen: Seen) -> str | None:
 
 
 def _numbers(text: str, seen: Seen) -> str | None:
-    """Every number but those of the days and times, which have checks of their own."""
-    spans = [(start, end) for start, end, _ in days_in(text, seen.today)] + times_at(text)
+    """Every number but those of the days and times, which have checks of their own. A sum is held against less: a day
+    of the month or the number of a matter is no sum."""
+    spans = _days_and_times(text, seen.today)
     text = _blank(text, spans)
     strange, spans = [], []
-    for start, end, number, _ in numbers_at(text):
+    for start, end, number, money in numbers_at(text):
         time = _POINTED.fullmatch(text, start, end)
-        if number not in seen.numbers and not (time and f"{int(time[1]):02d}:{time[2]}" in seen.times):
+        known = seen.sums if money or _counts_money(text, start, end) else seen.numbers
+        if number not in known and not (time and f"{int(time[1]):02d}:{time[2]}" in seen.times):
             strange.append(text[start:end])
         spans.append((start, end))
     strange += [one for one in _FIGURES.findall(_blank(text, spans)) if str(int(one)) not in seen.numbers]
     return f"text: a number that stands in nothing you were shown: {', '.join(strange)}" if strange else None
+
+
+def _days_and_times(text: str, today: date) -> list[tuple[int, int]]:
+    return [(start, end) for start, end, _ in days_in(text, today)] + times_at(text)
 
 
 def _blank(text: str, spans: list[tuple[int, int]]) -> str:
@@ -169,10 +194,21 @@ def _currency() -> re.Pattern[str]:
     return re.compile(rf"(?<!\w)(?:{words})(?!\w)", re.IGNORECASE)
 
 
-def _sums(text: str, seen: Seen) -> str | None:
-    """A sum in figures is a number as every other. One written out cannot be compared."""
-    for found in _currency().finditer(text):
-        before, after = text[: found.start()].rstrip(" ."), text[found.end() :].lstrip(" .")
-        if not (before[-1:].isdigit() or after[:1].isdigit() or _currency().search(before, max(len(before) - 12, 0))):
-            return f"text: a sum stands in figures, as you read it: {found[0]}"
-    return None
+def _counts_money(text: str, start: int, end: int) -> bool:
+    """A currency's word stands beside this number."""
+    after = _currency().match(text, end + len(text[end:]) - len(text[end:].lstrip()))
+    return after is not None or any(found.end() == len(text[:start].rstrip()) for found in _currency().finditer(text))
+
+
+@functools.cache
+def _figure_words() -> str:
+    return "|".join(sorted(map(re.escape, figure_words()), key=len, reverse=True))
+
+
+def _words(text: str, seen: Seen) -> str | None:
+    """A sum or a number to call that is written out cannot be compared. Only what begins like one of the ten figures is
+    known as a number here."""
+    sums = re.compile(rf"(?<!\w)(?:{_figure_words()})\w*\s+{_currency().pattern}", re.IGNORECASE)
+    calls = re.compile(rf"(?<!\w)(?:(?:{_figure_words()})(?:[\s,-]+|(?!\w))){{5}}", re.IGNORECASE)
+    found = sums.search(text) or calls.search(text)
+    return None if found is None else f"text: a number stands in figures, as you read it: {found[0].strip()}"

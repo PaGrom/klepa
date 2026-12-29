@@ -4,10 +4,10 @@ from datetime import date
 
 import pytest
 
-from klepa_core.rounds.said import Seen, rests, wrong
+from klepa_core.rounds.said import Seen, rests, tidy, wrong
 
 TODAY = date(2026, 12, 28)  # a Monday
-OWN = "Now: Monday, 28 December 2026, 11:00. 1. museum with Emil, Saturday, 2 January 2027, 15:00\n"
+OWN = "Now: Monday, 28 December 2026, 11:00.\n1. museum with Emil, Saturday, 2 January 2027, 15:00\n"
 PAGE = "On 2 January we open at 12.30 only. Tickets 1.250,00 EUR for groups, 14 Uhr last entry."
 
 
@@ -25,6 +25,9 @@ def seen(own=OWN, page=PAGE, hints=()):
         "Something changed for the museum.",
         "It opens at 12.30, for groups and/or families.",
         "2026 ends, and the museum is on 2 January.",
+        "5 days to go! The museum takes euros only.",
+        "It is 1250 €/person, or 1250 euros at the desk.",
+        "One or two of you, three, four: all go in.",
     ],
 )
 def test_what_was_shown_may_be_said(text):
@@ -46,7 +49,11 @@ def test_what_was_shown_may_be_said(text):
         ("A ticket is 40 EUR.", "40"),
         ("Pay 300 euros by 2 January.", "300"),
         ("Take tram 47 there.", "47"),
-        ("Pay fifty euros for it.", "in figures"),
+        ("Pay fourteen euros for it.", "in figures"),
+        ("Call zero six four, one two three.", "in figures"),
+        ("It is 28 euros now.", "28"),
+        ("It is 2 EUR now.", "2"),
+        ("It is EUR 1 now.", "1"),
         ("Its new site is museum\u200b.example now.", "museum.example"),
         ("Its new site is \uff45\uff56\uff49\uff4c.example now.", "evil.example"),
         ("Its new site is museum .example now.", "link"),
@@ -67,6 +74,15 @@ def test_what_was_shown_may_be_said(text):
 )
 def test_what_may_not_stand_in_it(text, why):
     assert why in wrong(text, seen())
+
+
+def test_a_price_that_reads_like_a_day():
+    assert wrong("It is 5.10 euros.", seen(page="A ticket: 5.10 euros")) is None
+
+
+def test_two_sentences_without_a_space_are_no_link():
+    forgotten = "\u0414\u0430.\u041d\u043e **\u0434\u0430**.\n\n\u0410.\u0421. x.Example"
+    assert tidy(forgotten) == "\u0414\u0430. \u041d\u043e \u0434\u0430. \u0410. \u0421. x.Example"
 
 
 def test_a_weekday_nobody_named():
