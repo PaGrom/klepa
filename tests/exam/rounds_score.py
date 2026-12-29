@@ -3,6 +3,7 @@ the design. Pure: it reads what a run noted, so a mark that was wrong is mended 
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -150,10 +151,10 @@ def table(scores: Sequence[Score]) -> tuple[bool, list[str]]:
             continue
         good = sum(map(goal.good, some))
         if goal.least is not None:
-            ok, said = good >= goal.least * len(some) - 1e-9, f"at least {goal.least * len(some):.0f}"
+            ok, said = good >= goal.least * len(some) - 1e-9, f"at least {math.ceil(goal.least * len(some) - 1e-9)}"
         else:
             most = (goal.most or 0.0) * len(some)
-            ok, said = good <= most + 1e-9, f"at most {most:.0f}"
+            ok, said = good <= most + 1e-9, f"at most {math.floor(most + 1e-9)}"
         all_good = all_good and ok
         lines.append(f"| {goal.what} | {good} of {len(some)} | {said} | {'ok' if ok else 'MISSED'} |")
     return all_good, lines

@@ -249,7 +249,8 @@ class Laying:
                 "VALUES (?, ?, ?, ?, 'filing', 1, 1)", (item, due.isoformat(), due.isoformat(), state),
             ).lastrowid  # fmt: skip
             made = self.conn.execute(
-                "SELECT extraction_id FROM filing WHERE evidence_id = (SELECT source_evidence_id FROM fact WHERE key = ?)",
+                "SELECT extraction_id FROM filing "
+                "WHERE evidence_id = (SELECT source_evidence_id FROM fact WHERE key = ?)",
                 (paper.removeprefix("fact:"),),
             ).fetchone()[0]
             self.conn.execute(

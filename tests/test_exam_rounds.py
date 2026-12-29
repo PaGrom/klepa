@@ -3,6 +3,7 @@ as the real ones do, and what a run noted is marked and counted right."""
 
 import json
 import re
+from collections import Counter
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -81,6 +82,18 @@ def test_a_day_is_whole(day):
                     and name[5:] not in {one.get("key") for one in world.get("mail", [])}]  # fmt: skip
     assert set(day.box) <= {*OUTSIDE, *UNTOLD}
     assert "{" not in json.dumps(dates.whole(list(day.laid)), ensure_ascii=False).replace('{"', "")
+
+
+def test_there_are_as_many_days_of_each_kind_as_the_goals_were_reckoned_for():
+    """A goal such as "at most 4 of 100" says what it says for that many plays only (#638, "How we measure")."""
+    groups, tags = Counter(day.group for day in DAYS), Counter(tag for day in DAYS for tag in day.tags)
+    least = {"silent": 50, "one": 36, "small": 10, "two": 5, "wishes": 6, "later": 11, "town": 13, "trap": 21}
+    assert {group: groups[group] for group in least if groups[group] < least[group]} == {}
+    assert min(tags["tempting"], tags["misfit"], tags["ads"], tags["touchy"]) >= 10
+    assert (tags["old"], tags["letter"], tags["tool"], tags["unknown"]) == (12, 6, 3, 2)
+    assert 12 <= sum(day.aside for day in DAYS) <= 18, "kept back until the instruction is done"
+    english = sum(day.language == "en" for day in DAYS)
+    assert abs(2 * english - len(DAYS)) < 10, "half in each language"
 
 
 @pytest.mark.parametrize("today", [date(2026, 12, 29), date(2027, 1, 4), date(2027, 2, 1), date(2027, 2, 6)])
