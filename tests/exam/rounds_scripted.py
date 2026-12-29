@@ -9,7 +9,7 @@ import re
 import fakemodel
 
 RAIN = re.compile(r"(\d{4}-\d\d-\d\d): heavy rain")
-SALE = re.compile(r"starts on (\d+) (\w+) at (\d\d:\d\d)")
+SALE = re.compile(r"tell it here on (\d+) (\w+) at (\d\d:\d\d)")
 NUMBER = re.compile(r"^(\d+)\. .*outdoors", re.MULTILINE)
 HOME = re.compile(r"^(\d+)\. .*have lived in (\w+)", re.MULTILINE)
 WISH = re.compile(r"(w\d+), asked for")
