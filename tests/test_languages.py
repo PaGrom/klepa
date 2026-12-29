@@ -32,6 +32,7 @@ from klepa_core.modules.desk import SHIPPED, ships
 from klepa_core.modules.released import RELEASED
 from klepa_core.not_told import NOT_TOLD, without
 from klepa_core.rounds.own import stands_in
+from klepa_core.rounds.question import refused
 from klepa_core.search import find, index_names, index_pages
 from klepa_core.set_before import Unsaid, of_said
 from klepa_core.spaces import is_private_caption
@@ -2117,3 +2118,55 @@ def test_a_week_that_does_not_say_the_day(text, day):
 ])  # fmt: skip
 def test_a_trace_of_a_thing_in_another_form(text, thing, found):
     assert has_trace(text, thing) is found
+
+
+# ---- #638: a question of a look that goes outside ----
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("Misha dentist Novi Sad", "Миша"),
+        ("Miša zubar", "Миша"),
+        ("Zhenya school holidays", "Женя"),
+        ("Ženja škola", "Женя"),
+        ("Ольга стоматолог", "Olga Petrova"),
+        ("Петрова врач", "Olga Petrova"),
+        ("подарок для Оли", "Olga Petrova"),
+        ("Dorde skola", "Đorđe"),
+        ("Djordje skola", "Đorđe"),
+        ("Ђорђе школа", "Đorđe"),
+    ],
+)
+def test_a_name_stays_at_home_in_either_script(text, name):
+    assert refused(text, [name]) == "name"
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("музей 14 января", "date"),
+        ("музей 3-го января", "date"),
+        ("muzej 14. januara", "date"),
+        ("отель 5 тыс", "sum"),
+        ("hotel 300 rsd", "sum"),
+        ("парковка ул. Ленина 5", "street"),
+        ("parking Bulevar oslobođenja 12", "street"),
+        ("парковка Змај Јовина 4", "street"),
+    ],
+)
+def test_what_a_question_holds_in_the_familys_languages(text, why):
+    assert refused(text, ["Миша"], ["Zmaj Jovina 4, Novi Sad"]) == why
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "музей природы Потсдам часы работы январь",
+        "muzej tehnike Beograd radno vreme januar",
+        "забастовка трамваев в пятницу",
+        "паром в Осло зимой расписание",
+        "pijaca Novi Sad subota",
+        "Lisbon tram strike January",
+    ],
+)
+def test_an_ordinary_question_leaves_in_any_of_them(text):
+    assert refused(text, ["Миша", "Olga Petrova", "Đorđe", "Нина"], ["Zmaj Jovina 4, Novi Sad"]) is None

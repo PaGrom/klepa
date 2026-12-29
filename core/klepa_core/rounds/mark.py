@@ -7,8 +7,8 @@ for word.
 
 The mark is set when Core allows a call, never when its answer comes back, so an answer that nobody reported leaves
 nothing open. A reading marks at once. A question marks from the model's next step on, for all the questions of one step
-were written before any answer. The step comes with each call, signed by the plugin; a call that has none, or a lower
-one than a call before it, counts as made after the mark.
+were written before any answer. The step comes with each call, signed by the plugin, and the first is 1; a call that
+has none, or a lower one than a call before it, counts as made after the mark.
 """
 
 from __future__ import annotations
@@ -38,8 +38,8 @@ CHOOSE = (
 
 
 class Marks:
-    """`people`: the names of everybody Klepa knows, as far as this person may; None while that is not known. `spent`:
-    how much outside text a run has read, by its id."""
+    """`people`: the names of everybody Klepa knows, as far as this person may; None while that is not known.
+    `addresses`: those it knows, the same way. `spent`: how much outside text a run has read, by its id."""
 
     def __init__(
         self,
@@ -47,9 +47,11 @@ class Marks:
         people: Callable[[str], Collection[str] | None],
         spent: Callable[[str], int],
         *,
+        addresses: Callable[[str], Collection[str]] = lambda person: (),
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.conn, self.people, self.spent, self.clock = conn, people, spent, clock
+        self.addresses = addresses
         self._highest: dict[int, int] = {}  # the last step of each look that is on, in its present attempt
 
     def _row(self, number: int) -> sqlite3.Row:
@@ -78,7 +80,7 @@ class Marks:
     # ---- the mark ----------------------------------------------------------------------------------------------------
     def _after(self, row: sqlite3.Row, step: int | None) -> bool:
         """Whether this call may have been written with something in view that is not the family's own."""
-        if step is None or step < self._highest.get(int(row["id"]), 0):
+        if not step or step < self._highest.get(int(row["id"]), 0):
             return True
         return row["marked_at"] is not None and (row["marked_step"] is None or step > int(row["marked_step"]))
 
@@ -132,7 +134,8 @@ class Marks:
         people = self.people(person)
         if people is None:
             return "unknown"
-        return next((why for part in parts if (why := refused(part, people, field=fields)) is not None), None)
+        homes = self.addresses(person)
+        return next((why for part in parts if (why := refused(part, people, homes, field=fields)) is not None), None)
 
     def asked(self, number: int, step: int | None, tool: str, words: str) -> None:
         """The question leaves. What comes back is a stranger's."""

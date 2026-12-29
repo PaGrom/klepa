@@ -101,7 +101,7 @@ from .recurrence import in_quiet_hours
 from .reminders import Reminders
 from .rounds import store as rounds_store
 from .rounds.around import Arounds
-from .rounds.box import Box, known_people
+from .rounds.box import Box, known_addresses, known_people
 from .rounds.clean import Clean
 from .rounds.clock import LIMIT_CALL_SECONDS, Limit
 from .rounds.look import Look
@@ -1228,7 +1228,8 @@ def _rounds(
     def boot() -> str | None:
         return adapter.boots.boot_id
 
-    marks = Marks(conn, people, ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir).run_bytes)
+    spent = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir).run_bytes
+    marks = Marks(conn, people, spent, addresses=functools.partial(known_addresses, conn))
     clean = Clean(
         conn,
         marks,

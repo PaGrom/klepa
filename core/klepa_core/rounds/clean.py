@@ -30,7 +30,6 @@ from .store import on_since
 SECONDS = 45.0  # the plugin gives a tool up after 55
 MOST = 3
 TRIES = 3
-LINE_CHARS = 600
 
 INSTRUCTION = f"""\
 # Klepa asks outside

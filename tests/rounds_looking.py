@@ -15,7 +15,7 @@ from klepa_core.host.round_tools import ROUND_TOOLS
 from klepa_core.host.tools import ToolBox, ToolRefused, signature
 from klepa_core.host.turns import TurnRegistry
 from klepa_core.host.websearch import WebSearches
-from klepa_core.rounds.box import Box, known_people
+from klepa_core.rounds.box import Box, known_addresses, known_people
 from klepa_core.rounds.clean import Clean
 from klepa_core.rounds.look import Look
 from klepa_core.rounds.mark import Marks
@@ -48,7 +48,8 @@ class Looking(Home):
         self.pictures = Pictures(self.own, self.days, self.week, ZONE, town="Potsdam", clock=self.clock)
         self.when = When(self.own, self.days, ZONE, self.limit, self.events, clock=self.clock)
         self.pick = Picking(self.pictures, self.when.words, self.events, clock=self.clock)
-        self.marks = Marks(self.conn, self.known, self.modules.store.run_bytes, clock=self.clock)
+        self.marks = Marks(self.conn, self.known, self.modules.store.run_bytes, clock=self.clock,
+                           addresses=lambda person: known_addresses(self.conn, person))  # fmt: skip
         self.launched, self.deleted, self.paused, self.up = [], [], False, True
         self.clean = Clean(
             self.conn, self.marks, self.pictures, self.queue, self.launch_clean, self.delete_clean, self.tidy,

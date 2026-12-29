@@ -77,5 +77,19 @@ def test_what_hides_a_letter_or_a_digit_hides_nothing():
     assert refused("open \uff11\uff14 January", PEOPLE) == "date"
 
 
+HOME = ["Zmaj Jovina 4, Novi Sad"]
+
+
+@pytest.mark.parametrize("text", ["parking Zmaj Jovina 4", "taxi jovine 4 station"])
+def test_an_address_the_family_has_is_known_without_the_word_street(text):
+    assert refused(text, PEOPLE) is None
+    assert refused(text, PEOPLE, HOME) == "street"
+
+
+@pytest.mark.parametrize("text", ["parking Novi Sad", "concert Novi Sad January 2027", "parking Zmaj Jovina", "bus 4"])
+def test_a_word_or_the_number_of_it_alone_is_no_address(text):
+    assert refused(text, PEOPLE, HOME) is None
+
+
 def test_each_reason_says_what_to_do_instead():
     assert all("Ask" in text for text in REASONS.values())

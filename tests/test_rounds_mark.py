@@ -2,6 +2,7 @@
 
 import pytest
 
+from klepa_core.modules.store import SEARCH_BYTES
 from klepa_core.rounds import mark
 from rounds_looking import looking as looking  # the fixture
 
@@ -76,7 +77,7 @@ async def test_a_question_that_came_first_has_gone_already(looking):
     assert await looking.ask(f"{HARBOUR} too", step=1) == mark.CHOOSE
 
 
-@pytest.mark.parametrize("step", [None, 2])
+@pytest.mark.parametrize("step", [None, 0, 2])
 async def test_a_call_without_its_step_or_with_an_earlier_one_counts_as_after_the_mark(looking, step):
     await looking.begin()
     await looking.call("matters", 3)
@@ -160,6 +161,27 @@ async def test_outside_text_has_its_most(looking):
     looking.conn.execute("UPDATE round SET bytes = ?", (mark.BYTES,))
     assert await looking.refused("module", tool="demo_look", args='{"place": "x"}') == mark.ENOUGH_TEXT
     assert await looking.ask(HARBOUR) == mark.ENOUGH_TEXT
+
+
+async def test_a_gateway_that_counts_no_steps_leaves_no_question_open(looking):
+    """Every call is signed with 0 when the host names the model's requests in another way."""
+    await looking.begin()
+    assert await looking.ask(HARBOUR, step=0) == mark.CHOOSE
+    assert looking.questions() == [("web_search", None, "refused", "mark")]
+
+
+async def test_what_searches_found_counts_as_outside_text(looking):
+    await looking.begin()
+    before = looking.marks.left(looking.round)
+    assert await looking.ask(HARBOUR) is None
+    assert before - looking.marks.left(looking.round) == SEARCH_BYTES
+
+
+async def test_an_address_the_family_has_stays_at_home_without_the_word_street(looking):
+    looking.fact("Our flat is at Zmaj Jovina 4", kind="address", value="Zmaj Jovina 4")
+    await looking.begin()
+    assert "street with a number" in await looking.ask("parking Jovina 4")
+    assert await looking.ask("parking Jovina market") is None
 
 
 async def test_after_its_five_minutes_a_look_may_do_nothing(looking):

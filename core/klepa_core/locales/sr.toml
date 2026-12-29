@@ -768,7 +768,7 @@ units = [
 ]
 # what a sum is counted in, and what a street is called (#638)
 money = [
-    "evra", "evro", "din", "dinar", "dinara", "dolar", "dolara", "franak", "franaka", "евра", "евро", "дин", "динар",
+    "rsd", "evra", "evro", "din", "dinar", "dinara", "dolar", "dolara", "franak", "franaka", "евра", "евро", "дин", "динар",
     "динара", "долар", "долара", "франака",
 ]
 streets = [

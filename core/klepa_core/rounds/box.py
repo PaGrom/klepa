@@ -337,3 +337,13 @@ def known_people(conn: sqlite3.Connection, person: str, names: Collection[str]) 
         (*visible_spaces(person), *visible_spaces(person)),
     )
     return {*names, *(str(row[0]) for row in rows if row[0])}
+
+
+def known_addresses(conn: sqlite3.Connection, person: str) -> set[str]:
+    """Those that stand in a fact this person may see."""
+    rows = conn.execute(
+        "SELECT field_value FROM fact WHERE field_kind LIKE 'address%' AND field_value IS NOT NULL "
+        "AND superseded_by IS NULL AND space_id IN (?, ?)",
+        visible_spaces(person),
+    )
+    return {str(row[0]) for row in rows}
