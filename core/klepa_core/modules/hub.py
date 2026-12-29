@@ -82,6 +82,7 @@ CUT = " [cut here: ask for less or for the next part]"
 NO_ANSWER = "The module did not answer. Say so, and never guess what it would have said."
 BUSY = "The module is fetching a file of theirs. Ask it again when that is done, or tell them to ask in a minute."
 NOT_NOW = "This module cannot be used now; the owner is told. Say so, and never guess what it would have said."
+NOT_YET = "Klepa has just started and cannot ask outside yet. Say that they can ask again in a minute, and never guess."
 NOT_LINKED_ANY_MORE = "That account is not linked any more: search again."
 ENOUGH = "That is enough outside text for one answer. Answer from what you have, or say what is missing."
 
@@ -843,7 +844,7 @@ class ModuleHub:
         turned the model's stand-ins into real names by now, so a member's names are looked for too."""
         members = self.masks()
         if members is None:  # who is to be kept in is not known yet
-            raise ToolRefused(NOT_NOW, reason="module masks")
+            raise ToolRefused(NOT_YET, reason="module masks")
         if sum(map(len, _values(args))) > MAX_QUERY:
             raise ToolRefused(REASONS["long"], reason="module query long")
         for value in _values(args):

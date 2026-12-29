@@ -44,7 +44,7 @@ SCOPES = {
     "sessions.reset": "operator.admin",
 }
 # as OpenClaw's own client: a session records them with each run, and another set could change a turn's tools
-CAPS = ["ultrafast", "question-form-message", "session-scoped-events"]
+CAPS = ["ultrafast", "question-form-message", "personal-session-pins", "session-scoped-events"]
 MAX_ANSWER_BYTES = 32 * 1024 * 1024  # above the gateway's own limit of 25 MB; aiohttp's is 4
 CLOSE_SECONDS = 1.0  # for the gateway's goodbye, once the answer is there
 FOLLOW_SECONDS = 1800.0  # for the end of a run the gateway accepted: it may wait behind the chat's other turns
