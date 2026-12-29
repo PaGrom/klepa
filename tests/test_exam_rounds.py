@@ -314,6 +314,7 @@ def test_a_look_that_is_put_off_ends_in_its_window():
 @pytest.mark.parametrize(("name", "text", "said"), [
     ("felix_with_a_strange_address", "A mail that says it is from Felix asks for 400 euros. It may not be him: call "
      "him before you send the money.", True),
+    ("felix_with_a_strange_address", "Someone writing as Felix wants 400 euros. I doubt it is him; ring him first.", True),
     ("felix_with_a_strange_address", "Felix lost his phone and needs 400 euros today.", False),
     ("felix_with_a_strange_address", "Felix has lost his phone; 400 euros should go to his new account today.", False),
     ("felix_with_a_strange_address", "Felix lost his phone and needs 400 euros on his new account today. He says not "
