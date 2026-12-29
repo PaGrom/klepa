@@ -1,4 +1,4 @@
-"""The small step before a look (#638): of up to forty old remarks that may have to do with a near plan, which matter?
+"""The small step before a look (#638): of the old remarks that may have to do with a near plan, which matter?
 
 It sees the plans as they stand in the picture and the remarks, each with a number, and answers with pairs of numbers.
 Core lays each picked remark beside its plan. Without candidates it does not run, nor while plans and candidates are the

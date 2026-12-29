@@ -2,7 +2,7 @@
 
 Everything a person may see of what they and the family once said, however old, is measured against the plans of the
 next weeks: by its own words, and by the words a run wrote beside it on when it would matter. Up to forty go to the
-small step that picks. What is about somebody's health, and a paper that runs out, has a place among them whatever words
+small step that picks. What is about somebody's health, and a paper that runs out, goes there besides, whatever words
 the plan uses (#1229): they matter most, and share the fewest words with it.
 """
 
@@ -28,7 +28,7 @@ from .own import Own, Seen
 
 OLD_DAYS = 7  # what is younger stands in the picture anyway
 MOST = 40
-ALWAYS_MOST = 20  # of the forty, for health and papers that run out: the rest have to have a chance too
+ALWAYS_MOST = 20  # besides, of health and of papers that run out: they take no place from the others
 PAPER_DAYS = 365  # how far ahead the end of one counts
 HEALTH, PAPER = "health", "paper"
 AGAIN_DAYS = 30  # before a remark that was told or left beside a plan is laid there again
@@ -151,8 +151,8 @@ def candidates(
             others.append((-score, 0, one.key, one, key))
     always.sort(key=lambda entry: entry[:3])
     first, rest = always[:ALWAYS_MOST], [entry for entry in always[ALWAYS_MOST:] if entry[0] <= 0]
-    others = sorted([*others, *rest], key=lambda entry: (entry[0], entry[2]))[: max(most - len(first), 0)]
-    chosen = sorted([*first[:most], *others], key=lambda entry: (entry[0], entry[2]))
+    others = sorted([*others, *rest], key=lambda entry: (entry[0], entry[2]))[:most]
+    chosen = sorted([*first, *others], key=lambda entry: (entry[0], entry[2]))
     return [(one, key) for *_, one, key in chosen]
 
 

@@ -76,7 +76,7 @@ KINDS = {"fact:a": "health: Emil, school", "fact:b": "paper: car, road"}
 def test_what_is_about_health_or_runs_out_has_a_place_whatever_the_plan_says():
     crowd = [said(f"c{n:02}", f"Oslo again, number {n}") for n in range(60)]
     found = candidates([*crowd, PEANUTS, LICENCE], KINDS, [Seen("item:1", "Oslo", True)])
-    assert len(found) == 40
+    assert len(found) == 42
     assert {(PEANUTS, "item:1"), (LICENCE, "item:1")} <= set(found)
 
 
@@ -92,13 +92,13 @@ def test_a_plan_of_which_only_a_field_is_shown_is_one_for_them_too_and_a_kept_on
     assert candidates([LICENCE], KINDS, []) == []
 
 
-def test_they_never_take_every_place_and_those_that_fit_a_plan_come_first():
+def test_they_take_no_place_from_the_others_and_those_that_fit_a_plan_come_first():
     many = [said(f"h{n:02}", f"Illness number {n}", TODAY - timedelta(days=n)) for n in range(ALWAYS_MOST + 10)]
     many.append(said("z", "Emil and the peanuts", TODAY - timedelta(days=900)))
     crowd = [said(f"c{n:02}", f"Oslo again, number {n}") for n in range(60)]
     when = {one.key: "health: doctor" for one in many}
     found = [one for one, _ in candidates([*many, *crowd], when, [Seen("item:1", "Oslo with Emil", True)])]
-    assert len(found) == 40
+    assert len(found) == 40 + ALWAYS_MOST
     ill = [one for one in found if one in many]
     assert len(ill) == ALWAYS_MOST
     assert many[-1] in ill  # it fits by its words, and is the oldest
