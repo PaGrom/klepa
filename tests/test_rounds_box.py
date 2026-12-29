@@ -89,7 +89,7 @@ async def test_no_other_tool_of_cores_answers_a_look(looking):
     await looking.begin()
     others = {tool.name for tool in TOOLS} - look.LOOK_TOOLS - {*LINK_TOOLS}
     assert {"remember", "forget", "remind", "new_matter"} & others
-    for name in [*sorted(others), "pick", "when_it_matters", "questions"]:
+    for name in [*sorted(others), "places", "pick", "when_it_matters", "questions"]:
         assert "this step may only call" in await looking.refused(name)
     assert looking.row()["calls"] == 0
 
@@ -307,7 +307,7 @@ async def test_nothing_of_a_looks_reading_is_the_persons_own_session(looking):
 
 def test_the_two_lists_of_tools_are_what_a_look_may_call():
     assert set(look.LOOK_TOOLS) <= {*rounds.TOOLS, *rounds.BOX}
-    assert set(rounds.TOOLS) - set(look.LOOK_TOOLS) == {"pick", "when_it_matters", "questions"}
+    assert set(rounds.TOOLS) - set(look.LOOK_TOOLS) == {"places", "pick", "when_it_matters", "questions"}
 
 
 async def test_the_mode_is_on_for_who_turned_it_on(looking):

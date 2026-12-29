@@ -67,6 +67,7 @@ class Picking:
     ) -> None:
         self.conn: sqlite3.Connection = pictures.conn
         self.pictures, self.words, self.events, self.clock = pictures, words, events, clock
+        pictures.places.words = words  # which remark speaks of a home stands beside it too
         self._refused: set[int] = set()  # the rounds whose answer named a number that is not there
 
     # ---- what it is shown --------------------------------------------------------------------------------------------

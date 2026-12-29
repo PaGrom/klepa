@@ -115,7 +115,7 @@ Optional (#638). Klepa's [looking around by herself](architecture.md#the-rounds)
 
 | Key | Default | Meaning |
 |---|---|---|
-| `town` | none | Where the family lives, 40 characters at most. Such a look may name it in a question to the web or to a module, for "is the museum open" finds nothing without a town. Without it she asks without one. |
+| `town` | none | Where the family lives, 40 characters at most. A look around may name it in a question to the web or to a module, for "is the museum open" finds nothing without a town. It need not be set: Klepa goes by what the family told her or its papers say, and for the days of a trip by the town of the trip. What somebody says of their home goes before this line, and this line before a paper. |
 
 ## `[schedule]`
 

@@ -146,6 +146,7 @@ async def test_a_small_step_may_ask_nothing_either(looking, kind):
     looking.plan("trip to Lisbon", "2027-01-14")
     looking.fact("Some day I want to hear fado live in Lisbon", days_ago=60)
     if kind == "pick":
+        looking.pictures.places.next = lambda served: None  # the step before it: test_rounds_places
         looking.conn.execute("INSERT INTO round(person_id, slot, state, queued_at) VALUES ('owner', 'a', 'queued', 1)")
     else:
         looking.now[0] = at("2026-12-29 04:35")

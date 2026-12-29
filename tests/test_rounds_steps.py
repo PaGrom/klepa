@@ -29,6 +29,7 @@ class Work(Home):
         self.pictures = Pictures(self.own, self.days, self.week, ZONE, clock=self.clock)
         self.when = When(self.own, self.days, ZONE, self.limit, events, clock=self.clock)
         self.pick = Picking(self.pictures, self.when.words, events, clock=self.clock)
+        self.pictures.places.next = lambda served: None  # the step before it: test_rounds_places
         self.steps = Steps(self.pick, self.when)
         self.queue = HostQueue(self.conn, self.journal, self.cfg.members_by_telegram_id(), host_peers(HOST_KEY),
                                clock=self.clock)  # fmt: skip

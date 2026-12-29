@@ -14,7 +14,7 @@ RELEASED: dict[str, dict[str, str]] = {
         "cc9b9d6c7b429529a3ffd99fb3438ded0779ef9189e89f1add4e01b06542c6c7": "0.4.1",
         "7daac94f0af61a3658a6c016e0ae4c9cf2ea2d6db723c1900f336a3c43253ee0": "0.4.2",
         "0444a3e5ebb3a0a604e5657fcea2cb4b43b8b845ebbb9f3bc375de9a2eb1f25e": "0.4.3",
-        "b4aed56fea0c0194d3d19a67b7076eb45d17cd0bf936757e36ee2f40f854cae7": "0.5.0",
+        "590a6d803ae7b0853e5976e21045f7539f3d8db388d60333881793e1d3966981": "0.5.0",
     },
     "weather": {
         "39e76860d6a4fb63eb07abe8e99e3735caae58a910232ef5a026bde23c8f3140": "0.1.0",

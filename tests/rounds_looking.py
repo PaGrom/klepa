@@ -131,6 +131,38 @@ class Looking(Home):
         self.told = self.steps.told(self.message, self.run)
         return self.launches[-1][1]
 
+    async def step(self):
+        await self.reader.step()
+        for _ in range(20):
+            if self.reader.current is not None:
+                break
+            await asyncio.sleep(0.01)
+            await self.reader.step()
+        return self.reader.current
+
+    async def placed(self, lines, person="owner", *, ok=True, whole=True):
+        """A look of theirs is queued, and the step that knows where they are answers; what that step was shown, or None
+        when it was not needed. `whole`: the rest of that look goes by too, and it finds nothing."""
+        self.now[0] += 60  # after what they just wrote
+        self.number_of += 1
+        self.conn.execute(
+            "INSERT INTO round(person_id, slot, state, queued_at) VALUES (?, ?, 'queued', ?)",
+            (person, f"w{self.number_of}", self.now[0]),
+        )
+        current, shown = await self.step(), None
+        if current.kind == "places":
+            shown = self.launches[-1][1]
+            self.register(current.message_id, person)
+            if lines is not None:
+                await self.call("places", None, run=f"job-{current.message_id}", lines=lines)
+            self.reader.on_reply(current.message_id, ok, None)
+            current = await self.step()
+        while whole and current is not None:
+            self.reader.on_reply(current.message_id, True, None)
+            await self.reader.step()
+            current = self.reader.current
+        return shown
+
     async def end(self, ok=True, *, leave=True):
         """The run is over; she left nothing, unless she had said how it ends."""
         if ok and leave and self.row()["ending"] is None:

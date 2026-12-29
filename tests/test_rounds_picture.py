@@ -84,7 +84,7 @@ def home(core_db, tmp_path):
 def test_an_empty_day(home):
     made = home.make()
     assert (made.text, made.numbers) == (EMPTY, {})
-    assert "The person: Nora. The family lives in Leipzig." in home.make("member", town="Leipzig").text
+    assert "The person: Nora. Home: Leipzig." in home.make("member", town="Leipzig").text
 
 
 def test_a_matter_in_every_way_it_can_be_near(home):

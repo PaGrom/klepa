@@ -14,7 +14,7 @@ from rounds_looking import looking as looking  # the fixture
 async def test_a_look_is_given_the_picture_of_now_on_the_rounds_agent(looking):
     looking.plan("trip to Lisbon", "2027-01-14")
     text = await looking.begin()
-    assert text.startswith("Now: Monday, 28 December 2026, 11:00. The person: Tom. The family lives in Potsdam.")
+    assert text.startswith("Now: Monday, 28 December 2026, 11:00. The person: Tom. Home: Potsdam.")
     assert "\n1. trip to Lisbon, Thursday, 14 January 2027" in text
     assert looking.launches[-1][0] == f"agent:rounds:klepa-job:{looking.message}"
     row = looking.row()
@@ -38,7 +38,7 @@ async def test_a_look_that_ended_is_done_and_the_next_begins(looking):
 async def test_a_look_follows_its_picking_step(looking):
     looking.plan("trip to Lisbon with Nora", "2027-01-14")
     looking.fact("Some day I want to hear fado live in Lisbon", days_ago=60)
-    looking.conn.execute("INSERT INTO round(person_id, slot, state, queued_at) VALUES ('owner', 'a', 'queued', 1e10)")
+    await looking.placed("-", whole=False)
     await looking.reader.step()
     picking = looking.reader.current
     assert picking.kind == "pick"

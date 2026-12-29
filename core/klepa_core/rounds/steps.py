@@ -14,14 +14,14 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple, Protocol
 
 from ..host.tools import Caller
-from . import clean, mark, pick, when
+from . import clean, mark, pick, places, towns, when
 from .box import Turn
 from .look import LOOK_TOOLS, Look
 from .pick import Picking
 from .when import When
 
-PICK, LOOK, WHEN, CLEAN = "pick", "look", "when", "clean"
-KINDS = (PICK, LOOK, WHEN)  # the units of the reader
+PLACES, PICK, LOOK, WHEN, CLEAN = "places", "pick", "look", "when", "clean"
+KINDS = (PLACES, PICK, LOOK, WHEN)  # the units of the reader
 WHEN_SECONDS = 900.0
 
 
@@ -55,10 +55,12 @@ class Steps:
         self.conn: sqlite3.Connection = picking.conn
         self.look = look
         looks: dict[str, Step] = {} if look is None else {LOOK: look}
-        self.of_kind: dict[str, Step] = {PICK: picking, **looks, WHEN: words}
-        self.seconds = {PICK: pick.SECONDS, LOOK: mark.SECONDS, WHEN: WHEN_SECONDS}
-        self.tool = {PICK: "pick", WHEN: "when_it_matters", CLEAN: "questions"}
-        self._told = {PICK: pick.INSTRUCTION, WHEN: when.INSTRUCTION, CLEAN: clean.INSTRUCTION}
+        self.of_kind: dict[str, Step] = {PLACES: picking.pictures.places, PICK: picking, **looks, WHEN: words}
+        self.seconds = {PLACES: places.SECONDS, PICK: pick.SECONDS, LOOK: mark.SECONDS, WHEN: WHEN_SECONDS}
+        self.tool = {PLACES: "places", PICK: "pick", WHEN: "when_it_matters", CLEAN: "questions"}
+        self._told = {
+            PLACES: towns.INSTRUCTION, PICK: pick.INSTRUCTION, WHEN: when.INSTRUCTION, CLEAN: clean.INSTRUCTION,
+        }  # fmt: skip
 
     def next(self, served: Collection[str]) -> tuple[str, int, str] | None:
         """The kind, the unit and the person: somebody waits for a look, and nobody for the words. `served`: the people
@@ -74,7 +76,13 @@ class Steps:
             assert self.look is not None
             person = self.look.clean.person_of(message)
             return Unit(CLEAN, message, person or "", person is not None)
-        for kind, sql in (  # a round keeps the message of its picking until its look has one
+        for kind, sql in (
+            (
+                PLACES,
+                "SELECT id, person_id, 1 FROM round WHERE host_message_id = ? AND state = 'picking' "
+                "AND json_extract(picture, '$.places')",
+            ),
+            # a round keeps the message of its picking until its look has one
             (PICK, "SELECT id, person_id, state = 'picking' FROM round WHERE host_message_id = ? AND attempts = 0"),
             (LOOK, "SELECT id, person_id, state = 'running' FROM round WHERE host_message_id = ?"),
             (WHEN, "SELECT id, person_id, state = 'running' FROM when_run WHERE host_message_id = ?"),

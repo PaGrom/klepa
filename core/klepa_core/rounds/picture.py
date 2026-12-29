@@ -21,6 +21,7 @@ from ..week import Week
 from .near import Near, hints, lately, near
 from .old import OLD_DAYS, Remark
 from .own import Own
+from .places import Places
 from .still import of_module, seen_now
 
 MOST_TOKENS = 2500
@@ -60,6 +61,10 @@ def said_day(day: date) -> str:
     return f"{day:%A}, {day.day} {day:%B} {day.year}"
 
 
+def _from_to(since: date, until: date) -> str:
+    return said_day(since) if since == until else f"{said_day(since)} to {said_day(until)}"
+
+
 def _mark(key: str, prefix: str = "") -> str:
     """The place of a matter's number, which it gets when the picture is cut to its length."""
     return f"\x00{prefix}|{key}\x01"
@@ -67,7 +72,7 @@ def _mark(key: str, prefix: str = "") -> str:
 
 class Pictures:
     """`chats` and `names`: each member's Telegram id and what each is called. `town`: where the family lives, if it is
-    known."""
+    known from the config."""
 
     def __init__(
         self,
@@ -83,7 +88,8 @@ class Pictures:
         self.conn: sqlite3.Connection = own.conn
         self.chats: Mapping[str, int] = own.members
         self.names: Mapping[str, str] = own.names
-        self.zone, self.town, self.clock = zone, town, clock
+        self.zone, self.clock = zone, clock
+        self.places = Places(own, days, week, zone, town=town, clock=clock)
 
     def make(
         self, person: str, *, old: Sequence[tuple[Remark, str]] = (), news: Sequence[str] = (),
@@ -96,11 +102,15 @@ class Pictures:
         unsaid = self.own.unsaid(person)
         things = near(self.own, self.week, person, today, unsaid=unsaid)
         name = one_line(self.names[person], 40)
-        lives = f" The family lives in {one_line(self.town, 40)}." if self.town else ""
+        where = self.places.where(person)
+        lives = f" Home: {one_line(where.home, 40)}." if where.home else ""
         head = f"Now: {said_day(today)}, {now:%H:%M}. The person: {name}.{lives}"
+        away = [f"- {one.town}: {_from_to(one.since, one.until)}" for one in where.away]
+        away += [f"- not known where, so name no town: {_from_to(*days)}" for days in where.unclear]
         ahead = [f"- {one}: {why}" for key, why in first if (one := self._still(person, key, unsaid)) is not None]
         parts = [
             *([_Part("First of all", 0, ahead)] if ahead else []),
+            *([_Part("Away from home", 0, away)] if away else []),
             _Part("Near (number, matter)", 0, [near_line(one, today) for one in things]),
             _Part("Hints", 1, [
                 "- " + one.words.format(*(_mark(key) for key in one.keys))

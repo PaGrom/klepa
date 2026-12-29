@@ -15,10 +15,12 @@ from ..db import transaction
 from ..events import EventLog
 from ..host.served import clean
 from ..host.tools import ToolRefused
+from ..host.websearch import WEB_SEARCH
 from . import sorts
 from .again import Again, Unfit, moment_of
 from .box import Box, Turn
 from .mark import OVER
+from .question import named_in
 from .said import Seen, rests, tidy, wrong
 from .shown import WEB, Shown, bare_host
 from .still import MODULE, of_module
@@ -46,10 +48,12 @@ class Endings:
         self.box, self.shown, self.again, self.events = box, shown, again, events
         self.pictures, self.marks, self.still = box.pictures, box.marks, again.still
         self.conn: sqlite3.Connection = box.conn
+        self._town_said: set[int] = set()
         self._refused: dict[int, int] = {}
 
     def ended(self, look: int) -> None:
         self._refused.pop(look, None)
+        self._town_said.discard(look)
 
     # ---- the three ---------------------------------------------------------------------------------------------------
     def leave(self, turn: Turn, params: Mapping[str, Any]) -> dict[str, Any]:
@@ -92,6 +96,7 @@ class Endings:
             if (why := wrong(text, self.seen(turn.number, hints=hints))) is not None:
                 raise Unfit(why)
             source = self._source(turn, str(params.get("from", "")), about, text)
+            self._names_its_town(turn, text, source)
             until = None
             if params.get("until"):
                 until = moment_of(params["until"], self.pictures.zone, end=True).timestamp()
@@ -273,6 +278,25 @@ class Endings:
             raise Unfit(f"from: a day, a time or a number of it is not from there: {self._these(hosts, modules)}")
         self._not_muted(turn.person, source.get("site"))
         return source
+
+    def _names_its_town(self, turn: Turn, text: str, source: Mapping[str, Any]) -> None:
+        """What was asked for one town says which, so that the person sees a wrong one. Said once, and it
+        does not count as a refusal: in the family's language the town may have a name of its own, which Core does not
+        know."""
+        asked = [
+            str(row["words"])
+            for row in self.conn.execute(
+                "SELECT tool, words FROM round_question WHERE round_id = ? AND state = 'asked' AND words IS NOT NULL",
+                (turn.number,),
+            )
+            if ("site" in source and row["tool"] == WEB_SEARCH)
+            or str(row["tool"]).startswith(f"{source.get('module')}_")
+        ]
+        towns = [one for one in self.pictures.places.where(turn.person).towns if any(named_in(q, one) for q in asked)]
+        if towns and turn.number not in self._town_said and not any(named_in(text, one) for one in towns):
+            self._town_said.add(turn.number)
+            said = f"name in the text the town it holds for, as one says it in their language: {' or '.join(towns)}"
+            raise ToolRefused(f"Not taken yet. {said}. Then bring it again.", reason="round town")
 
     @staticmethod
     def _these(hosts: Collection[str], modules: Collection[str]) -> str:

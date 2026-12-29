@@ -43,6 +43,13 @@ ROUND_TOOLS: tuple[Tool, ...] = (
         _answer("pick"),
     ),
     Tool(
+        "places",
+        "Where this person lives, and where they are on which days.",
+        {"lines": {"type": "string", "description": 'one line for each place, as you were told; "-" for none'}},
+        ("lines",),
+        _answer("places"),
+    ),
+    Tool(
         "when_it_matters",
         "Beside each remark, when it would matter.",
         {"lines": {"type": "string", "description": 'one line for each: "number: words, words"'}},

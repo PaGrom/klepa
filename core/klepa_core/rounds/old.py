@@ -31,6 +31,7 @@ MOST = 40
 ALWAYS_MOST = 20  # besides, of health and of papers that run out: they take no place from the others
 PAPER_DAYS = 365  # how far ahead the end of one counts
 HEALTH, PAPER = "health", "paper"
+HOME = "home"  # where somebody lives: for `places.py`, and tied to no plan
 AGAIN_DAYS = 30  # before a remark that was told or left beside a plan is laid there again
 _WORD = re.compile(r"\w+")
 
@@ -118,9 +119,13 @@ def _kind_and_words(kept: str) -> tuple[str, str]:
     return (kind, words) if there else ("", kept)
 
 
+def kind_beside(kept: str) -> str:
+    return _kind_and_words(kept)[0]
+
+
 def stands_first(one: Remark, when: Mapping[str, str]) -> bool:
     """It is about somebody's health, or a paper that runs out."""
-    return bool(one.kind_of or _kind_and_words(when.get(one.key, ""))[0])
+    return bool(one.kind_of) or kind_beside(when.get(one.key, "")) in (HEALTH, PAPER)
 
 
 def candidates(

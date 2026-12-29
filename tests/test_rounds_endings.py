@@ -23,7 +23,7 @@ PAGE = json.dumps(
         ],
     }
 )
-FOUND = "On Saturday, 2 January the museum opens only at 12:30, its site says. Shall we go after lunch?"
+FOUND = "On Saturday, 2 January the museum in Potsdam opens only at 12:30, its site says. Shall we go after lunch?"
 LETTER = "77.352 | ferry@boats.example | The 15:10 of 14 January is cancelled"
 LETTERS = Answer(LETTER, error=False, items=("77.352",), things=({"id": "77.352", "from": "Ferry@boats.example"},))
 

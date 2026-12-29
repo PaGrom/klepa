@@ -288,7 +288,7 @@ class Look:
             assert self.hub is not None
             module, name = self.hub.for_round(turn.person, without(self.conn, turn.person))[tool]
             schema, described = module.tools[name]["schema"], self.hub.line(module, name)
-        questions = await self.clean.write(turn.number, turn.person, line, described, schema)
+        questions = await self.clean.write(turn.number, turn.person, key, line, described, schema)
         if not questions:
             raise ToolRefused(NOT_NOW, reason="round clean")
         for one in questions:

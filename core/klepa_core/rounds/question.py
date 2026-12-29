@@ -71,7 +71,7 @@ def _street() -> re.Pattern[str]:
     return re.compile(rf"{street}{name}[\s,]*{number}|{number}{name}[\s,]+{street}", re.IGNORECASE)
 
 
-def _heard(text: str) -> set[str]:
+def heard(text: str) -> set[str]:
     """Its words by their sound, one spelling for either script ("Djordje", "Dorde")."""
     return {word.replace("di", "d") for word in sounds(text)}
 
@@ -80,8 +80,8 @@ def _heard(text: str) -> set[str]:
 def _heard_as(word: str) -> frozenset[str]:
     """How a word of a name may sound in the other script: itself, and its cases of four letters or more, for among
     shorter ones too many words are alike."""
-    cases = {sound for form in bent(word) | bent(plain(word)) for sound in _heard(form) if len(sound) > 3}
-    return frozenset(cases | _heard(word))
+    cases = {sound for form in bent(word) | bent(plain(word)) for sound in heard(form) if len(sound) > 3}
+    return frozenset(cases | heard(word))
 
 
 def _names(text: str, people: Collection[str]) -> bool:
@@ -95,9 +95,19 @@ def _names(text: str, people: Collection[str]) -> bool:
     said = {bare(word) for word in _WORD.findall(text.casefold())}
     if any(said_as(word, one) for word in said for one in known) or any(called(text, name) for name in people):
         return True
-    others = _heard(" ".join(word for word in _WORD.findall(text.casefold()) if word not in common_words()))
-    return any(others & _heard_as(one) or any(_long(name) and said_as(word, name) for name in _heard(one)
+    others = heard(" ".join(word for word in _WORD.findall(text.casefold()) if word not in common_words()))
+    return any(others & _heard_as(one) or any(_long(name) and said_as(word, name) for name in heard(one)
                                               for word in others) for one in known)  # fmt: skip
+
+
+def named_in(text: str, name: str) -> bool:
+    """Whether every telling word of a town's name stands in the text, in any case and in either script."""
+    words, there = [word for word in _WORD.findall(name) if len(word) > 1], set(_WORD.findall(text))
+    plain_ones = common_words()  # "Nice" is a town only as it is written
+    return bool(words) and all(
+        word in there or (len(word) > 2 and word.casefold() not in plain_ones and _names(text, [word]))
+        for word in words
+    )
 
 
 def _long(sound: str) -> bool:
@@ -118,7 +128,7 @@ def _houses(address: str) -> tuple[tuple[str, frozenset[str]], ...]:
             ends = number.end()
             words = before[-2:] or _telling(part[ends:])[:2] or last[-2:]
             if len(number.group()) < 5 and words:
-                found.append((number.group(), frozenset(_heard(" ".join(words)))))
+                found.append((number.group(), frozenset(heard(" ".join(words)))))
         last = _telling(part[ends:])
     return tuple(found)
 
@@ -131,7 +141,7 @@ def _telling(text: str) -> list[str]:
 def _at_home(text: str, addresses: Collection[str]) -> bool:
     """The street and the house of an address the family has: many write a street without the word "street", and Core
     does not know a street from a hotel."""
-    numbers, said = set(_FIGURES.findall(text)), _heard(text)
+    numbers, said = set(_FIGURES.findall(text)), heard(text)
     return any(
         number in numbers and any(said_as(word, one) for word in said for one in street if len(word) > 2)
         for address in addresses

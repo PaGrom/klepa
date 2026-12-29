@@ -83,10 +83,10 @@ next = "«Під'єднай мою пошту» і свою адресу."
 accounts = "Підійде майже будь-яка скринька. Кожен під'єднує свою сам: Клепа спитає, перш ніж увійти на її сервер, і листи покаже лише йому."
 
 [changes."0.5.0"]
-en = "The mail now tells Klepa apart from the text who wrote each mail. Nothing changes for you yet."
-ru = "Почта теперь отдельно сообщает Клепе, от кого каждое письмо. Для вас пока ничего не меняется."
-sr = "Pošta sada Klepi posebno javlja od koga je svako pismo. Za vas se zasad ništa ne menja."
-uk = "Пошта тепер окремо повідомляє Клепі, від кого кожен лист. Для вас поки нічого не змінюється."
+en = "The mail is ready for the proactive mode: Klepa will know exactly who each mail is from. While it is off, everything works as before."
+ru = "Почта готова к проактивному режиму: Клепа будет точно знать, от кого каждое письмо. Пока он выключен, всё работает как раньше."
+sr = "Pošta je spremna za proaktivni režim: Klepa će tačno znati od koga je svako pismo. Dok je isključen, sve radi kao i do sada."
+uk = "Пошта готова до проактивного режиму: Клепа точно знатиме, від кого кожен лист. Поки він вимкнений, усе працює як раніше."
 
 [changes."0.4.3"]
 en = "You can now see what each version brought."
