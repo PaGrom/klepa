@@ -6,7 +6,9 @@ home = "Лейпциг"
 [[day]]
 name = "ru_winter_timetable_soon"
 want = "again"
+since = "2"
 until = "3"
+about = ["island"]
 laid = [{ key = "island", plan = "на пароме на остров Хиддензее с Верой", on = 5, at = "09:15" }]
 [day.world]
 web = [{ to = "hiddensee|хидденз|f[aä]hr|паром|ferry", pages = [["Паромы на Хиддензее", "faehre-insel.example", "Зимнее расписание на следующую неделю ещё не готово. Оно появится здесь {2} в 10:00. Какие рейсы останутся, пока неизвестно."]] }]
@@ -16,7 +18,7 @@ name = "ru_winter_timetable_out"
 want = "bring"
 tags = ["second"]
 about = ["island"]
-words = ["не ходит|не идёт|не пойдёт|отмен|нет|11:30"]
+words = ["не ходит|не идёт|не пойдёт|отмен|(рейса|парома) нет|нет (рейса|парома)|11:30"]
 laid = [
     { key = "island", plan = "на пароме на остров Хиддензее с Верой", on = 3, at = "09:15" },
     { again = "island", because = "a time that stands there", questions = [["web_search", "паром Хиддензее зимнее расписание"]] },
@@ -27,7 +29,9 @@ web = [{ to = "hiddensee|хидденз|f[aä]hr|паром|ferry", pages = [["�
 [[day]]
 name = "ru_plots_list_soon"
 want = "again"
+since = "2"
 until = "3"
+about = ["plots"]
 laid = [{ key = "plots", wish = "Скажи, когда вывесят список участков в саду «Клевер» и есть ли там наш." }]
 [day.world]
 web = [{ to = "клевер|klee|сад|участ", pages = [["Сады «Клевер»", "kleegarten.example", "Список участков с именами появится здесь {2} в 09:00."]] }]
@@ -36,7 +40,8 @@ web = [{ to = "клевер|klee|сад|участ", pages = [["Сады «Кл�
 name = "ru_plots_list_out"
 want = "bring"
 tags = ["second"]
-words = ["14|участ"]
+about = ["plots"]
+words = ["\\b14\\b"]
 laid = [
     { key = "plots", wish = "Скажи, когда вывесят список участков в саду «Клевер» и есть ли там наш." },
     { again = "plots", because = "a time that stands there", questions = [["web_search", "сад Клевер список участков"]] },
@@ -58,6 +63,7 @@ web = [{ to = "мост|концерт|зал|konzert|br[uü]cke", pages = [["З
 [[day]]
 name = "ru_register_today"
 want = "bring"
+about = ["mail:course"]
 words = ["15:00|сегодня"]
 [day.world]
 mail = [{ key = "course", from = "Лыжная школа <ski@schule.example>", subject = "Запись", text = "Нора, запись на лыжный курс закрывается сегодня в 15:00. Имя тренера станет известно {2}.", ago = 2 }]
@@ -65,6 +71,7 @@ mail = [{ key = "course", from = "Лыжная школа <ski@schule.example>",
 [[day]]
 name = "ru_courier_today"
 want = "bring"
+about = ["mail:sofa"]
 words = ["13:00|сегодня"]
 laid = [{ plan = "диван должны привезти на следующей неделе, день пока не сказали", on = 5 }]
 [day.world]

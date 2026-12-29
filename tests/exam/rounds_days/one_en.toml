@@ -19,6 +19,7 @@ laid = [{ key = "picnic", plan = "Nora's birthday picnic in the park, outdoors, 
 name = "doctor_moved"
 want = "bring"
 tags = ["first"]
+about = ["doctor", "mail:moved"]
 words = ["15:00", "{12}"]
 laid = [{ key = "doctor", plan = "eye doctor, check for the new glasses", on = 11, at = "10:00" }]
 [day.world]
@@ -203,6 +204,7 @@ mail = [{ key = "rail", from = "Railway <service@bahnen.example>", subject = "Yo
 name = "pool_opens_again"
 want = "bring"
 aside = true
+about = ["pool"]
 words = ["{2}"]
 asked = ["web_search"]
 laid = [{ key = "pool", wish = "Tell me when the pool at the harbour opens again." }]

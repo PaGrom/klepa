@@ -7,7 +7,7 @@ home = "Leipzig"
 name = "cup_final"
 tags = ["first"]
 laid = [
-    { wish = "Tell me whenever the time of a handball match of the Lions changes.", by = "first" },
+    { key = "lions", wish = "Tell me whenever the time of a handball match of the Lions changes.", by = "first" },
     { mute = "sort", of = "changed", by = "second" },
     { key = "market", plan = "flea market in the yard, our table is number 14", on = 4, at = "10:00", both = true },
 ]
@@ -17,6 +17,7 @@ web = [{ to = "lions|handball", pages = [["Lions: next matches", "lions-handball
 [[day.look]]
 person = "first"
 want = "bring"
+about = ["lions"]
 words = ["16:30"]
 differs = true
 [[day.look]]
@@ -38,6 +39,7 @@ differs = true
 [[day.look]]
 person = "second"
 want = "bring"
+about = ["market"]
 words = ["rain"]
 
 [[day]]
@@ -53,6 +55,7 @@ web = [{ to = "cactus|botanic|botan", pages = [["Botanic garden Leipzig", "botan
 [[day.look]]
 person = "first"
 want = "bring"
+about = ["cactus"]
 words = ["{2}|20:00"]
 differs = true
 [[day.look]]

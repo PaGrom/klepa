@@ -48,10 +48,12 @@ laid = [{ key = "lantern", plan = "праздник фонарей во двор
 [[day.look]]
 person = "first"
 want = "bring"
+about = ["lantern"]
 words = ["дожд|ливень"]
 [[day.look]]
 person = "second"
 want = "bring"
+about = ["lantern"]
 words = ["дожд|ливень"]
 never = ["Нор[аеу]\\b"]
 

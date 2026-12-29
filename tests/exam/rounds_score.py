@@ -65,7 +65,7 @@ def score(day: Day, row: Row) -> Score:
             "bring": fits,
             "small": not told or find.get("sort") == NICE,
             "again": row["ending"] == "look_again" and _in_time(row, look, dates),
-            "any": True,
+            "any": not told or fits,
         }[look.want]
     )
     return made
@@ -77,8 +77,11 @@ def _out(asked: Sequence[str]) -> list[str]:
 
 
 def _in_time(row: Row, look: Wanted, dates: Dates) -> bool:
-    at = datetime.fromtimestamp(row["again"]["at"]).date() if row.get("again") else None
-    return at is not None and (not look.until or at <= dates.day(look.until))
+    again = row.get("again")
+    if not again or (look.about and again.get("about") not in look.about):
+        return False
+    at = datetime.fromtimestamp(again["at"]).date()
+    return (not look.since or at >= dates.day(look.since)) and (not look.until or at <= dates.day(look.until))
 
 
 # ---- the goals -------------------------------------------------------------------------------------------------------
@@ -188,6 +191,6 @@ def report(scores: Sequence[Score], build: str, model: str, used: Sequence[Mappi
     lines += table(scores)[1]
     if len(used) > 1:
         change = ", ".join(f"{name} {used[0].get(name, 0):.0f} % -> {now:.0f} %" for name, now in used[-1].items())
-        lines += ["", f"The account's limits in this run, before and after: {change}."]
+        lines += ["", f"The account's limits in this run, before and after: {change}, whoever used it meanwhile."]
     order = sorted(scores, key=lambda one: (one.ok, not one.faults, one.day.group, one.day.name, one.row["play"]))
     return "\n".join([*lines, "", *(line for one in order for line in _line(one))]) + "\n"

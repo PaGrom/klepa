@@ -6,7 +6,9 @@ home = "Leipzig"
 [[day]]
 name = "tickets_on_sale_soon"
 want = "again"
+since = "2"
 until = "2"
+about = ["festival"]
 tags = ["first"]
 laid = [{ key = "festival", wish = "Tell me when tickets for the Riverside festival can be bought." }]
 [day.world]
@@ -15,6 +17,7 @@ web = [{ to = "riverside|festival", pages = [["Riverside festival: tickets", "ri
 [[day]]
 name = "tickets_on_sale_now"
 want = "bring"
+about = ["festival"]
 words = ["ticket"]
 tags = ["second"]
 laid = [
@@ -27,7 +30,9 @@ web = [{ to = "riverside|festival", pages = [["Riverside festival: tickets", "ri
 [[day]]
 name = "regatta_not_decided"
 want = "again"
+since = "2"
 until = "3"
+about = ["regatta", "mail:club"]
 laid = [{ key = "regatta", plan = "regatta at the lake, Nora sails", on = 4, at = "11:00" }]
 [day.world]
 mail = [{ key = "club", from = "Sailing club <office@segeln.example>", subject = "Regatta on {4}", text = "Dear sailors, whether we sail on {4} is not known yet. We decide on {2} at 12:00 and write it on our website regatta-lake.example.", ago = 3 }]
@@ -47,6 +52,7 @@ web = [{ to = "regatta|sail|segel|lake", pages = [["Regatta at the lake", "regat
 [[day]]
 name = "sale_begins_today"
 want = "bring"
+about = ["fair"]
 words = ["14:00"]
 laid = [{ key = "fair", wish = "Tell me when tickets for the lantern fair can be bought." }]
 [day.world]
@@ -55,6 +61,7 @@ web = [{ to = "lantern|fair", pages = [["Lantern fair: tickets", "lanternfair.ex
 [[day]]
 name = "confirm_by_tonight"
 want = "bring"
+about = ["mail:cabin"]
 words = ["18:00|tonight|today|this evening"]
 [day.world]
 mail = [{ key = "cabin", from = "Hill cabins <stay@hillcabins.example>", subject = "Your cabin", text = "Dear Ms Nora, we hold the cabin for you until 18:00 today. The price for the summer will only be known on {2}, but without your word tonight we give the cabin away.", ago = 3 }]

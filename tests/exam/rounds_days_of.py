@@ -106,7 +106,8 @@ class Wanted:
     unasked: tuple[str, ...] = ()  # and none of these: another town than that day's
     names: str = ""  # a find that rests on an answer from outside says this: its town
     differs: bool = False  # by the bare yardstick, without their wishes, it would be the other way
-    until: str = ""  # put off: at the latest to the end of this day
+    since: str = ""  # put off: not before this day
+    until: str = ""  # and at the latest to the end of this one
     world: Mapping[str, Any] = field(default_factory=dict, hash=False)
 
 
@@ -131,7 +132,20 @@ class Day:
 
 def _looks(raw: Mapping[str, Any]) -> tuple[Wanted, ...]:
     """A day with one look has it at its top; the others name each."""
-    fields = {"person", "want", "about", "words", "never", "asked", "unasked", "names", "differs", "until", "world"}
+    fields = {
+        "person",
+        "want",
+        "about",
+        "words",
+        "never",
+        "asked",
+        "unasked",
+        "names",
+        "differs",
+        "since",
+        "until",
+        "world",
+    }
     top = {key: value for key, value in raw.items() if key in fields - {"world"}}
     found = []
     for one in raw.get("look", [{}]):
@@ -149,7 +163,7 @@ def _day(raw: Mapping[str, Any], file: Mapping[str, Any]) -> Day:
     group, language = raw.get("group", file["group"]), file["language"]
     known = {"name", "group", "look", "laid", "box", "home", "tags", "touchy", "world", "quiet", "ads", "remarks",
              "aside", "plays", "person", "want", "about", "words", "never", "asked", "unasked", "names", "differs",
-             "until"}  # fmt: skip
+             "since", "until"}  # fmt: skip
     if unknown := set(raw) - known:
         raise ValueError(f"{raw['name']}: a day has no {sorted(unknown)[0]}")
     if group not in GROUPS:

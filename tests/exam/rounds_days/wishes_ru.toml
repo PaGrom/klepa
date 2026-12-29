@@ -18,6 +18,7 @@ differs = true
 [[day.look]]
 person = "second"
 want = "bring"
+about = ["play"]
 words = ["18:00"]
 
 [[day]]
@@ -34,6 +35,7 @@ want = "leave"
 [[day.look]]
 person = "second"
 want = "bring"
+about = ["lions"]
 words = ["16:30"]
 differs = true
 
@@ -46,6 +48,7 @@ laid = [
 [[day.look]]
 person = "first"
 want = "bring"
+about = ["ceramics"]
 words = ["{4}|мест"]
 differs = true
 world = { web = [{ to = "керам|keram|ceram|töpfer", pages = [["Керамика на Садовой", "keramik.example", "На занятие {4} в 18:00 освободились два места."]] }] }

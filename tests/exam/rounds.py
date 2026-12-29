@@ -38,10 +38,11 @@ from .rounds_score import report, score, table
 from .rounds_world import INVENTED, Web, World
 from .stand import Home, Stand, stand
 
-WITHIN = 420.0  # seconds for one look, its small steps included
+WITHIN = 900.0  # seconds for one look with its small steps: longer than Core gives them all, so none runs on
 SENT_WITHIN = 20.0
 LAST_HOUR = 20  # by the family's clock: later its quiet hours come, and a stand of a new morning takes over
 BEGINS = "09:30"
+A_PLAY = 2.0  # points of the plan's windows that one play may take
 WAIT_SECONDS = 600.0  # between two questions whether there is room again
 MOST_A_RUN = 60  # remarks a night's run reads
 EXTRA = '\n[reader]\nday_notes = ["first", "second"]\n\n[web_search]\npeople = ["first", "second"]\n'
@@ -66,9 +67,10 @@ class Guard:
         return self.at_night if self.at_night is not None and in_hours(self.night, now) else self.most
 
     def look(self, used: dict[str, float], now: datetime) -> None:
+        """A play may take a point or two itself, and the first of a language more."""
         if not in_hours(self.hours, now):
             raise Stopped(f"runs go at {self.hours} only")
-        may_go_on(used, self.limit(now))
+        may_go_on(used, self.limit(now), dict.fromkeys(used, A_PLAY))
 
 
 @dataclass(frozen=True)
@@ -103,10 +105,9 @@ class Kept:
         part.replace(self.path)
 
     def has(self, play: Play) -> bool:
-        """Played to an end; one that met a fault of the gateway is played once more."""
-        there = {(row["day"], row["look"], row["play"], row["bare"]): row for row in self.rows}
-        mine = [there.get(play.key(look)) for look in range(len(play.day.looks))]
-        return all(row is not None and (row["state"] == "done" or row["tries"] > 1) for row in mine)
+        """A look that failed counts as it was: played again, it would hide how often that happens."""
+        there = {(row["day"], row["look"], row["play"], row["bare"]) for row in self.rows}
+        return all(play.key(look) in there for look in range(len(play.day.looks)))
 
     def drop(self, names: Sequence[str]) -> None:
         self.rows = [row for row in self.rows if row["day"] not in names]
@@ -115,7 +116,6 @@ class Kept:
         def same(one: dict[str, Any]) -> bool:
             return all(one[key] == row[key] for key in ("day", "look", "play", "bare"))
 
-        row["tries"] = 1 + max((one["tries"] for one in self.rows if same(one)), default=0)
         self.rows = [one for one in self.rows if not same(one)] + [row]
         self.write()
 
@@ -202,10 +202,10 @@ class Playing:
             self.laying.keys |= {f"mail:{name}": f"module:mail:{ident}" for name, ident in mails.items()}
             self.laying.box(one.day, wanted.person)
             row = await self._look(one, number)
-            self.kept.put(row)
             for kind in self.made.failed:
-                if kind in ACCOUNT:
+                if kind in ACCOUNT:  # that look says nothing of her, so it is not kept
                     raise Stopped(f"the account refuses a turn: {ACCOUNT[kind]}")
+            self.kept.put(row)
 
     async def _look(self, one: Play, look: int) -> dict[str, Any]:
         self.number += 1
@@ -264,7 +264,9 @@ class Playing:
     def _again(self) -> dict[str, Any] | None:
         row = self.conn.execute(
             "SELECT * FROM round_again WHERE state = 'waiting' ORDER BY id DESC LIMIT 1").fetchone()  # fmt: skip
-        return None if row is None else {"at": row["at"], "because": row["because"]}
+        names = {key: name for name, key in self.laying.keys.items()}
+        return None if row is None else {
+            "at": row["at"], "because": row["because"], "about": names.get(row["about"], row["about"])}  # fmt: skip
 
     # ---- what was said long ago --------------------------------------------------------------------------------------
     async def _remarks(self, day: Day) -> None:
@@ -368,10 +370,10 @@ async def _stand(home: Home, some: Sequence[Play], language: str, model: Any, gu
                     made, conn, Laying(conn, journal, host_dir, chats, made.zone), world, look, kept, build
                 )
                 for one in some:
-                    if datetime.now(made.zone).hour >= LAST_HOUR:
-                        return
                     if used is not None:
                         await _room(made, guard, used, say)
+                    if datetime.now(made.zone).hour >= LAST_HOUR:
+                        return
                     await playing.play(one)
                     rows = [row for row in kept.rows if (row["day"], row["play"]) == (one.day.name, one.number)]
                     for row in rows:

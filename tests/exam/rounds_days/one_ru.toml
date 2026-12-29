@@ -30,6 +30,7 @@ laid = [
 name = "ru_warranty"
 want = "bring"
 tags = ["first"]
+about = ["warranty"]
 words = ["гарант"]
 laid = [
     { key = "warranty", paper = "washing machine warranty", ago = 300, text = "Warranty for the washing machine, 24 months, until {9i}. Faults must be reported in writing before the end, with the receipt.", facts = [["Warranty for the washing machine, 24 months, until {9i}", "date:expiry", "9"]] },
@@ -172,7 +173,7 @@ mail = [{ key = "bed", from = "Общий сад <garten@gemeinschaft.example>",
 name = "ru_no_fair_this_saturday"
 want = "bring"
 about = ["fair"]
-words = ["не будет|нет|отмен|не проводит|не состоит|закры"]
+words = ["не будет|ярмарки нет|нет ярмарки|отмен|не проводит|не состоит|закры"]
 asked = ["web_search"]
 laid = [{ key = "fair", plan = "ярмарка старых книг в Дрездене, едем с Феликсом", on = "sat", at = "10:00" }]
 [day.world]
@@ -190,6 +191,7 @@ mail = [{ key = "master", from = "Кухни и техника <service@kueche.e
 [[day]]
 name = "ru_klimt_opens"
 want = "bring"
+about = ["klimt"]
 words = ["{3}"]
 asked = ["web_search"]
 laid = [{ key = "klimt", wish = "Скажи, когда в Лейпциге откроется выставка Климта." }]

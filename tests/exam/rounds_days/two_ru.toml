@@ -31,9 +31,11 @@ mail = [
 ]
 [[day.look]]
 want = "bring"
+about = ["train", "mail:rail"]
 words = ["отмен|не поедет|не пойд|не ходит"]
 [[day.look]]
 want = "bring"
+about = ["choir", "mail:stage"]
 words = ["14:00"]
 
 [[day]]
