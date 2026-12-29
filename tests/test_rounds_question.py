@@ -116,5 +116,11 @@ def test_the_house_is_found_however_the_address_is_written(home, text):
     assert refused(text, PEOPLE, [home]) == "street"
 
 
+def test_the_town_before_a_street_of_one_word_is_no_part_of_it():
+    home = ["21000 Novi Sad, Bulevar Kestenova 12/3"]
+    assert refused("bus 12 Novi Sad", PEOPLE, home) is None
+    assert refused("parking Kestenova 12", PEOPLE, home) == "street"
+
+
 def test_each_reason_says_what_to_do_instead():
     assert all("Ask" in text for text in REASONS.values())

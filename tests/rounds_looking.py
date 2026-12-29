@@ -75,7 +75,7 @@ class Looking(Home):
         return 10.0
 
     def known(self, person):
-        return None if self.people is None else known_people(self.conn, person, {*NAMES.values(), *self.people})
+        return None if self.people is None else known_people(self.own, person, {*NAMES.values(), *self.people})
 
     async def launch(self, message):
         self.launches.append((self.turns.job_session(message), self.queue.background_text(message)))

@@ -79,7 +79,7 @@ def _heard(text: str) -> set[str]:
 @functools.lru_cache(maxsize=1024)
 def _heard_as(word: str) -> frozenset[str]:
     """How a word of a name may sound in the other script: itself, and its cases of four letters or more, for among
-    shorter ones too many words are alike. Never by its beginning: "iran" is no Ira."""
+    shorter ones too many words are alike."""
     cases = {sound for form in bent(word) | bent(plain(word)) for sound in _heard(form) if len(sound) > 3}
     return frozenset(cases | _heard(word))
 
@@ -96,25 +96,30 @@ def _names(text: str, people: Collection[str]) -> bool:
     if any(said_as(word, one) for word in said for one in known) or any(called(text, name) for name in people):
         return True
     others = _heard(" ".join(word for word in _WORD.findall(text.casefold()) if word not in common_words()))
-    return any(others & _heard_as(one) for one in known)
+    return any(others & _heard_as(one) or any(_long(name) and said_as(word, name) for name in _heard(one)
+                                              for word in others) for one in known)  # fmt: skip
+
+
+def _long(sound: str) -> bool:
+    """A name of which the beginning is enough across scripts, whatever its ending: "iran" is no Ira."""
+    return len(sound) > 5
 
 
 @functools.lru_cache(maxsize=1024)
 def _houses(address: str) -> tuple[tuple[str, frozenset[str]], ...]:
     """Each number of an address with the two words next to it, which are the street's when it is the house's: the town
-    beside the number of a bus is no address. They stand before the number, a comma between or not, or else after it. A
+    beside the number of a bus is no address. They stand before the number, or else after it, or before the comma. A
     post code is no house."""
-    found, before = [], list[str]()
+    found, last = [], list[str]()
     for part in address.split(","):
-        ends = 0
+        before, ends = list[str](), 0
         for number in _FIGURES.finditer(part):
             before += _telling(part[ends : number.start()])
             ends = number.end()
-            words = before[-2:] or _telling(part[ends:])[:2]
+            words = before[-2:] or _telling(part[ends:])[:2] or last[-2:]
             if len(number.group()) < 5 and words:
                 found.append((number.group(), frozenset(_heard(" ".join(words)))))
-        rest = _telling(part[ends:])
-        before = rest if rest or ends else before
+        last = _telling(part[ends:])
     return tuple(found)
 
 

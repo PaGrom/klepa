@@ -8,6 +8,7 @@ the others. What somebody else keeps is not there, and nothing says so. A passwo
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from collections.abc import Collection, Sequence
@@ -329,18 +330,18 @@ def _plain(text: str | None) -> str:
     return "" if text is None else clean(text.replace(NOT_TOLD, "")).strip()
 
 
-def known_people(conn: sqlite3.Connection, person: str, names: Collection[str]) -> set[str]:
-    """Everybody Klepa knows by name, as far as this person may know it; `names`: the members'."""
-    rows = conn.execute(
-        "SELECT name FROM entity WHERE type = 'person' AND space_id IN (?, ?) UNION "
-        "SELECT a.value FROM entity e, json_each(e.aliases) a WHERE e.type = 'person' AND e.space_id IN (?, ?)",
-        (*visible_spaces(person), *visible_spaces(person)),
+def known_people(own: Own, person: str, names: Collection[str]) -> set[str]:
+    """Everybody the facts this person is told are about; `names`: the members'. A refusal must not say that there is
+    somebody whom another keeps or the family forgot."""
+    about = {str(row["entity_id"]) for row in own.facts(person, "f.entity_id IS NOT NULL")}
+    rows = own.conn.execute(
+        "SELECT name, aliases FROM entity WHERE type = 'person' AND id IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(about)),),
     )
-    return {*names, *(str(row[0]) for row in rows if row[0])}
+    return {*names, *(str(one) for row in rows for one in (row["name"], *json.loads(row["aliases"])) if one)}
 
 
 def known_addresses(own: Own, person: str) -> set[str]:
-    """Those in the facts this person is told: a refusal must not say that there is one which another keeps or the
-    family forgot."""
+    """Those in the same facts."""
     rows = own.facts(person, "f.field_kind LIKE 'address%' AND f.field_value IS NOT NULL")
     return {str(row["field_value"]) for row in rows}

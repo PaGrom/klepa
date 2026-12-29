@@ -1223,7 +1223,7 @@ def _rounds(
 
     def people(person: str) -> set[str] | None:
         others = _other_names(adapter)
-        return None if others is None else known_people(conn, person, {*own.names.values(), *others})
+        return None if others is None else known_people(own, person, {*own.names.values(), *others})
 
     def boot() -> str | None:
         return adapter.boots.boot_id

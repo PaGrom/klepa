@@ -194,6 +194,21 @@ async def test_a_refusal_tells_of_no_address_that_another_keeps_or_the_family_fo
     assert await looking.ask("parking Futoska 9") is None
 
 
+async def test_a_refusal_tells_of_nobody_whom_only_a_kept_or_a_forgotten_fact_names(looking):
+    def of(name, person="owner"):
+        key = looking.fact(f"{name} teaches the cello", person=person, about=name, days_ago=20)
+        looking.conn.execute("UPDATE entity SET type = 'person' WHERE name = ?", (name,))
+        return key
+
+    looking.keep(of("Wilhelmina", "member"), "member")
+    looking.forget(of("Bartholomew"))
+    of("Ferdinand")
+    await looking.begin()
+    assert await looking.ask("cello lessons Wilhelmina") is None
+    assert await looking.ask("cello lessons Bartholomew") is None
+    assert "somebody's name" in await looking.ask("cello lessons Ferdinand")
+
+
 async def test_after_its_five_minutes_a_look_may_do_nothing(looking):
     await looking.begin()
     looking.now[0] += mark.SECONDS

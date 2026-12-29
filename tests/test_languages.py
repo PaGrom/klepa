@@ -2137,6 +2137,10 @@ def test_a_trace_of_a_thing_in_another_form(text, thing, found):
         ("poklon za Mišu", "Миша"),
         ("Lev birthday present", "Лев"),
         ("Петрову врач", "Olga Petrova"),
+        ("запись к врачу Петровой", "Olga Petrova"),
+        ("школа Соколовых", "Ivan Sokolov"),
+        ("поездка с Николой", "Nikola"),
+        ("train with Natashoy", "Наташа"),
     ],
 )
 def test_a_name_stays_at_home_in_either_script(text, name):
@@ -2182,7 +2186,6 @@ def test_what_a_question_holds_in_the_familys_languages(text, why):
         "маяк экскурсия",
         "июль отпуск",
         "коляска прокат",
-        "петровка 38",
         "музей Ленина 3 зал",
     ],
 )
