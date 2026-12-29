@@ -74,9 +74,9 @@ Reading files and voice messages is a step of the setup. Skip it, and she keeps 
 | Who | What they get |
 |---|---|
 | **Telegram** | All that you and Klepa write and send each other, as with any bot. Chats with bots are not end-to-end encrypted. |
-| **Your model's company** (Anthropic or OpenAI) | Your messages, the text of voice messages, and the papers she reads: their text, and photos and scans as pictures. Also what she remembers, where an answer needs it, and your first names. Your Telegram ids, usernames and last names are taken out of every text before it goes. All else goes as it stands, and a photo goes whole. How long the company keeps it, and whether it learns from it, is set in your account there, not in Klepa. |
-| **Your mail service, Brave, a linked page's site, the weather service** | Only if you turned them on: what is asked, and your home's internet address. What comes back goes to the model's company too. To link a mailbox you send its app password in the chat: Klepa takes it out of the chat and no model sees it, but it passes through Telegram. To find the mail server she asks Cloudflare and Mozilla about the part after the @. |
-| **GitHub** | Once a day Klepa asks whether there is a new version. Nothing about you is sent. Installing and upgrading also download programs, from GitHub, Node, npm, Homebrew and Hugging Face. |
+| **Your model's company** (Anthropic or OpenAI) | Your messages, the text of voice messages, and the papers she reads: their text, and photos and scans as pictures. Also what she remembers, where an answer needs it, and your first names. Your Telegram ids and usernames, and your last names as Telegram has them, are taken out of every text before it goes. A surname Telegram does not know, and all else, goes as it stands, and a photo goes whole. How long the company keeps it, and whether it learns from it, is set in your account there, not in Klepa. |
+| **Your mail service, Brave, a linked page's site, the weather service** | Only if you turned them on: what is asked, and your home's internet address. What comes back goes to the model's company too. To link a mailbox you send its app password in the chat: Klepa takes it out of the chat and no model sees it, but it passes through Telegram. For a mailbox she does not know yet, she asks Cloudflare and Mozilla about the part after the @ to find its server. |
+| **GitHub** | Once a day Klepa asks whether there is a new version. Nothing about you is sent. Installing and upgrading also download programs, from GitHub, PyPI, Node, npm, Homebrew and Hugging Face. |
 
 So do not send her what the company behind your model must never see.
 
@@ -126,7 +126,7 @@ After that:
 - **Bringing her back from a copy:** [Restoring](docs/restoring.md)
 - **All settings and commands:** [Configuration](docs/configuration.md)
 - **A second Klepa on the same Mac,** to try things: another `--instance` name. **Every step by hand:** [Manual install](docs/manual-install.md)
-- **Stopping her:** `klepa service uninstall`. Your papers and her memory stay where they are.
+- **Stopping her:** `klepa service uninstall`. She no longer answers or reminds; Telegram's server program stays on, idle. Your papers and her memory stay where they are.
 - **Coming from the old Klepa on OpenClaw:** [Moving](docs/move.md)
 
 ## Modules
