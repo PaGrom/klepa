@@ -16,6 +16,7 @@ import argparse
 import asyncio
 import functools
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -159,8 +160,15 @@ async def _looks(args: argparse.Namespace, home: Home) -> bool:
         print(f"The report: {path}")
 
 
+def stops_by_hand() -> None:
+    """A `kill` is taken as Ctrl-C, on which asyncio ends the run with all its clean-up: the gateway is launchd's child
+    and would run on."""
+    signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
+
+
 def main() -> int:
     args = _parser().parse_args()
+    stops_by_hand()
     try:
         if args.command == "signin":
             return _signin(args)

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import sqlite3
 import subprocess
+import sys
 import tomllib
 from contextlib import ExitStack
 from dataclasses import replace
@@ -866,3 +868,26 @@ def test_the_family_lives_where_it_is_the_dialogues_hour_now(clock, hour):
     wanted = int(clock[:2]) * 60
     apart = abs(there.hour * 60 + there.minute - wanted)
     assert min(apart, 24 * 60 - apart) <= 60
+
+
+def test_a_run_that_is_told_to_stop_still_takes_its_gateway_down():
+    """`kill` ends Python where it stands: the gateway, launchd's child, would run on with nobody to stop it."""
+    script = """if True:
+        import asyncio, os, signal
+        from exam.__main__ import stops_by_hand
+
+        async def run():
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+                await asyncio.sleep(30)
+            finally:
+                await asyncio.sleep(0)
+                print("taken down", flush=True)
+
+        stops_by_hand()
+        asyncio.run(run())
+    """
+    env = os.environ | {"PYTHONPATH": str(Path(__file__).parent)}
+    done = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
+    assert done.stdout == "taken down\n"
+    assert done.returncode != 0
