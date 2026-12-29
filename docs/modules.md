@@ -359,6 +359,14 @@ Two things it can still learn: that a path exists, with its size and times, and 
 
 A result goes to the model once, in the turn that asked. It is stored nowhere, so in the next message the model calls again: give each result all it takes to be understood, and let long ones be asked for in parts. To let the person say "the second one" later, give `structuredContent` a list `items` of up to 20 names of the form `77.9` (digits, a dot, digits): these stay in the session.
 
+For Core alone a result may also name each thing it returned and the address that thing is from:
+
+```json
+{"things": [{"id": "77.9", "from": "office@example.org"}, {"id": "77.8"}]}
+```
+
+`id` has the form of `items`; `from` may be left out, and counts only as an address of 254 characters at most. The model never sees this list. Core keeps the id, the address and the time for 30 days, and only of a person for whom Klepa [looks around by herself](architecture.md#the-rounds): so she knows what was read already, and how far her last look came. Leave out what your text does not show; what Core had to cut counts as not shown.
+
 ## Checking it
 
 ```bash

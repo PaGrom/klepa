@@ -20,6 +20,8 @@ ITEM = re.compile(r"[0-9]{1,10}\.[0-9]{1,10}")
 MAX_ITEMS = 20
 _FULL = re.compile(rf"(?:([0-9]{{1,3}})-)?({ITEM.pattern})")
 MOST_NEW = 9_999
+SENDER_CHARS = 254
+_SENDER = re.compile(r"[^\s@<>\"',;|]+@[^\s@<>\"',;|]+")
 LINE_CHARS = 200  # what Core writes above an account's part, but for the address
 
 
@@ -30,6 +32,7 @@ class News:
     new: int
     newest: str | None
     newsletters: int | None
+    items: tuple[str, ...] = ()  # the ids it listed, the newest at the most
 
 
 def with_account(tool: Mapping[str, Any]) -> dict[str, Any]:
@@ -62,13 +65,29 @@ def shared_out(items: Sequence[Sequence[str]]) -> list[str]:
     return [one for one in chain.from_iterable(zip_longest(*items)) if one is not None][:MAX_ITEMS]
 
 
+def things_of(answer: Answer) -> list[tuple[str, str | None]]:
+    """What the answer returned, by id, and the address each is from (#638): numbers and an address, and no other word
+    of the module's."""
+    found: dict[str, str | None] = {}
+    for one in answer.things[:MAX_ITEMS]:
+        if isinstance(one, dict) and isinstance(one.get("id"), str) and ITEM.fullmatch(one["id"]):
+            sender = one.get("from")
+            if not isinstance(sender, str) or len(sender) > SENDER_CHARS or not _SENDER.fullmatch(sender):
+                sender = None
+            found[one["id"]] = None if sender is None else sender.lower()
+    return list(found.items())
+
+
 def news_of(answer: Answer) -> News | None:
     if answer.new is None or answer.new < 0:
         return None
     newest = answer.newest if answer.newest is not None and ITEM.fullmatch(answer.newest) else None
     letters = answer.newsletters
     return News(
-        min(answer.new, MOST_NEW), newest, letters if letters is not None and 0 <= letters <= MOST_NEW else None
+        min(answer.new, MOST_NEW),
+        newest,
+        letters if letters is not None and 0 <= letters <= MOST_NEW else None,
+        tuple(one for one in answer.items if ITEM.fullmatch(one))[:MAX_ITEMS],
     )
 
 

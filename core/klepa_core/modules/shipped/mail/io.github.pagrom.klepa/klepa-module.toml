@@ -1,5 +1,5 @@
 id = "mail"
-version = "0.4.3"
+version = "0.5.0"
 klepa = ">=1.4,<2"
 kind = "ability"
 scope = "personal"
@@ -81,6 +81,12 @@ does = "Вона зможе знайти лист, прочитати його �
 does_not = "Надсилати, видаляти й позначати прочитаним вона не буде."
 next = "«Під'єднай мою пошту» і свою адресу."
 accounts = "Підійде майже будь-яка скринька. Кожен під'єднує свою сам: Клепа спитає, перш ніж увійти на її сервер, і листи покаже лише йому."
+
+[changes."0.5.0"]
+en = "The mail now tells Klepa apart from the text who wrote each mail. Nothing changes for you yet."
+ru = "Почта теперь отдельно сообщает Клепе, от кого каждое письмо. Для вас пока ничего не меняется."
+sr = "Pošta sada Klepi posebno javlja od koga je svako pismo. Za vas se zasad ništa ne menja."
+uk = "Пошта тепер окремо повідомляє Клепі, від кого кожен лист. Для вас поки нічого не змінюється."
 
 [changes."0.4.3"]
 en = "You can now see what each version brought."

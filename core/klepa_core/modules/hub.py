@@ -54,6 +54,7 @@ from .several import (
     numbered,
     shared_out,
     split,
+    things_of,
     with_account,
 )
 from .store import RUNNING, Installed, ModuleStore
@@ -140,6 +141,7 @@ class _Part:
     short: bool  # it was cut
     ids: list[str]  # of the things in it, each with its account's number
     newest: str | None  # the last of all it looked at, when it was asked what is new
+    things: list[tuple[str, str | None]]  # what it returned, by id, and whom each is from
 
 
 class ModuleHub:
@@ -172,6 +174,8 @@ class ModuleHub:
         self.opener: Opener | None = None  # none: Core reads no files on this Mac
         self.builtins: dict[str, Ask] = {}  # the tools of Core's own entries, each with what answers it
         self.of_owner: tuple[str, Builtin] | None = None  # what the owner has besides, and nobody else (#1112)
+        # told of what a call returned whole: whose, the module, its things, and the round or None (rounds/new.py)
+        self.saw: Callable[[str, str, Sequence[tuple[str, str | None]], int | None], None] | None = None
 
     # --- what a person has ---
 
@@ -278,17 +282,22 @@ class ModuleHub:
         return answer
 
     async def news(
-        self, person_id: str, marks: Mapping[str, Mapping[int, Mark]] | None = None
+        self,
+        person_id: str,
+        marks: Mapping[str, Mapping[int, Mark]] | None = None,
+        *,
+        without: Collection[str] = (),
     ) -> dict[str, dict[int, News]]:
         """How much is new in each account of each module that can say so: numbers and ids alone, for Core's own use. It
         moves no mark and gives way to the person: an account that is in use is left out, and so is one that fails.
-        `marks`: from where to count, by module and account, in place of where the person was told."""
+        `marks`: from where to count, by module and account, in place of where the person was told; `without`: the
+        modules that are not even asked."""
         found: dict[str, dict[int, News]] = {}
         modules = self._usable(person_id)
         waits = self._waits(person_id, modules)
         for module in modules:
             tool = next((name for name, one in module.tools.items() if one.get("news")), None)
-            if tool is None or module.id in waits or module.connect is None:
+            if tool is None or module.id in waits or module.connect is None or module.id in without:
                 continue
             for number in self.store.accounts(module.id, person_id):
                 there = self._instances.get((module.id, person_id, number))
@@ -356,12 +365,14 @@ class ModuleHub:
         row_id: int | None = None,
         attempt: str = "",
         marks: Mapping[int, Mark] | None = None,
+        round_id: int | None = None,
     ) -> Outside:
         """Runs one tool of this person's modules. ToolRefused, always with a reason of Core's own, when it does not.
         `chat_id`: the person's private chat, which their turn is in; `said`: what they surely wrote themselves in the
         message it answers; `chosen`: the quick answer they pressed, when it is a press; `row_id`: that message's row
         in the ledger; `attempt`: the run and when it began, as OpenClaw tries a turn again under the same run id.
-        `marks`: from where Core itself wants what is new, by account; only a person's own turn moves their mark."""
+        `marks`: from where Core itself wants what is new, by account; only a person's own turn moves their mark.
+        `round_id`: the round that asks (#638)."""
         own = {f"{one.id}_{name}": (one, name) for one in self._builtins(person_id) for name in one.tools}
         if tool in own:
             return await self._answer_own(*own[tool], person_id, run_id, args, chat_id, row_id, attempt or run_id)
@@ -412,7 +423,7 @@ class ModuleHub:
             raise ToolRefused(BUSY if failed.kind == "busy" else NO_ANSWER, reason=f"module {failed.kind}") from None
         if answer is None:
             given = checked
-            return await self._from_all(module, name, person_id, run_id, checked, names, log, marks, chat_id)
+            return await self._from_all(module, name, person_id, run_id, checked, names, log, marks, chat_id, round_id)
         if answer.link_refused and module.connect is not None:
             given = checked
             log("error")
@@ -429,6 +440,8 @@ class ModuleHub:
         log("error" if answer.error else "cut" if short else "ok", len(text.encode()))
         if not short and part.newest is not None and marks is None and chat_id is not None:
             self.store.pend(module.id, person_id, number, part.newest, run_id)
+        if not short:
+            self._seen(person_id, module, part.things, round_id)
         ids = [] if short else shared_out([part.ids])
         stub = f"[klepa module] {tool}" + (f": {' '.join(ids)}" if ids else "")
         further = FAILED if answer.error else self._next(module, name, person_id)
@@ -456,7 +469,8 @@ class ModuleHub:
             said = line if news.new == 0 else f"{line}\n{said}"
         text, short = cut(head + said, limit)
         ids = [] if answer.error else [joined(number, one) for one in items]
-        return _Part(text, short, ids, None if news is None else news.newest)
+        things = [] if answer.error else [(joined(number, one), sender) for one, sender in things_of(answer)]
+        return _Part(text, short, ids, None if news is None else news.newest, things)
 
     def _which(
         self, module: Installed, name: str, names: Mapping[int, str], args: dict[str, Any]
@@ -511,6 +525,7 @@ class ModuleHub:
         log: Callable[[str, int], None],
         marks: Mapping[int, Mark] | None,
         chat_id: int | None,
+        round_id: int | None,
     ) -> Outside:
         """Asks all their accounts at once, each in a process of its own, and gives each an equal share of the answer.
         One that fails says so in its part, and the others go on."""
@@ -541,6 +556,7 @@ class ModuleHub:
             text = BUSY if all(answer.kind == "busy" for answer in failed) else NO_ANSWER
             raise ToolRefused(text, reason=f"module {failed[0].kind}")
         parts, ids, good, cuts, pending = list[str](), list[list[str]](), 0, False, list[tuple[int, str]]()
+        things: list[tuple[str, str | None]] = []
         for number, answer in answers.items():
             if isinstance(answer, ModuleFailed):
                 parts.append(heads[number] + (BUSY if answer.kind == "busy" else NO_ANSWER))
@@ -561,6 +577,7 @@ class ModuleHub:
             cuts |= short
             if not short:
                 ids.append(part.ids)
+                things += part.things
                 pending += [] if part.newest is None else [(number, part.newest)]
         if self._left(run_id) <= 0:  # another call of this turn has read since
             log("refused", 0)
@@ -570,10 +587,17 @@ class ModuleHub:
         if marks is None and chat_id is not None:
             for number, newest in pending:
                 self.store.pend(module.id, person_id, number, newest, run_id)
+        self._seen(person_id, module, things, round_id)
         shown = shared_out(ids)
         stub = f"[klepa module] {module.id}_{name}" + (f": {' '.join(shown)}" if shown else "")
         further = self._next(module, name, person_id) if good else FAILED
         return Outside(stub, further + HEAD + whole, error=not good)
+
+    def _seen(
+        self, person_id: str, module: Installed, things: Sequence[tuple[str, str | None]], round_id: int | None
+    ) -> None:
+        if things and self.saw is not None:
+            self.saw(person_id, module.id, things, round_id)
 
     async def _answer_own(
         self,
