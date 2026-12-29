@@ -45,12 +45,30 @@ async def test_it_goes_out_once_its_run_is_over_and_once_only(found):
     assert found.conn.execute("SELECT outbox_key FROM find").fetchone()[0] == f"find:{found.queue_row}"
 
 
+async def test_its_own_mark_of_what_was_told_does_not_hold_it_back(found):
+    found.conn.execute("UPDATE round_matter SET at = at + 1")  # as the clock goes on while it is written
+    await found.end()
+    assert found.sending.send_pending() == 1
+
+
+async def test_one_that_cannot_be_sent_stops_nothing(found, monkeypatch):
+    await found.end()
+    monkeypatch.setattr(found.sending, "line", lambda source: 1 / 0)
+    assert found.sending.send_pending() == 0
+    assert state(found) == ("dropped", "failed")
+    assert sent(found) == []
+
+
+class Stop(BaseException):
+    """Core is killed."""
+
+
 async def test_a_stop_between_the_two_sends_it_once(found, monkeypatch):
     await found.end()
     real = found.sending._disclose
-    monkeypatch.setattr(found.sending, "_disclose", lambda *args: (_ for _ in ()).throw(RuntimeError("stopped")))
+    monkeypatch.setattr(found.sending, "_disclose", lambda *args: (_ for _ in ()).throw(Stop()))
     found.conn.execute('UPDATE find SET source = \'{"site": "museum.example"}\'')
-    with pytest.raises(RuntimeError):
+    with pytest.raises(Stop):
         found.sending.send_pending()
     assert sent(found) == []  # both or neither
     assert state(found) == ("waiting", None)
@@ -145,7 +163,7 @@ async def test_a_letter_they_read_themselves_meanwhile(looking):
     looking.now[0] += 60
     looking.news.saw("owner", "demo", [("77.352", None)], None)
     looking.sending.send_pending()
-    assert state(looking) == ("dropped", "changed")
+    assert state(looking) == ("dropped", "read")
 
 
 async def test_a_letter_of_a_module_they_took_off(looking):

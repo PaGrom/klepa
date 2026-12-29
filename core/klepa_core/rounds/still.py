@@ -61,10 +61,12 @@ class Still:
         if key.startswith("item:") and (why := self._item(person, key, since)) is not None:
             return why
         if self.changed(person, key, since):
-            return CHANGED
-        told = "SELECT 1 FROM round_matter m JOIN round r ON r.id = m.round_id WHERE r.person_id = ? AND m.key = ? " \
-               "AND m.came = 'told' AND m.at > ?"  # fmt: skip
-        return TOLD if self.conn.execute(told, (person, key, since)).fetchone() is not None else None
+            return READ if of_module(key) is not None else CHANGED
+        told = (
+            "SELECT 1 FROM round_matter m JOIN find f ON f.round_id = m.round_id "
+            "WHERE f.person_id = ? AND f.state = 'sent' AND f.sent_at > ? AND m.key = ? AND m.came = 'told'"
+        )
+        return TOLD if self.conn.execute(told, (person, since, key)).fetchone() is not None else None
 
     def _there(self, person: str, key: str) -> bool:
         if (its := of_module(key)) is not None:

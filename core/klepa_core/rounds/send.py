@@ -23,7 +23,7 @@ from ..no_longer import left_of
 from ..recurrence import in_quiet_hours, quiet_end
 from .clock import enough, talks
 from .endings import KEPT_SECONDS
-from .still import Still, of_module
+from .still import Still
 from .store import on_since
 
 if TYPE_CHECKING:
@@ -60,7 +60,17 @@ class Sending:
             "SELECT f.* FROM find f JOIN round r ON r.id = f.round_id WHERE f.state = 'waiting' "
             "AND r.state != 'running' ORDER BY f.id"
         ).fetchall()
-        return sum(self._one(row) for row in rows)
+        return sum(self._safely(row) for row in rows)
+
+    def _safely(self, row: sqlite3.Row) -> bool:
+        """One that cannot be sent is dropped: what the rounds stumble over stops nobody's reminders."""
+        try:
+            return self._one(row)
+        except Exception as failed:
+            self.events.log("find_failed", {"error": type(failed).__name__})
+            with transaction(self.conn):
+                self._drop(row, "failed")
+            return False
 
     def _one(self, row: sqlite3.Row) -> bool:
         now, person = self.clock(), str(row["person_id"])
@@ -93,15 +103,10 @@ class Sending:
         if not text or not keys:
             return "gone"
         found = next((why for key in keys if (why := self.still.against(person, key, made)) is not None), None)
-        if found is None:
-            found = "read" if self._read(person, keys, made) else None
         sent = datetime.fromtimestamp(made, UTC).isoformat()
         if found is None and left_of(self.conn, person, f"{FIND}:{row['id']}", text, sent, now) != text:
             found = "forgotten"
         return found
-
-    def _read(self, person: str, keys: list[str], made: float) -> bool:
-        return any(self.still.read(person, *its, made) for key in keys if (its := of_module(key)) is not None)
 
     def _waits(self, person: str, now: float) -> bool:
         if in_quiet_hours(datetime.fromtimestamp(now, self.zone), self.quiet, self.zone):

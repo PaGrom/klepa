@@ -287,6 +287,8 @@ One tool may have `news = true`. It takes a boolean argument `new`, and with it 
 
 `new` is how many there are, shown or not. `newest` is the last one this very look found, or `after` when it found none: from there the next look counts. `newsletters` may be left out. Core writes the line "New since Saturday 19:40: 7." itself.
 
+If the tool also takes `from` (an address) and `count`, Core can ask it for itself whether an address has written before: a message Klepa begins about a letter then says that it is from a new one. Nothing else is done with that answer. Without them she does not say it.
+
 #### A mailbox, at whatever server it is
 
 ```toml

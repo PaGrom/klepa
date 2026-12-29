@@ -28,7 +28,7 @@ from .bundle import Bundle, Connect, Field, copy_bundle
 from .news import newer
 
 CALL_LOG_SECONDS = 30 * 86_400.0
-SEARCH_BYTES = 4_500  # what one web search brings, at most: Core does not see it
+SEARCH_BYTES = 4_500  # what one web search counts as, whatever it found
 REQUESTS = "_requests"  # no module's id starts so
 LATER = "_later"  # by module: the request for a stranger's newer version that was skipped or ran out (#1226)
 RUNNING = "_running"
