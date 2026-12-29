@@ -24,10 +24,10 @@ _WORD = re.compile(r"\w+")
 _HOUR = re.compile(r"(?<![\d.,:])([01]?\d|2[0-3])(?:[.h]([0-5]\d))?(?![.,:]?\d)")
 _POINTED = re.compile(r"(\d{1,2})\.([0-5]\d)")
 _FIGURES = re.compile(r"\d+")
-_FORGOTTEN = re.compile(r"(?<=[^\W\d_])\.(?=([^\W\d_])[^\W\d_]*)")
+_FORGOTTEN = re.compile(r"(?<=[^\W\d_])\.(?=([^\W\d_])[^\W\d_]{3,}(?!/))")
 _MARK = re.compile(r"^\s*[a-z]?\d+\. ", re.MULTILINE)  # a matter's number in the picture
 _CONTACT = re.compile(  # what Telegram makes a press of, or a person reads as an address
-    r"://\S*|(?<!\w)@\w+|(?<![\w/$€£₽₴%])/[a-z]\w*|[^\s.,;:!?()\"]*[^\W_]\.[^\W\d_]{2,}\S*"
+    r"://\S*|(?<!\w)@\w+|(?<![\w/$€£₽₴%])/[a-z]\w*|(?<=[$€£₽₴%])/[a-z]+[_\d]\w*|[^\s.,;:!?()\"]*[^\W_]\.[^\W\d_]{2,}\S*"
     r"|\w+\s+\.\s*[^\W\d_]{2,}|\w+\s*[\[({]\s*(?:\.|dot|at)\s*[\])}]\s*\w+|\w+\s+dot\s+\w+",
     re.IGNORECASE,
 )
@@ -77,7 +77,7 @@ class Seen:
 
 def tidy(text: str) -> str:
     """One paragraph, for a line below it is Core's; and the space that was forgotten behind a full stop, without which
-    two sentences would be read as a link. Latin letters keep theirs: "museum.Example" is one."""
+    two sentences would be read as a link. Not before a Latin or a short word, which may be the end of one."""
     text = " ".join(text.replace("**", "").split())
     return _FORGOTTEN.sub(lambda stop: ". " if stop[1].isupper() and not stop[1].isascii() else ".", text)
 
@@ -195,9 +195,10 @@ def _currency() -> re.Pattern[str]:
 
 
 def _counts_money(text: str, start: int, end: int) -> bool:
-    """A currency's word stands beside this number."""
-    after = _currency().match(text, end + len(text[end:]) - len(text[end:].lstrip()))
-    return after is not None or any(found.end() == len(text[:start].rstrip()) for found in _currency().finditer(text))
+    """A currency's word stands beside this number, with at most a few signs between."""
+    near = [(start - found.end(), text[found.end() : start]) for found in _currency().finditer(text[:start])]
+    near += [(found.start(), text[end : end + found.start()]) for found in _currency().finditer(text[end:])]
+    return any(far <= 4 and not any(map(str.isalnum, between)) for far, between in near)
 
 
 @functools.cache

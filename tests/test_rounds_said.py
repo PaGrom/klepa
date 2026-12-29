@@ -53,6 +53,8 @@ def test_what_was_shown_may_be_said(text):
         ("Call zero six four, one two three.", "in figures"),
         ("It is 28 euros now.", "28"),
         ("It is 2 EUR now.", "2"),
+        ("It is 28 (euros).", "28"),
+        ("It is 1250 \u20ac/pay_now for you.", "link"),
         ("It is EUR 1 now.", "1"),
         ("Its new site is museum\u200b.example now.", "museum.example"),
         ("Its new site is \uff45\uff56\uff49\uff4c.example now.", "evil.example"),
@@ -81,8 +83,9 @@ def test_a_price_that_reads_like_a_day():
 
 
 def test_two_sentences_without_a_space_are_no_link():
-    forgotten = "\u0414\u0430.\u041d\u043e **\u0434\u0430**.\n\n\u0410.\u0421. x.Example"
-    assert tidy(forgotten) == "\u0414\u0430. \u041d\u043e \u0434\u0430. \u0410. \u0421. x.Example"
+    forgotten = "\u0414\u0430.\u041d\u043e\u0432\u0430 **\u0434\u0430**.\n\nx.Example"
+    assert tidy(forgotten) == "\u0414\u0430. \u041d\u043e\u0432\u0430 \u0434\u0430. x.Example"
+    assert tidy("\u0434\u0430.\u0420\u0444") == "\u0434\u0430.\u0420\u0444"
 
 
 def test_a_weekday_nobody_named():
