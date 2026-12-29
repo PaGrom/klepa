@@ -404,6 +404,63 @@ def test_a_room_of_a_letter_in_another_language(fb, fields):  # noqa: F811
     assert familys(fb) == []
 
 
+SEVEN = "Your appointment is in room 7. Bring your card."
+
+
+@pytest.mark.parametrize("fields", [("room", "room"), ("room", None), (None, None)])
+@pytest.mark.parametrize("mine", ["Pregled je u kabinetu 7", "Ordinacija broj 7", "Pregled je u 7. kabinetu"])
+def test_a_room_the_family_has_in_english_and_its_keeper_in_their_own_language(fb, fields, mine):  # noqa: F811
+    """Two languages' words for a room are one; an "only for me" costs no press (the exam of 2026-12-27)."""
+    first = of("ev-doc", "The appointment is in room 7", "Your appointment is in room 7", "appointment", "number",
+               fields[0], "7")  # fmt: skip
+    letter(fb, first, text=SEVEN, words="only for me")
+    done = call(fb, "remember", of("ev-doc", mine, "room 7", "klinika", "number", fields[1], "7") | {"private": True})
+    assert familys(fb) == []
+    assert "ask whether" not in done["say"]
+
+
+def test_and_when_the_model_names_no_value(fb):  # noqa: F811
+    letter(fb, of("ev-doc", "The appointment is in room 7", "in room 7"), text=SEVEN)
+    call(fb, "remember", of("ev-doc", "Pregled je u kabinetu 7", "Your appointment is in room 7") | {"private": True})
+    assert familys(fb) == []
+
+
+def test_and_when_the_number_stands_apart_from_its_word(fb):  # noqa: F811
+    letter(fb, of("ev-doc", "The appointment is in room 7", "in room 7"), text=SEVEN)
+    mine = of("ev-doc", "Soba u klinici: 7", "Your appointment is in room 7", "klinika", "number", "soba", "soba 7")
+    call(fb, "remember", mine | {"private": True})
+    assert familys(fb) == []
+
+
+@pytest.mark.parametrize(("named", "stays"), [("Owner", False), ("Member", True), ("Owner and Member", False)])
+def test_a_room_of_somebody_else_is_asked_about(fb, named, stays):  # noqa: F811
+    """The same room may be another's visit, and in two languages nothing else shows it."""
+    theirs = f"{named} go to the surgeon in room 7"
+    letter(fb, of("ev-doc", theirs, "in room 7", "surgeon", "number", "room", "7"), text=SEVEN, words="only for me")
+    mine = of("ev-doc", "Pregled je u kabinetu 7", "Your appointment is in room 7", "klinika", "number", "soba", "7")
+    call(fb, "remember", mine | {"private": True})
+    assert familys(fb) == ([theirs] if stays else [])
+
+
+@pytest.mark.parametrize(
+    ("text", "quote", "theirs", "mine"),
+    [
+        ("The flat has 7 rooms, go to room 7a.", "The flat has 7 rooms", "The flat has 7 rooms", "Kabinet 7"),
+        ("Room 7, floor 7.", "Room 7, floor 7", "The practice is on floor 7", "Pregled je u kabinetu 7"),
+        ("Go to 7, please.", "Go to 7", "The practice is on floor 7", "Pregled je u kabinetu 7"),
+        ("Flat, rent and deposit: 150.", "Flat, rent and deposit: 150", "Rent of the flat 150", "Depozit za stan 150"),
+        ("Room 7 costs 7 euro.", "Room 7 costs 7 euro", "The appointment is in room 7", "Pregled je u kabinetu 7"),
+    ],
+)
+def test_another_kind_of_number_or_two_of_them_is_asked_about(fb, text, quote, theirs, mine):  # noqa: F811
+    first, second = (of("ev-doc", said, quote, about, "number", None, mine.split()[-1]) for said, about in (
+        (theirs, "practice"), (mine, "klinika")))  # fmt: skip
+    letter(fb, first, text=text, words="only for me")
+    say = call(fb, "remember", second | {"private": True})["say"]
+    assert familys(fb) == [theirs]
+    assert theirs in say
+
+
 @pytest.mark.parametrize(
     ("quotes", "theirs", "mine"),
     [

@@ -765,7 +765,7 @@ little = [
 [own_words]
 # what a number is the number of (#1039, #1153), each form by itself: words that also mean something else beside a
 # number ("office 7 pm", "class 7") are left out
-room = ["room", "rooms", "ward"]
+room = ["room", "ward"]
 floor = ["floor"]
 gate = ["gate"]
 seat = ["seat", "seats"]
