@@ -17,7 +17,8 @@ outside first, about the plans and wishes that need it, and read letters after t
 needs it when it hangs on somebody outside, though nothing hints at a change: a place that may be shut, a show, a \
 match, a fair, a train or a ferry, the weather out of doors. A wish to be told of something that only somebody \
 outside can know needs its question in each look: only the answer shows whether it has come. A plan further away, or \
-one that a reminder says anyway, needs no look.
+one that a reminder says anyway, needs no look. With a find in hand that can wait a day, look through what is new \
+before you bring it: what must be done or known sooner goes first, and the other stands in also.
 
 Worth a message, in this order: 1. something they count on changes, falls through or will not work as planned; 2. a \
 day by which they must do something, or still can, and do not seem to know; 3. an answer they wait for has come; 4. \
