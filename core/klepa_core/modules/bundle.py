@@ -20,9 +20,9 @@ from ..processing.sandbox import MODULE_ENV
 from .builtin import BUILTINS, MODULES_CARD
 from .schema import NAME, SchemaRefused, check_schema, one_line, plain
 
-MODULE_API = (1, 3)
+MODULE_API = (1, 4)
 # 1.1: [about], and server of [connect]. 1.2: several of [connect], item and news of [[tool]].
-# 1.3: told_with of [[tool]]
+# 1.3: told_with of [[tool]]. 1.4: [changes]
 MAX_TOLD = 1200  # characters of all that is told with one answer, which OpenClaw writes to a file from 16,000 on
 MAX_FILES = 200
 MAX_ENTRIES = 1000  # files and folders
@@ -55,6 +55,7 @@ KEYS = {
     "tool",
     "needs",
     "about",
+    "changes",
 }
 ABOUT = ("title", "ask", "does", "does_not", "next")  # and "accounts", for a module that links
 OWN_FIELDS = {"forward", "server", "login"}  # KLEPA_FORWARD and the like are Core's
@@ -63,6 +64,15 @@ OWN_TOOLS = {"link", "unlink"}  # Core's, for a module with [connect]
 MAX_PLAIN = 3
 MAX_HOSTS = 20
 MAX_LANGUAGES = 20
+MAX_CHANGES = 100  # versions in the log
+CHANGE_UNITS = 200  # UTF-16, as Telegram counts
+# What Telegram would make tappable, what ends a quotation, and what looks like nothing: the owner reads a stranger's
+# sentence beside Core's own (#1226).
+_NOT_IN_A_CHANGE = re.compile(
+    r"://|(?<!\w)[@#/]\w|\w\.[^\W\d_]{2,}|\d(?:[ ()-]*\d){6,}|  "
+    "|['`\u00b4\u2018\u2019\u201a\u201b]{2}"
+    '|["\u201c\u201d\u201e\u201f\u00ab\u00bb\u2800\u3164\u115f\u1160\uffa0]'
+)
 LANGUAGE = re.compile(r"[a-z]{2}")
 PATTERN_CHARS = 120
 PATTERN_WAYS = 20_000  # in how many ways a pattern may be tried on one text
@@ -176,10 +186,15 @@ class Bundle:
     needs: Mapping[str, str] = field(default_factory=dict)  # ids of other modules, and the versions that will do
     connect: Connect | None = None
     about: Mapping[str, Mapping[str, str]] = field(default_factory=dict)  # by language: what a person reads of it
+    changes: Mapping[str, Mapping[str, str]] = field(default_factory=dict)  # by version and language: what it brought
 
     def said(self, language: str) -> Mapping[str, str]:
         """Its own words for a person, in their language if it has them; empty when it has none."""
         return self.about.get(language) or self.about.get("en", {})
+
+    def change(self, version: str, language: str) -> str:
+        said = self.changes[version]
+        return said.get(language) or said["en"]
 
     def named(self, language: str) -> Bundle:
         """By the title a person of this language reads."""
@@ -201,10 +216,11 @@ def read_bundle(root: Path, *, forbidden_hosts: Collection[str]) -> Bundle:
     module_id = _matching(manifest, "id", ID)
     if module_id in BUILTINS or module_id == MODULES_CARD.id:
         raise BundleRefused(f"id: {module_id} is a name of Klepa's own")
+    version = _matching(manifest, "version", VERSION)
     return Bundle(
         root=root,
         id=module_id,
-        version=_matching(manifest, "version", VERSION),
+        version=version,
         title=_text(manifest, "title", 60),
         author=_text(manifest, "author", 80),
         hint=_text(manifest, "hint", 300),
@@ -219,6 +235,7 @@ def read_bundle(root: Path, *, forbidden_hosts: Collection[str]) -> Bundle:
         needs=_needs(manifest.get("needs", {})),
         connect=connect,
         about=_about(manifest.get("about", {})),
+        changes=_changes(manifest.get("changes", {}), version),
     )
 
 
@@ -441,6 +458,38 @@ def _about(value: object) -> dict[str, dict[str, str]]:
     return found
 
 
+def _changes(value: object, own: str) -> dict[str, dict[str, str]]:
+    if not isinstance(value, dict) or len(value) > MAX_CHANGES:
+        raise BundleRefused(f"changes must be a table by version, of at most {MAX_CHANGES}")
+    found: dict[str, dict[str, str]] = {}
+    for version, texts in value.items():
+        if not VERSION.fullmatch(version) or version != ".".join(str(part) for part in version_key(version)):
+            raise BundleRefused(f"changes: {version} is no version as 1.2.3")
+        if version_key(version) > version_key(own):
+            raise BundleRefused(f"changes: {version} is above the module's own version, {own}")
+        if not isinstance(texts, dict) or "en" not in texts or not all(LANGUAGE.fullmatch(one) for one in texts):
+            raise BundleRefused(f"changes: {version} must be a table of texts by language with en among them")
+        if len(texts) > MAX_LANGUAGES:
+            raise BundleRefused(f"changes: {version} has more than {MAX_LANGUAGES} languages")
+        for language, text in texts.items():
+            sound = isinstance(text, str) and text.strip() and plain(text) and not _NOT_IN_A_CHANGE.search(text)
+            if not sound or len(text.encode("utf-16-le")) // 2 > CHANGE_UNITS or _odd_space(text):
+                raise BundleRefused(
+                    f"changes: {version}: {language} must be one line of at most {CHANGE_UNITS} characters, with no "
+                    "link, address, @name, #tag, /command or number of 7 digits or more (a date as 2026-12-28 is one), "
+                    "no double quotation mark, and plain single "
+                    "spaces"
+                )
+        found[version] = dict(texts)
+    if found and own not in found:
+        raise BundleRefused(f"changes: the module's own version, {own}, must be among them")
+    return found
+
+
+def _odd_space(text: str) -> bool:
+    return any(char.isspace() and char != " " for char in text)
+
+
 def _needs(value: object) -> dict[str, str]:
     if not isinstance(value, dict) or len(value) > MAX_NEEDS:
         raise BundleRefused(f"needs must be a table of at most {MAX_NEEDS} modules")
@@ -460,7 +509,7 @@ def read_range(wanted: object) -> tuple[tuple[int, ...], tuple[int, ...]]:
     match = NEED_RANGE.fullmatch(wanted) if isinstance(wanted, str) else None
     if match is None:
         raise ValueError("no range")
-    low, high = _version(match[1]), _version(match[2]) if match[2] else ENDLESS
+    low, high = version_key(match[1]), version_key(match[2]) if match[2] else ENDLESS
     if low >= high:
         raise ValueError("an empty range")
     return low, high
@@ -468,10 +517,10 @@ def read_range(wanted: object) -> tuple[tuple[int, ...], tuple[int, ...]]:
 
 def meets(version: str, wanted: str) -> bool:
     low, high = read_range(wanted)
-    return low <= _version(version) < high
+    return low <= version_key(version) < high
 
 
-def _version(text: str) -> tuple[int, ...]:
+def version_key(text: str) -> tuple[int, ...]:
     parts = [int(part) for part in text.split(".")]
     return tuple(parts + [0] * (3 - len(parts)))
 

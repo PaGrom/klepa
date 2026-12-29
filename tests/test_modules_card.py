@@ -12,7 +12,7 @@ from klepa_core.modules.builtin import MODULES_CARD, builtin_lines
 from klepa_core.modules.bundle import digest, read_bundle
 from klepa_core.modules.card import OWN_MODULES
 from klepa_core.modules.desk import SHIPPED
-from modules_kit import ABOUT, CONNECT, write_bundle
+from modules_kit import ABOUT, write_bundle
 from test_links_card import new_hub
 from test_module_desk import LISTED, stand  # noqa: F401  the fixture
 from test_module_needs import build, install
@@ -97,13 +97,12 @@ async def test_the_spent_buttons_go_grey_and_details_does_not(desk, service_tg, 
 async def test_details_show_the_version_that_was_decided_on(desk):
     desk.ask()
     await desk.desk.look()
+    details = desk.buttons()["Details"]
+    before, _ = await desk.desk.pressed(details)
     await desk.press("Only me")
     desk.ask("two", change=[('version = "0.1.0"', 'version = "0.2.0"')], files={"new.txt": "x"})
     await desk.desk.look()
-    details = desk.buttons()["Details"]
-    before, _ = await desk.desk.pressed(details)
-    _, more = await desk.desk.pressed(desk.buttons()["Update"])
-    assert [label for [(label, _)] in more] == ["Details"]  # under the answer, by the clock of the same second
+    await desk.press("Update")
     after, _ = await desk.new_desk().pressed(details)  # after a restart too
     assert after == before
 
@@ -145,31 +144,6 @@ async def test_the_answer_brings_details_too(desk, service_tg, service_api):
     assert "api.example.org:443" in desk.last()
 
 
-async def test_an_update_says_what_is_new_in_words(desk, monkeypatch):
-    desk.listed = [LISTED, {"name": "check"}]
-    desk.ask()
-    await desk.desk.look()
-    await desk.press("Only me")
-    desk.ask("two", add=CONNECT, change=[('hosts = ["api.example.org:443"]', 'hosts = ["other.example.org:443"]')])
-    await desk.desk.look()
-    said = (await desk.press("Update")).split("\n")
-    assert said[0] == "Done. Demo is updated."
-    assert said[1:] == ["New: it can connect to other.example.org too.", "New: it asks for an account of yours."]
-
-
-async def test_an_update_with_nothing_new_says_so(desk):
-    desk.ask()
-    await desk.desk.look()
-    await desk.press("Only me")
-    desk.ask("two", files={"new.txt": "x"})
-    await desk.desk.look()
-    said = await desk.press("Update")
-    assert said.split("\n") == [
-        "Done. Demo is updated.",
-        "Klepa will be able to do the same as before. It connects to the same places.",
-    ]
-
-
 # ---- the card "Modules" ----------------------------------------------------------------------------------------------
 async def test_modules_stands_beside_the_status_at_any_time(desk, service_tg, service_api):
     desk.ask()
@@ -181,9 +155,9 @@ async def test_modules_stands_beside_the_status_at_any_time(desk, service_tg, se
         await pressed(desk, service_tg, service_api, "Modules")
         assert "Demo" in desk.last()
         assert "On for: Owner" in desk.last()
-        assert set(desk.buttons()) == {"Details: Demo"}
+        assert set(desk.buttons()) == {"About: Demo"}
     for _ in range(2):
-        await pressed(desk, service_tg, service_api, "Details: Demo")
+        await pressed(desk, service_tg, service_api, "About: Demo")
         assert "api.example.org:443" in desk.last()
         assert "0.1.0" in desk.last()
 
@@ -194,8 +168,8 @@ async def test_the_links_moved_in_there(linked, service_tg, service_api):
     await pressed(linked, service_tg, service_api, "Modules")
     assert "Links" in linked.last()
     assert "Off for everyone" in linked.last()
-    assert set(linked.buttons()) == {"Details: Links"}
-    await pressed(linked, service_tg, service_api, "Details: Links")
+    assert set(linked.buttons()) == {"About: Links"}
+    await pressed(linked, service_tg, service_api, "About: Links")
     assert set(linked.buttons()) == {"Turn on: Owner", "Turn on: Member"}
     await pressed(linked, service_tg, service_api, "Turn on: Member")
     await pressed(linked, service_tg, service_api, "Modules")
@@ -379,7 +353,7 @@ async def test_what_can_be_added_stands_at_the_end(shipped):
     text, rows = await shipped.desk._list()
     does = shipped.cfg.locale.service_text("module_does_weather")
     assert text.endswith(f"On for: Owner\n\nCan be added:\n\nLookout\n{does}")
-    assert rows == [[("Details: Demo", "modules:demo")], [("Add: Lookout", "modules:+weather")]]
+    assert rows == [[("About: Demo", "modules:demo")], [("Add: Lookout", "modules:+weather")]]
 
 
 async def test_with_nothing_installed_it_still_says_what_can_be_added(shipped):
@@ -404,7 +378,7 @@ async def test_add_brings_the_install_card_and_nothing_else(shipped, service_tg,
     assert shipped.store.people("weather") == ["owner"]
     text, rows = await shipped.desk._list()
     assert "Can be added" not in text
-    assert [label for [(label, _)] in rows] == ["Details: Lookout"]
+    assert [label for [(label, _)] in rows] == ["About: Lookout"]
 
 
 async def test_pressed_again_the_card_comes_anew_and_the_older_one_goes(shipped, service_tg, service_api):

@@ -3683,7 +3683,7 @@ Code: `klepa_core/links/`, `_links` in `klepa_core/app.py`, `at_home` in `klepa_
 ```mermaid
 flowchart LR
     B["button «Modules»,<br>beside Status, at any time"] --> M["the list of the modules"]
-    M -->|"button «Details: Links»"| C
+    M -->|"button «About: Links»"| C
     W["the owner's words to Klepa:<br>«turn on links for Felix»"] -->|"tool modules_card,<br>in the owner's turn alone"| C
     C["the card: who has it,<br>a button for each member"] --> P{"the owner's press"}
     T["klepa module on links<br>--person WHO"] --> D
@@ -4183,14 +4183,31 @@ flowchart TD
 
 ### The rules
 
-- **Installing.** `klepa module install` only leaves a request; Core reads it, starts the module once with no network, and sends the owner a card (#879): what the module can do and reach, in plain words. "Details" adds its hosts, its tools and every word the model will be told, and spends no button. A module that comes with Klepa, known by its files, speaks for itself on the card; of a stranger's Core says what it can reach, and the author's words are a quotation. The card names whose model reads what the module brings. The buttons carry a hash of all of this, so what is installed is what was seen; a changed file, or a tool described otherwise, is not run later either, and the owner is told (`module_changed`). An update is a new card.
-- **To read at any time (#1144).** The button «Modules» beside the status, or the owner asking Klepa what modules there are, brings the list: each module, what it does in one line, for whom it is on, and a button for its details. At its end stands what comes with Klepa and is not installed, each with a button that sends the same card as `klepa module install`; nothing is installed before the press there. Of Klepa's own modules she says that herself; of a stranger's the author's words stand as a quotation. "Details" on a card decides nothing, so it stays alive when another button there was pressed, and shows what was decided on: Core keeps that text in `modules/_details/` as long as a button lives, 7 days. The answer to an update says what is new, and has the button too.
+- **Installing.** `klepa module install` only leaves a request; Core reads it, starts the module once with no network, and sends the owner a card (#879): what the module can do and reach, in plain words. "Details" adds its hosts, its tools and every word the model will be told, and spends no button. A module that comes with Klepa, known by its files, speaks for itself on the card; of a stranger's Core says what it can reach, and the author's words are a quotation. The card names whose model reads what the module brings. The buttons carry a hash of all of this, so what is installed is what was seen; a changed file, or a tool described otherwise, is not run later either, and the owner is told (`module_changed`). An update is a card of its own.
+- **To read at any time (#1144).** The button «Modules» beside the status, or the owner asking Klepa what modules there are, brings the list: each module, what it does in one line, for whom it is on, and a button for its details. At its end stands what comes with Klepa and is not installed, each with a button that sends the same card as `klepa module install`; nothing is installed before the press there. Of Klepa's own modules she says that herself; of a stranger's the author's words stand as a quotation. "Details" on a card decides nothing, so it stays alive when another button there was pressed, and shows what was decided on: Core keeps that text in `modules/_details/` as long as a button lives, 7 days.
+- **The card of an update (#1226)** is the same for every module, Klepa's own or a stranger's. It says first what is new: one sentence for each version between the installed one and this, from the `[changes]` table of the bundle ([how to write it](modules.md#what-is-new-in-a-version)), five at most, those that were skipped marked. Apart from them stand Core's own lines: hosts, tools and accounts that are new against what is installed, and of a stranger's module also that the model is told other words. They are never cut for the author's sentences, and of a stranger's module they are there also when there is nothing to say, so no sentence of the author's can pass for them. Such a sentence stands in quotation marks it cannot leave, and with nothing in it to tap.
+  - *The buttons* are Update, "Skip this version" and "About the module". The card itself becomes the answer to the first two, and no second message comes. Core writes the choice into the request before it acts (`choice.json`), so when it is stopped in the middle, its next start gives the one right answer. When the owner deleted the card meanwhile, the answer comes as a message.
+  - *A skipped version* is noted in `alert_state` (`module_skip:<id>:<version>`) until that version or a newer one is installed. "About the module" offers it at any time, with a button that brings its card back; so does it for a version whose card nobody answered for a week. Klepa's own is taken from what ships with her. A stranger's lies nowhere else, so its request is kept in `modules/_later/<id>/`, the newest one only, until it is installed or the module removed.
+  - *"All changes"* there is the whole log, ten versions a page, turned within one message. Of Klepa's own module it is the log that ships now, never that of a bundle with the same name; of a stranger's the newest that Core has.
+
+```mermaid
+flowchart TD
+    R["a request with a newer version"] --> C["the card: what is new by version,<br/>then what Core sees itself"]
+    C -->|Update| W1["choice.json, then the update"] --> E["the card says: updated"]
+    C -->|Skip this version| W2["choice.json, then the skip is noted"] --> S["the card says: skipped, the old one stays"]
+    C -->|no answer for a week| K
+    S --> K{Klepa's own?}
+    K -->|yes| SH["the request goes: the version ships with her"]
+    K -->|no| LA["the request is kept in modules/_later/"]
+    SH & LA --> A["«About the module»: Update to …"]
+    A --> C
+```
 - **Updates of Klepa's own modules (#882).** A module is copied when it is installed, so an upgrade of Klepa does not change it. Core therefore looks every ten minutes for one that came with Klepa and whose shipped files are others now, and sends its update card by itself. The press is the permission, as ever; nothing is updated without it.
   - *Whose it is* is told by the hash of the installed files: `modules/released.py` lists every version that ever came with a released Klepa. A stranger's module is not looked at, even under the name of one of Klepa's.
-  - *Once for each version.* `alert_state` keeps which one was on a card (`module_offer:<id>:<hash>`), whether the owner asked for that card or not. So a No stays until the next version. `klepa module install <id>` brings the card back at any time.
+  - *Once for each version.* `alert_state` keeps which one was on a card (`module_offer:<id>:<hash>`), whether the owner asked for that card or not. So a skipped version is not offered again. "About the module" and `klepa module install <id>` bring the card back at any time.
   - *When.* Not in `reminders.quiet_hours`, one card a day at most, and not while an upgrade of Klepa runs, since a rollback puts the database back.
   - *A card nobody answered* does not hold the newer version back (#1138). When the new card can be offered, the older one is withdrawn: its buttons go grey, and a press does nothing. So are the other cards of a module that was just installed, except one of a newer version. A card stays, and the new one waits, when it brings the very files that ship now, when it was made from a folder the owner chose, when it is for a module that needs this one, or when it is being pressed. If Core stops between the new card and the withdrawal, both stay and both work; pressing the old one installs the old version and leaves the newer card. A version whose card was withdrawn counts as offered: should its files ever ship again, `klepa module install <id>` brings the card.
-  - *What is new is said in words.* Of Klepa's own modules the card says what a person gets, not the tool's name ("New: Klepa can open a file of a mail when you ask about it."), and Details says of each tool what it does. The words are in the locales; `card.OWN_TOOLS` and `card.NEW_TOOLS` list them, and a test fails for a tool of a shipped module that has none. A stranger's module keeps its tools' names.
+  - *A tool is named in words.* Of Klepa's own modules the card and "About the module" say what a tool does, not its name. The words are in the locales; `card.OWN_TOOLS` lists them, and a test fails for a tool of a shipped module that has none. A stranger's module keeps its tools' names.
   - *A new version that does not start* is written to the log (`module_update_failed`) and not told: the owner asked for nothing, and the old version runs on. Each start of Core tries it once more. A request that Core left itself and was stopped before the card went out is dropped, and offered anew.
 
 ```mermaid
@@ -4201,9 +4218,9 @@ flowchart TD
     K -->|no| L
     K -->|yes| D{the shipped files are others,<br/>and this version was on no card yet?}
     D -->|no| L
-    D -->|yes| R["a request in modules/_requests/, the version noted,<br/>the update card: Update, No, Details"]
+    D -->|yes| R["a request in modules/_requests/, the version noted,<br/>the update card"]
     R -->|Update| U[installed, for the same people]
-    R -->|No, or no answer for a week| N[nothing until the next version]
+    R -->|"Skip this version, or no answer for a week"| N["no card until the next version;<br/>«About the module» has the way back"]
 ```
 - **A module that needs another** brings it: a card for each, one press, all or none. Neither is offered while the needed one does not work. A need gives no access: the modules never see each other.
 - **When it may be called.** Only in a person's own turn on their own agent: not in a reminder's words, a background reading or a skill review.
