@@ -54,6 +54,7 @@ from ..reminders import (
     past_end,
     set_at_once,
 )
+from ..rounds import NOT_A_ROUND
 from ..set_before import NO_WORDS, Unsaid, comes_without, said_anew, with_what_is_kept
 from ..still_says import lost_just_it, only_without_it
 from ..week import taken_off
@@ -221,7 +222,9 @@ def _saw_a_record(box: ToolBox, caller: Caller) -> bool:
         "SELECT 1 FROM disclosure_log WHERE person_id = ? AND kind = 'record' AND at >= ? "
         "UNION ALL SELECT 1 FROM host_message WHERE chat_id = ? AND forwarded = 1 AND created_at >= ? "
         "UNION ALL SELECT 1 FROM module_call WHERE person_id = ? AND bytes > 0 AND at >= ? "
-        "UNION ALL SELECT 1 FROM web_search_log WHERE person_id = ? AND refused IS NULL AND at >= ? LIMIT 1",
+        f"AND run_id {NOT_A_ROUND} "  # #638: what a round reads never comes into their session
+        "UNION ALL SELECT 1 FROM web_search_log WHERE person_id = ? AND refused IS NULL AND at >= ? "
+        f"AND run_id {NOT_A_ROUND} LIMIT 1",
         (caller.person_id, since, caller.chat_id, since, caller.person_id, since, caller.person_id, since),
     ).fetchone()
     return row is not None

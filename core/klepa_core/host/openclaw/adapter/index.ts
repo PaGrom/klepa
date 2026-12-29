@@ -381,9 +381,12 @@ export function toolSignature(
   tool: string,
   params: Record<string, unknown>,
   forwarded = false,
+  step?: number,
 ): string {
-  // a call of a turn whose message was someone else's words says so under the signature (v3 phase 1b-2)
-  const lines = [TOOL_DOMAIN, runId, toolCallId, tool, canonical(params), ...(forwarded ? ["forwarded"] : [])];
+  // a call of a turn whose message was someone else's words says so under the signature (v3 phase 1b-2), and a call of
+  // a look of the rounds, in which of the run's model requests it was written (#638)
+  const more = [...(forwarded ? ["forwarded"] : []), ...(step === undefined ? [] : [`step ${step}`])];
+  const lines = [TOOL_DOMAIN, runId, toolCallId, tool, canonical(params), ...more];
   const signed = lines.join("\n");
   return createHmac("sha256", key).update(signed, "utf8").digest("hex");
 }
@@ -448,8 +451,8 @@ export class CoreLink {
   }
 
   /** The signature Core checks on a call of one of its tools. */
-  signTool(runId: string, toolCallId: string, tool: string, params: Record<string, unknown>, forwarded = false): string {
-    return toolSignature(this.signingKey(), runId, toolCallId, tool, params, forwarded);
+  signTool(runId: string, toolCallId: string, tool: string, params: Record<string, unknown>, forwarded = false, step?: number): string {
+    return toolSignature(this.signingKey(), runId, toolCallId, tool, params, forwarded, step);
   }
 
   /** Send one message and return Core's answer, or throw: unsigned, for another message, or refused. */
@@ -1241,6 +1244,16 @@ function runTools(): Map<string, ReadonlySet<string>> {
   const store = globalThis as unknown as Record<symbol, Map<string, ReadonlySet<string>> | undefined>;
   store[RUN_TOOLS] ??= new Map();
   return store[RUN_TOOLS];
+}
+
+const RUN_STEPS = Symbol.for("klepa-adapter.run-steps");
+
+/** Per run whose steps Core wants to know (#638: a look of the rounds), how many model requests its attempt has made:
+ *  Core decides by it which calls were written before a stranger's text was there. */
+function runSteps(): Map<string, number> {
+  const store = globalThis as unknown as Record<symbol, Map<string, number> | undefined>;
+  store[RUN_STEPS] ??= new Map();
+  return store[RUN_STEPS];
 }
 
 // ---- #789: `answer_now`, the model's answer in the same step as its changes --------------------------------------------
@@ -3113,6 +3126,9 @@ export function hookHandlers(
           runTools().set(facts.run_id, new Set(tools));
           runTrouble().delete(facts.run_id); // an earlier attempt's
           if (runTools().size > KEEP_RUNS) runTools().delete(runTools().keys().next().value as string);
+          runSteps().delete(facts.run_id); // each attempt counts anew
+          if (answer.steps === true) runSteps().set(facts.run_id, 0);
+          if (runSteps().size > KEEP_RUNS) runSteps().delete(runSteps().keys().next().value as string);
         }
         // masked when handed over, and again by the model-request guard (#485): masking is idempotent
         return { systemPrompt: masker.mask(answer.instruction), toolsAllow: toolNames(tools) };
@@ -3194,7 +3210,7 @@ export function hookHandlers(
         const callId = text(ctx?.toolCallId ?? event?.toolCallId);
         if (name === WEB_SEARCH) {
           const params = searchParams(event?.params);
-          return askCore(link, warn, name, runId, callId, { query: params.query }, params);
+          return askCore(link, warn, name, runId, callId, { query: params.query, step: runSteps().get(runId) }, params);
         }
         const pinned = pinnedParams(name, event?.params);
         // #627: OpenClaw's index may still hold a line that was to be forgotten; Core knows whose, and until when
@@ -3214,8 +3230,10 @@ export function hookHandlers(
       delete params._klepa;
       try {
         const forwarded = forwardedRuns().has(runId);
-        const sig = link.signTool(runId, toolCallId, name.slice(TOOL_PREFIX.length), params, forwarded);
-        const stamp = { run_id: runId, tool_call_id: toolCallId, sig, ...(forwarded ? { forwarded: true } : {}) };
+        const step = runSteps().get(runId);
+        const sig = link.signTool(runId, toolCallId, name.slice(TOOL_PREFIX.length), params, forwarded, step);
+        const more = { ...(forwarded ? { forwarded: true } : {}), ...(step === undefined ? {} : { step }) };
+        const stamp = { run_id: runId, tool_call_id: toolCallId, sig, ...more };
         return { params: { ...params, _klepa: stamp } };
       } catch (error) {
         warn(`tool call: ${why(error)}`);
@@ -3373,6 +3391,8 @@ export function hookHandlers(
       const run = text(ctx?.runId);
       if (run !== undefined) witness.mark(run);
       else for (const key of [text(ctx?.sessionId), text(ctx?.sessionKey)]) if (key !== undefined) witness.mark(key);
+      const steps = run === undefined || event?.requestKind !== "turn" ? undefined : runSteps().get(run);
+      if (run !== undefined && steps !== undefined) runSteps().set(run, steps + 1);
       if (!masker.hasTable()) throw new Error("no mask table from Core yet");
       const payload = event?.payload;
       const allowed = run === undefined ? undefined : runTools().get(run);

@@ -17,7 +17,7 @@ import sqlite3
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -170,13 +170,16 @@ class ToolRefused(Exception):
 
 
 def signature(
-    key: bytes, run_id: str, call_id: str, tool: str, params: Mapping[str, Any], forwarded: bool = False
-) -> str:
+    key: bytes, run_id: str, call_id: str, tool: str, params: Mapping[str, Any], forwarded: bool = False,
+    step: int | None = None,
+) -> str:  # fmt: skip
     """The adapter's signature of one call. In channel mode (v3) a call of a turn whose message the model was told is
-    forwarded signs one more line: the mark can be neither dropped nor added after the plugin signed."""
+    forwarded signs one more line: the mark can be neither dropped nor added after the plugin signed. So does a call of
+    a look of the rounds, with the number of the model's step that wrote it (#638)."""
     lines = [TOOL_DOMAIN, run_id.encode(), call_id.encode(), tool.encode(), canonical_json(params)]
-    signed = b"\n".join([*lines, b"forwarded"] if forwarded else lines)
-    return hmac.new(key, signed, hashlib.sha256).hexdigest()
+    lines += [b"forwarded"] if forwarded else []
+    lines += [] if step is None else [f"step {step}".encode()]
+    return hmac.new(key, b"\n".join(lines), hashlib.sha256).hexdigest()
 
 
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -229,6 +232,7 @@ class Caller:
     )
     link: int | None = None  # a run that reads a page (#737): its message
     step: tuple[str, int] | None = None  # a small step of the rounds (#638): its kind and its id
+    at_step: int | None = None  # in a look of the rounds: the number of the model's request that wrote the call
     call_id: str = ""  # the tool call's own id in its turn
     row_id: int | None = None  # the ledger row (host_message) of the message the turn answers
     attempt: str = ""  # the run and when it was registered: OpenClaw retries a resume under the same run id
@@ -505,10 +509,13 @@ class ToolBox:
         return one_space.without(result)
 
     def _authorize(self, name: str, klepa: object, params: dict[str, Any]) -> Caller:
-        if not isinstance(klepa, dict) or set(klepa) - {"forwarded"} != {"run_id", "tool_call_id", "sig"}:
+        if not isinstance(klepa, dict) or set(klepa) - {"forwarded", "step"} != {"run_id", "tool_call_id", "sig"}:
             raise ToolRefused("the call is not signed")
         forwarded = "forwarded" in klepa
         if forwarded and klepa["forwarded"] is not True:  # only the mark itself: false is the call without it
+            raise ToolRefused("the call is not signed")
+        step = klepa.get("step")
+        if "step" in klepa and (type(step) is not int or not 0 <= step < 10_000):
             raise ToolRefused("the call is not signed")
         run_id, call_id, sig = klepa["run_id"], klepa["tool_call_id"], klepa["sig"]
         if not all(isinstance(value, str) for value in (run_id, call_id, sig)):
@@ -518,7 +525,7 @@ class ToolBox:
         if not _SIG.fullmatch(sig):
             raise ToolRefused("the call is not signed")
         try:
-            expected = signature(self.key, run_id, call_id, name, params, forwarded)
+            expected = signature(self.key, run_id, call_id, name, params, forwarded, step)
         except (TypeError, ValueError, UnicodeError):
             raise ToolRefused("the call is not signed") from None
         if not hmac.compare_digest(expected, sig):
@@ -550,7 +557,7 @@ class ToolBox:
                     (run_id,),
                 )
         if int(run["sender_id"]) in self.readers:
-            return self._reading(run_id, int(run["chat_id"]), run["message_id"])
+            return replace(self._reading(run_id, int(run["chat_id"]), run["message_id"]), at_step=step)
         person = self.members.get(int(run["sender_id"]))
         if person is None:
             raise ToolRefused("the turn is not a member's")

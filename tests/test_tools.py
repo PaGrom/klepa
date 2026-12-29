@@ -101,6 +101,8 @@ def test_a_forwarded_signature_signs_one_more_line():
     assert signature(KEY, "run-1", "call-1", "search", {"query": "x"}) == expected
     forwarded = hmac.new(KEY, plain + b"\nforwarded", hashlib.sha256).hexdigest()
     assert signature(KEY, "run-1", "call-1", "search", {"query": "x"}, True) == forwarded
+    steps = {signature(KEY, "run-1", "call-1", "search", {"query": "x"}, step=step) for step in (None, 0, 1, 2)}
+    assert len(steps) == 4  # #638: which of the run's requests wrote it cannot be changed afterwards
 
 
 def _unmarked(arguments):

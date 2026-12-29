@@ -1038,6 +1038,47 @@ test("nothing but that refusal, in this turn, is changed", () => {
   assert.equal(sayLaterNames(bare), bare);
 });
 
+test("a call of a look says in which of the run's requests it was written, and signs it (#638)", async () => {
+  const core = fakeCore((m) =>
+    m.type === "prompt_built"
+      ? { ok: true, instruction: "I", tools_allow: ["klepa__get", "web_search"], ...(m.run_id === "job-1" ? { steps: true } : {}) }
+      : { ok: true, allow: true, reason: "" },
+  );
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    const asks = (runId: string, requestKind = "turn") =>
+      hooks.before_model_request({ payload: openai(["klepa__get"]), requestKind }, { runId });
+    const call = async (runId: string, toolCallId: string) => {
+      const ctx = { runId, toolCallId, sessionKey: "agent:rounds:klepa-job:1" };
+      const got = await hooks.before_tool_call({ toolName: "klepa__get", params: { id: "p1" } }, ctx);
+      const { step, sig } = (got as { params: { _klepa: { step?: number; sig: string } } }).params._klepa;
+      assert.equal(sig, toolSignature(KEY, runId, toolCallId, "get", { id: "p1" }, false, step));
+      await hooks.before_tool_call({ toolName: "web_search", params: { query: "q" } }, ctx);
+      const sent = core.seen.at(-1)!;
+      assert.equal(sent.type, "web_search");
+      assert.equal(sent.step, step);
+      return step;
+    };
+    assert.notEqual(toolSignature(KEY, "r", "c", "get", {}, false, 1), toolSignature(KEY, "r", "c", "get", {}, false, 2));
+    for (const runId of ["job-1", "run-own"]) await hooks.before_prompt_build({}, { runId });
+    await asks("job-1");
+    assert.equal(await call("job-1", "c1"), 1);
+    assert.equal(await call("job-1", "c2"), 1);
+    await asks("job-1", "compaction");
+    assert.equal(await call("job-1", "c3"), 1);
+    await asks("job-1");
+    assert.equal(await call("job-1", "c4"), 2);
+    await hooks.before_prompt_build({}, { runId: "job-1" }); // its next attempt counts anew
+    await asks("job-1");
+    assert.equal(await call("job-1", "c5"), 1);
+    await asks("run-own");
+    assert.equal(await call("run-own", "c1"), undefined); // a person's turn says nothing of it
+  } finally {
+    cleanup();
+  }
+});
+
 test("a refused call counts for its own turn alone", () => {
   const result = (toolName: string, said: string) => ({ role: "toolResult", toolName, content: [{ type: "text", text: said }] });
   const refused = (name: string) => result(name, `${name} is not available in this turn. Do not retry ${name}.`);
