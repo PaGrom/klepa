@@ -44,6 +44,7 @@ def test_what_was_shown_may_be_said(text):
         ("The museum is shut on 2 January, Friday.", "is a Saturday"),
         ("The museum is shut tomorrow.", "2026-12-29"),
         ("The museum opens at 13:15.", "13:15"),
+        ("It opens at 13:15: come in time.", "13:15"),
         ("The museum is shut on 02.01., Friday.", "is a Saturday"),
         ("The museum opens at 13.15.", "13.15"),
         ("A ticket is 40 EUR.", "40"),

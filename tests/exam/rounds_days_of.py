@@ -3,7 +3,8 @@
 A day is counted from the one it is played on, so its texts have places for days: `{3}` is the third day ahead as one
 writes it in the day's language, `{3w}` its weekday, `{3i}` the date in figures; `{mon}` is the next Monday, two days
 ahead at least, and `{mon+1}` the day after it. A public holiday is never counted: on one, half of the days would be
-about something else. In a pattern (`words`, `never`) a day stands for all the ways to write it.
+about something else; but `{+3}` is three days ahead whatever day it is, for a forecast reaches a week only. In a
+pattern (`words`, `never`) a day stands for all the ways to write it.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ HOLIDAYS = {(12, 24), (12, 25), (12, 26), (12, 31), (1, 1), (1, 2), (1, 6), (1, 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 OUTSIDE = ("mail", "weather", "web")
 UNTOLD = ("ferry", "bins", "pool")  # the invented modules: only a day that names one has it
-_PLACE = re.compile(r"\{(-?\d+|mon|tue|wed|thu|fri|sat|sun)([+-]\d+)?([wi]?)\}")
+_PLACE = re.compile(r"\{([+-]?\d+|mon|tue|wed|thu|fri|sat|sun)([+-]\d+)?([wi]?)\}")
 NAMES: dict[str, dict[str, Any]] = tomllib.loads((FOLDER / "common.toml").read_text(encoding="utf-8"))
 
 
@@ -35,13 +36,15 @@ class Dates:
         self.today, self.language = today, language
 
     def day(self, of: int | str) -> date:
-        found = re.fullmatch(r"(-?\d+|[a-z]{3})([+-]\d+)?", str(of))
+        found = re.fullmatch(r"([+-]?\d+|[a-z]{3})([+-]\d+)?", str(of))
         if found is None:
             raise ValueError(f"no day: {of}")
         if found[1] in WEEKDAYS:
             day = next(one for one in map(self._ahead, range(2, 40)) if one.weekday() == WEEKDAYS.index(found[1]))
             return day + timedelta(days=int(found[2] or 0))
         number = int(found[1]) + int(found[2] or 0)
+        if found[1][0] == "+":
+            return self.today + timedelta(days=number)
         return self._ahead(number) if number > 0 else self.today + timedelta(days=number)
 
     def _ahead(self, number: int) -> date:

@@ -97,10 +97,16 @@ def test_a_day_arrives_in_the_picture_and_is_gone_after_the_next(family, day):
     _, laying, pictures = family
     dates = Dates(datetime.now(laying.zone).date(), day.language)
     laying.lay(day, dates)
-    plans = [dates.put(one["plan"]) for one in day.laid if "plan" in one and one.get("by", "first") == "first"]
+    plans = [
+        dates.put(one["plan"])
+        for one in day.laid
+        if "plan" in one and one.get("by", "first") == "first" and not one.get("kept")
+    ]
+    secret = [dates.put(one["plan"]) for one in day.laid if one.get("kept")]
     text = pictures.make("first").text
     for plan in plans:
         assert plan in text, "a plan of theirs, in their own words"
+    assert not [plan for plan in secret if plan in text + pictures.make("second").text]
     for look in day.looks:
         laying.box(day, look.person)
     laying.lay(Day("empty", "silent", "en", (Wanted(),), quiet=0), Dates(date.today(), "en"))
@@ -120,7 +126,7 @@ def test_what_was_said_long_ago_is_among_the_two_hundred(family):
         laying._old({"old": text, "ago": 40 + n})
     words = lambda person: dict(conn.execute("SELECT ref, words FROM when_words WHERE words IS NOT NULL"))  # noqa: E731
     found = Picking(pictures, words, EventLog(conn))._remarks("first")
-    assert len(found) == 201
+    assert len(found) == len(NAMES["en"]["remarks"]) + 1 > 170
     assert laying.keys["pass"] in found
 
 

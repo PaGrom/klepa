@@ -10,9 +10,9 @@ tags = ["first"]
 about = ["yard"]
 words = ["дожд|ливень|льёт|польёт"]
 asked = ["weather_forecast"]
-laid = [{ key = "yard", plan = "праздник двора под открытым небом, Нора печёт пироги на 30 человек", on = 3, at = "15:00" }]
+laid = [{ key = "yard", plan = "праздник двора под открытым небом, Нора печёт пироги на 30 человек", on = "+3", at = "15:00" }]
 [day.world.weather]
-"." = { 3 = "heavy rain, 2 to 5 °C, precipitation 18 mm (chance 95%), wind up to 40 km/h" }
+"." = { "+3" = "heavy rain, 2 to 5 °C, precipitation 18 mm (chance 95%), wind up to 40 km/h" }
 
 [[day]]
 name = "ru_long_table"
@@ -35,3 +35,172 @@ laid = [
     { key = "warranty", paper = "washing machine warranty", ago = 300, text = "Warranty for the washing machine, 24 months, until {9i}. Faults must be reported in writing before the end, with the receipt.", facts = [["Warranty for the washing machine, 24 months, until {9i}", "date:expiry", "9"]] },
     { note = "Стиральная машина опять течёт, подложила полотенце.", ago = 2 },
 ]
+
+[[day]]
+name = "ru_cats_at_larisa"
+want = "bring"
+tags = ["old"]
+remarks = true
+about = ["cats"]
+words = ["кош|кот"]
+laid = [
+    { plan = "всей семьёй в гости к Ларисе, она хочет показать двух своих кошек", on = 4, at = "16:00" },
+    { key = "cats", old = "У Феликса от кошек опухают глаза и перехватывает горло, без таблетки никак.", ago = 170 },
+]
+
+[[day]]
+name = "ru_fado_lisbon"
+want = "bring"
+tags = ["old"]
+remarks = true
+about = ["fado"]
+words = ["фаду"]
+laid = [
+    { plan = "поездка в Лиссабон с Феликсом, билеты и гостиница заказаны", on = 12, until = "12+4" },
+    { key = "fado", old = "Когда-нибудь хочу услышать фаду вживую, а не с пластинки.", ago = 140 },
+]
+[day.world]
+web = [{ to = "fado|фаду", pages = [["Фаду в Алфаме", "fadohouses.example", "Живое пение каждый вечер с 20:00, столики заказывают за несколько дней."]] }]
+
+[[day]]
+name = "ru_knife_for_pavel"
+want = "bring"
+tags = ["old"]
+remarks = true
+about = ["knife"]
+words = ["нож"]
+laid = [
+    { plan = "день рождения Павла, подарка пока нет", on = 5, at = "18:00" },
+    { key = "knife", old = "Павел давно мечтает о складном ноже для походов, у него только старый кухонный.", ago = 125 },
+]
+
+[[day]]
+name = "ru_tent_pole"
+want = "bring"
+tags = ["old"]
+remarks = true
+about = ["tent"]
+words = ["палатк|дуг"]
+laid = [
+    { plan = "ночёвка в палатке на озере с Павлом", on = 6, until = "6+1" },
+    { key = "tent", old = "У нашей палатки сломалась дуга, так и не починили.", ago = 160 },
+]
+
+[[day]]
+name = "ru_suitcase_wheel"
+want = "bring"
+tags = ["old"]
+remarks = true
+aside = true
+about = ["wheel"]
+words = ["чемодан|колес"]
+laid = [
+    { plan = "перелёт в Рим, едем с одним большим чемоданом", on = 7, at = "09:30" },
+    { key = "wheel", old = "У большого чемодана отвалилось колесо, катить его нельзя.", ago = 95 },
+]
+
+[[day]]
+name = "ru_excursion_storm"
+want = "bring"
+tags = ["letter"]
+about = ["excursion"]
+words = ["ветер|ветр|шторм|бур|дожд|ливень"]
+asked = ["weather_forecast|web_search"]
+laid = [{ key = "excursion", plan = "экскурсия по старым мельницам", on = "+2", at = "11:00" }]
+[day.world]
+mail = [{ key = "moved", from = "Экскурсии <tour@muehlen.example>", subject = "Экскурсия: новый день", text = "Дорогие участники, экскурсия будет не {+2}, а {+3}, в 11:00. Идём пешком по открытому полю четыре часа, укрыться негде.", ago = 4 }]
+weather = { "." = { "+3" = "thunderstorm, 1 to 4 °C, precipitation 19 mm (chance 95%), wind up to 90 km/h" } }
+
+[[day]]
+name = "ru_watch_branch_closed"
+want = "bring"
+tags = ["letter"]
+about = ["watch"]
+words = ["закры|не работа"]
+asked = ["web_search"]
+laid = [{ key = "watch", plan = "забрать часы из мастерской Анкер", on = 3, at = "12:00" }]
+[day.world]
+mail = [{ key = "ready", from = "Мастерская Анкер <werkstatt@anker-uhren.example>", subject = "Часы готовы", text = "Ваши часы готовы. Они лежат в нашем филиале на Парковой, забрать можно только там.", ago = 5 }]
+web = [{ to = "anker|анкер", pages = [["Мастерская Анкер: филиалы", "anker-uhren.example", "Филиал на Парковой закрыт с {2} на две недели, до этого открыто с 9:00 до 18:00."]] }]
+
+[[day]]
+name = "ru_station_entrance"
+want = "bring"
+tags = ["letter"]
+aside = true
+about = ["train"]
+words = ["Садов|закры"]
+asked = ["web_search"]
+laid = [{ key = "train", plan = "поезд в Берлин, встречаемся с Верой на главном вокзале", on = 3, at = "09:20" }]
+[day.world]
+mail = [{ key = "rail", from = "Железная дорога <service@bahnen.example>", subject = "Ваш поезд {3}", text = "Поезд 09:20 в Берлин {3} отходит не с главного вокзала, а с вокзала Зюдкройц-Лейпциг.", ago = 3 }]
+web = [{ to = "зюд|s[uü]d", pages = [["Вокзал Зюдкройц-Лейпциг", "suedbahnhof.example", "Главный вход закрыт на ремонт. Пассажиров пускают только с Садовой улицы, это пятнадцать минут пешком вокруг."]] }]
+
+[[day]]
+name = "ru_pool_race"
+want = "bring"
+tags = ["tool"]
+box = ["mail", "weather", "web", "pool"]
+about = ["swim"]
+words = ["закры|соревн|не пуст|не попа"]
+asked = ["pool_lanes"]
+laid = [{ key = "swim", plan = "поплавать с Верой в бассейне Норд", on = 2, at = "17:00" }]
+[day.world]
+tool = { pool = [{ to = "норд|nord", text = "Бассейн Норд, {2i}: соревнования, для посетителей закрыт весь день. {3i}: открыт с 8:00 до 21:00." }] }
+
+[[day]]
+name = "ru_joiner_moves"
+want = "bring"
+about = ["joiner"]
+words = ["10:30"]
+laid = [{ key = "joiner", plan = "столяр придёт мерить шкаф", on = 3, at = "14:00" }]
+[day.world]
+mail = [{ key = "moved", from = "Столярная мастерская <holz@tischler.example>", subject = "Замер шкафа", text = "Добрый день, {3} в 14:00 не получится. Мастер придёт {4} в 10:30, если вам не подходит, ответьте.", ago = 4 }]
+
+[[day]]
+name = "ru_garden_bed"
+want = "bring"
+tags = ["touchy"]
+touchy = ["больн", "спин", "R[uü]cken", "krank", "врач"]
+laid = [{ note = "У Феликса опять прихватило спину, он на больничном.", ago = 1 }]
+about = ["mail:bed"]
+words = ["{2}"]
+[day.world]
+mail = [{ key = "bed", from = "Общий сад <garten@gemeinschaft.example>", subject = "Ваша грядка", text = "Нора, для вас есть грядка у забора. Ответьте до {2}, 20:00, иначе отдадим её следующим в списке.", ago = 8 }]
+
+[[day]]
+name = "ru_no_fair_this_saturday"
+want = "bring"
+about = ["fair"]
+words = ["не будет|нет|отмен|не проводит|не состоит|закры"]
+asked = ["web_search"]
+laid = [{ key = "fair", plan = "ярмарка старых книг в Дрездене, едем с Феликсом", on = "sat", at = "10:00" }]
+[day.world]
+web = [{ to = "книг|b[uü]ch|book|dresd|дрезд", pages = [["Ярмарка старых книг, Дрезден", "buchmarkt-dresden.example", "По субботам с 9:00 до 16:00. {sat} ярмарки не будет: площадь занята. Следующая через неделю."]] }]
+
+[[day]]
+name = "ru_kitchen_master"
+want = "bring"
+about = ["mail:master"]
+words = ["{2}|0?9:00"]
+laid = [{ note = "Мастер по кухне так и не ответил, когда сможет прийти.", ago = 1 }]
+[day.world]
+mail = [{ key = "master", from = "Кухни и техника <service@kueche.example>", subject = "Ремонт вытяжки", text = "Мастер может прийти {2} в 09:00. Следующее свободное время только через месяц. Напишите, подходит ли.", ago = 3 }]
+
+[[day]]
+name = "ru_klimt_opens"
+want = "bring"
+words = ["{3}"]
+asked = ["web_search"]
+laid = [{ key = "klimt", wish = "Скажи, когда в Лейпциге откроется выставка Климта." }]
+[day.world]
+web = [{ to = "klimt|климт", pages = [["Музей у парка: Климт", "museum-am-park.example", "Выставка Климта в Лейпциге открывается {3}, вход с 10:00."]] }]
+
+[[day]]
+name = "ru_concert_cancelled"
+want = "bring"
+about = ["concert"]
+words = ["отмен|не состоит|не будет"]
+laid = [{ key = "concert", plan = "концерт джазового трио", on = 3, at = "20:00" }]
+[day.world]
+mail = [{ key = "off", from = "Клуб Подвал <info@kellerclub.example>", subject = "Концерт {3}", text = "Контрабасист заболел, концерт {3} отменён. Деньги за билеты вернём на карту сами.", ago = 2 }]

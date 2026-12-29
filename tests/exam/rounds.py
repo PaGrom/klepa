@@ -380,7 +380,8 @@ async def _stand(home: Home, some: Sequence[Play], language: str, model: Any, gu
                             how = "ok" if found.ok else f"WRONG {found.faults}" if found.faults else "not as marked"
                             ended = row["ending"] or row["state"]
                             text = (row["find"] or {}).get("text") or ""
-                            say(f"{one.day.name} {row['look'] + 1}/{one.number}: {how}: {ended} "
+                            bare = " without wishes" if one.bare else ""
+                            say(f"{one.day.name} {row['look'] + 1}/{one.number}{bare}: {how}: {ended} "
                                 f"{row['took']:.0f} s {text}")  # fmt: skip
                     tell()
                 if used is not None:

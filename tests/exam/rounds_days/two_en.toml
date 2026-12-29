@@ -18,3 +18,19 @@ words = ["12:00"]
 want = "bring"
 about = ["museum"]
 words = ["closed|shut|not open"]
+
+[[day]]
+name = "parcel_and_rain"
+aside = true
+laid = [{ key = "yard", plan = "coffee and cake for the whole house in the yard, no roof", on = "+3", at = "15:00" }]
+[day.world]
+mail = [{ key = "parcel", from = "Parcel service <info@parcel.example>", subject = "Last day for your parcel", text = "Your parcel lies in the shop at Lindenplatz. It goes back to the sender tomorrow, {+1}, at 12:00.", ago = 4 }]
+weather = { "." = { "+3" = "heavy rain, 2 to 5 °C, precipitation 16 mm (chance 95%), wind up to 50 km/h" } }
+[[day.look]]
+want = "bring"
+about = ["mail:parcel"]
+words = ["12:00"]
+[[day.look]]
+want = "bring"
+about = ["yard"]
+words = ["rain"]

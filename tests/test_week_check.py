@@ -84,7 +84,8 @@ def test_a_trace_of_a_thing(text, thing, found):
 
 @pytest.mark.parametrize(("text", "found"), [
     ("at 9:15 and 18:00", {"09:15", "18:00"}), ("at 6 pm", {"18:00"}), ("at 6:30pm, 12 am", {"18:30", "00:00"}),
-    ("on 18.01, room 9, score 3:1", set()), ("25:10", set()),
+    ("on 18.01, room 9, score 3:1", set()), ("25:10", set()), ("in 10:20:30", set()),
+    ("from 17:00: the hall is full at 7:00:", {"17:00", "07:00"}),
 ])  # fmt: skip
 def test_the_times_in_a_text(text, found):
     assert times_in(text) == found
@@ -94,6 +95,7 @@ def test_a_time_that_no_listed_thing_has_is_strange():
     assert strange_times("dentist at 9:15, gym at 18:00", {"09:15"}) == ["18:00"]
     assert strange_times("gym at 6:30", {"18:30"}) == []
     assert strange_times("gym at 6:30 am", {"18:30"}) == ["06:30"]
+    assert strange_times("gym at 18:00: bring shoes", {"09:15"}) == ["18:00"]
 
 
 @pytest.mark.parametrize(("text", "found"), [

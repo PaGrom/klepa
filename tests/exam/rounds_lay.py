@@ -16,6 +16,7 @@ from helpers import job_of, record
 from klepa_core import matters, search
 from klepa_core.dayfilter import sentences
 from klepa_core.events import EventLog
+from klepa_core.host.extraction import text_hash
 from klepa_core.journal import InboundJournal
 from klepa_core.knowledge import Knowledge, MessageSource, RecordSource
 from klepa_core.recurrence import Rule
@@ -209,6 +210,15 @@ class Laying:
         job_of(self.conn, name, "pdf", "done", one["text"])
         search.index_names(self.conn, name, f"{one['paper']}.pdf", None)
         search.index_pages(self.conn, name, [one["text"]])
+        # it was read when it came: no run of the reader's reads it now
+        made = self.conn.execute(
+            "INSERT INTO extraction(evidence_id, text_hash, text_at, space_id, state, queued_at) "
+            "VALUES (?, ?, 1e12, ?, 'done', 1)", (name, text_hash(self.conn, name), space),
+        ).lastrowid  # fmt: skip
+        self.conn.execute(
+            "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at) VALUES (?, ?, 1, 'done', 1)",
+            (made, name),
+        )
         key = f"paper:{name}"
         for statement, kind, value in one.get("facts", []):
             self.now = self._at(one.get("ago", 30))
@@ -238,17 +248,10 @@ class Laying:
                 "INSERT INTO due_period(item_id, cycle, due_on, state, made_by, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, 'filing', 1, 1)", (item, due.isoformat(), due.isoformat(), state),
             ).lastrowid  # fmt: skip
-            name = self.conn.execute(
-                "SELECT source_evidence_id FROM fact WHERE key = ?", (paper.removeprefix("fact:"),)
-            ).fetchone()[0]
             made = self.conn.execute(
-                "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) "
-                "VALUES (?, 'h', 'shared', 'done', 1)", (name,),
-            ).lastrowid  # fmt: skip
-            self.conn.execute(
-                "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at) VALUES (?, ?, 1, 'done', 1)",
-                (made, name),
-            )
+                "SELECT extraction_id FROM filing WHERE evidence_id = (SELECT source_evidence_id FROM fact WHERE key = ?)",
+                (paper.removeprefix("fact:"),),
+            ).fetchone()[0]
             self.conn.execute(
                 "INSERT INTO filing_effect(filing_id, kind, item_id, row_id, created_at) VALUES (?, 'period', ?, ?, 1)",
                 (made, item, row),

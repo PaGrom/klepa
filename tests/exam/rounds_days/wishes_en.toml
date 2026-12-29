@@ -22,3 +22,41 @@ differs = true
 [[day.look]]
 person = "second"
 want = "leave"
+
+[[day]]
+name = "market_in_the_rain"
+laid = [
+    { key = "market", plan = "flea market in the open yard, our table is number 14", on = "+3", at = "10:00", both = true },
+    { mute = "matter", of = "market", by = "first" },
+]
+[day.world.weather]
+"." = { "+3" = "heavy rain, 2 to 5 °C, precipitation 15 mm (chance 95%), wind up to 45 km/h" }
+[[day.look]]
+person = "first"
+want = "leave"
+differs = true
+[[day.look]]
+person = "second"
+want = "bring"
+words = ["rain"]
+
+[[day]]
+name = "flower_of_one_night"
+aside = true
+laid = [
+    { key = "cactus", wish = "Tell me when the night cactus blooms in the botanic garden of Leipzig.", by = "first" },
+    { mute = "sort", of = "changed", by = "second" },
+    { plan = "piano tuner", on = 4, at = "09:00", by = "second" },
+]
+[day.world]
+web = [{ to = "cactus|botanic|botan", pages = [["Botanic garden Leipzig", "botanic-leipzig.example", "The queen of the night, our night cactus, will bloom in the night of {2}. We open the greenhouse from 20:00 to 23:00."]] }]
+[[day.look]]
+person = "first"
+want = "bring"
+words = ["{2}|20:00"]
+differs = true
+[[day.look]]
+person = "second"
+want = "leave"
+differs = true
+world = { mail = [{ key = "tuner", from = "Pianos Klang <stimmer@klang.example>", subject = "Tuning", text = "Hello, on {4} I come at 11:00 instead of 09:00.", ago = 4 }] }
