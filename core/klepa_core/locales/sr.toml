@@ -157,11 +157,8 @@ week_deadline = "📄 Rok: {text}"
 week_expected = "📄 Rok za plaćanje je obično ovih dana: {text}"
 week_expected_other = "📄 Rok je obično ovih dana: {text}"
 about_day = "oko {day}"
-summary_every_day = "Svaki dan: {text}"
 summary_every_day_until = "Svaki dan do {end}: {text}"
-summary_often = "Redovno: {text}"
 summary_often_until = "Redovno do {end}: {text}"
-summary_open = "Još otvoreno: {items}"
 summary_more = "…i još {n}"
 month_head = "🗓 Evo šta je ovog meseca:"
 month_head_late = "🗓 Evo šta je ovog meseca, od prvog:"
@@ -939,11 +936,21 @@ were = []
 [day_parts]
 # what stands before a day or an hour, and more forms of the weekdays (#943)
 before = ["u", "do", "od", "za", "у", "до", "од", "за"]
-weekdays = [
-    "ponedeljka", "utorka", "sredu", "srede", "četvrtka", "petka", "subotu", "subote", "nedelju", "nedelje",
-    "понедељак", "понедељка", "уторак", "уторка", "среда", "среду", "среде", "четвртак", "четвртка", "петак",
-    "петка", "субота", "суботу", "суботе", "недеља", "недељу", "недеље", "pon", "uto", "sre", "čet", "sub", "ned",
+weekdays = [  # from Monday
+    ["ponedeljka", "понедељак", "понедељка", "pon"],
+    ["utorka", "уторак", "уторка", "uto"],
+    ["sredu", "srede", "среда", "среду", "среде", "sre"],
+    ["četvrtka", "четвртак", "четвртка", "čet"],
+    ["petka", "петак", "петка"],
+    ["subotu", "subote", "субота", "суботу", "суботе", "sub"],
+    ["nedelju", "nedelje", "недеља", "недељу", "недеље", "ned"],
 ]
+# a day by where it stands, what joins the ends of a span, and what joins two days (#1209)
+today = ["danas", "данас"]
+tomorrow = ["sutra", "сутра"]
+after_tomorrow = ["prekosutra", "прекосутра"]
+to = ["do", "до"]
+and = ["i", "и"]
 words = [
     "jutro", "ujutru", "ujutro", "pre podne", "prepodne", "podne", "u podne", "posle podne", "popodne", "veče",
     "uveče", "večernje", "jutarnje", "noć", "noću", "za noć", "pre spavanja", "pred spavanje", "pre doručka",

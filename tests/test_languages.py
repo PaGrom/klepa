@@ -35,6 +35,7 @@ from klepa_core.search import find, index_names, index_pages
 from klepa_core.set_before import Unsaid, of_said
 from klepa_core.spaces import is_private_caption
 from klepa_core.still_says import gives_away, keeps_it_to_themselves, of_a_present, says_more
+from klepa_core.week_check import has_trace, says_day
 from test_memory_tools import OWNER, call, turn
 from test_moved_by_a_filing import filing, texts, there
 from test_notice_after_chat import chat  # noqa: F401  (fixture)
@@ -2048,3 +2049,51 @@ def test_what_goes_out_of_a_plan_with_a_dose_a_sum_or_a_secret(said, about, valu
 def test_a_russian_or_serbian_word_in_another_form_is_the_same_word(text, said, same):
     """#638: a plan's words are the family's own when a member said them, in whatever form."""
     assert stands_in(text, said) is same
+
+
+@pytest.mark.parametrize(("text", "day"), [
+    # Tuesday 29 December 2026
+    ("Сироп по вторник включительно", 29), ("со вторника по четверг сантехник", 30), ("Вт–чт сантехник", 30),
+    ("во вторник, 29 декабря", 29), ("аренда 29 и 30 декабря", 29), ("с 28 по 30 декабря", 29), ("29–31 декабря", 30),
+    ("29-го декабря", 29), ("гости с 28 декабря по 2 января", 31), ("завтра к врачу", 29), ("сегодня аренда", 28),
+    ("u utorak kod zubara", 29), ("od utorka do četvrtka", 30), ("29. i 30. decembra", 29),
+    ("sutra zubar", 29), ("у уторак код зубара", 29),
+    ("у вівторок до лікаря", 29), ("з вівторка до четверга", 30), ("у п'ятницю", 1), ("у п’ятницю", 1),
+    ("29 і 30 грудня", 29),
+])  # fmt: skip
+def test_a_week_says_the_day_in_every_language(text, day):
+    """#1209: the forms a summary may say a day in."""
+    wanted = date(2027, 1, day) if day < 28 else date(2026, 12, day)
+    assert says_day(text, wanted, month=False, today=date(2026, 12, 28))
+
+
+@pytest.mark.parametrize(("text", "found"), [
+    ("интернет до 14 числа", True), ("интернет до 14-го", True), ("інтернет до 14 числа", True),
+    ("гости с 1 по 31 января, интернет", False), ("интернет до 13 числа", False), ("14 человек", False),
+])  # fmt: skip
+def test_a_month_says_a_bill_s_day_by_its_number(text, found):
+    assert says_day(text, date(2027, 1, 14), month=True, today=date(2027, 1, 1), alone=True) is found
+
+
+@pytest.mark.parametrize("text", ["послезавтра аренда", "післязавтра оренда", "prekosutra kirija", "прекосутра кирија"])
+def test_a_week_says_the_day_after_tomorrow(text):
+    assert says_day(text, date(2026, 12, 30), month=False, today=date(2026, 12, 28))
+    assert not says_day(text, date(2026, 12, 29), month=False, today=date(2026, 12, 28))
+
+
+@pytest.mark.parametrize(("text", "day"), [
+    ("во вторник и четверг", 30), ("28 и 30 декабря", 29), ("с 30 по 31 декабря", 29), ("29 января", 29),
+    ("в среду", 29), ("29-го", 29), ("на этой неделе", 29), ("завтрак", 29), ("ove nedelje", 29),
+])  # fmt: skip
+def test_a_week_that_does_not_say_the_day(text, day):
+    assert not says_day(text, date(2026, 12, day), month=False, today=date(2026, 12, 28))
+
+
+@pytest.mark.parametrize(("text", "thing", "found"), [
+    ("Ольга всё ещё не записана к окулисту", "записать Ольгу к окулисту", True),
+    ("Фильтры так и не куплены", "купить фильтр", True),
+    ("Неделя лёгкая, отдыхайте", "купить фильтр", False),
+    ("Još nije zakazan zubar", "zakazati kod zubara", True),
+])  # fmt: skip
+def test_a_trace_of_a_thing_in_another_form(text, thing, found):
+    assert has_trace(text, thing) is found

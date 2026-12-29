@@ -167,11 +167,8 @@ TEXT_KEYS = (
     "week_expected",
     "week_expected_other",
     "about_day",
-    "summary_every_day",  # bills PR 3: the month and week summaries over items
-    "summary_every_day_until",
-    "summary_often",
+    "summary_every_day_until",  # bills PR 3: the month and week summaries over items
     "summary_often_until",
-    "summary_open",
     "summary_more",
     "month_head",
     "month_head_late",
@@ -842,6 +839,7 @@ def plural_category(rule: str, n: int) -> str:
 # what the words of a request for somebody with no name are told by (`called.asks`)
 ASKS = ("at_once", "alone", "every", "again", "them", "self", "past", "noun", "refusing", "until", "forget", "can",
         "polite", "tell", "also", "about", "without", "noting")  # fmt: skip
+_DAY_JOINS = ("today", "tomorrow", "to", "and", "after_tomorrow", "of_month")  # of `day_parts` (#1209)
 
 
 @dataclass(frozen=True)
@@ -870,7 +868,13 @@ class Locale:
     saying: tuple[str, ...] = ()  # #1031: words of a wish to forget that name nothing
     units: tuple[str, ...] = ()  # #1031: what a sum or a measure is counted in
     day_glue: tuple[str, ...] = ()  # #943: small words that stand before a day or an hour
-    weekdays: tuple[str, ...] = ()  # and more forms of the weekdays, the short ones too
+    weekdays: tuple[tuple[str, ...], ...] = ()  # and more forms of each weekday from Monday, the short ones too
+    today: tuple[str, ...] = ()  # #1209: a day by where it stands
+    tomorrow: tuple[str, ...] = ()
+    to: tuple[str, ...] = ()  # #1209: what joins the ends of a span of days
+    also: tuple[str, ...] = ()  # #1209: what joins two days
+    after_tomorrow: tuple[str, ...] = ()
+    of_month: tuple[str, ...] = ()  # #1209: the word after a day's number that makes it a day of the month
     pointing: tuple[str, ...] = ()  # #728: words that point at something
     birth: tuple[str, ...] = ()  # #680: how the words of a birthday begin
     short_names: tuple[str, ...] = ()  # #786: names that are one person's, each group in one line
@@ -1036,9 +1040,35 @@ def day_glue() -> frozenset[str]:
 @functools.cache
 def weekday_words() -> frozenset[str]:
     """#943: every locale's weekdays, in their forms and short."""
+    return frozenset(weekday_numbers())
+
+
+@functools.cache
+def weekday_numbers() -> dict[str, int]:
+    """#1209: each form of a weekday in every locale to its day, 0 for Monday (as `month_words`)."""
+    words: dict[str, int] = {}
+    for locale in (load_locale(code) for code in available_locales()):
+        named = [day.strip().lower() for day in locale.texts["week_weekdays"].split(",")]
+        forms = [[name] for name in named] if not locale.weekdays else [
+            [name, *more] for name, more in zip(named, locale.weekdays, strict=True)
+        ]  # fmt: skip
+        words.update((word, number) for number, those in enumerate(forms) for word in those)
+    return words
+
+
+@functools.cache
+def day_joins() -> dict[str, frozenset[str]]:
+    """#1209: every locale's words for "today", "tomorrow" and the day after it, what joins days: "to" a span, "and" two
+    of them, and what makes a number a day of the month."""
     locales = [load_locale(code) for code in available_locales()]
-    named = {day.strip().lower() for locale in locales for day in locale.texts["week_weekdays"].split(",")}
-    return frozenset(named.union(*(locale.weekdays for locale in locales)))
+    return {
+        "today": frozenset(word for locale in locales for word in locale.today),
+        "tomorrow": frozenset(word for locale in locales for word in locale.tomorrow),
+        "to": frozenset(word for locale in locales for word in locale.to),
+        "and": frozenset(word for locale in locales for word in locale.also),
+        "after_tomorrow": frozenset(word for locale in locales for word in locale.after_tomorrow),
+        "of_month": frozenset(word for locale in locales for word in locale.of_month),
+    }
 
 
 @functools.cache
@@ -1144,8 +1174,19 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     if not isinstance(day_glue, list) or not all(is_text(word) and word == word.lower() for word in day_glue):
         raise fail("day_parts.before must be a list of lower-case words")
     weekdays = (raw.get("day_parts") or {}).get("weekdays") or []
-    if not isinstance(weekdays, list) or not all(is_text(word) and word == word.lower() for word in weekdays):
-        raise fail("day_parts.weekdays must be a list of lower-case words")
+    if (
+        not isinstance(weekdays, list)
+        or len(weekdays) not in (0, 7)
+        or not all(
+            isinstance(forms, list) and all(is_text(word) and word == word.lower() for word in forms)
+            for forms in weekdays
+        )
+    ):
+        raise fail("day_parts.weekdays must be seven lists of lower-case words, from Monday")
+    joining = {key: (raw.get("day_parts") or {}).get(key) or [] for key in _DAY_JOINS}
+    for key, some in joining.items():  # #1209
+        if not isinstance(some, list) or not all(is_text(word) and word == word.lower() for word in some):
+            raise fail(f"day_parts.{key} must be a list of lower-case words")
     progress = raw.get("progress") or {}
     for key, fields in PROGRESS_FIELDS.items():
         template = progress.get(key)
@@ -1234,7 +1275,13 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         own_words={key: tuple(words_of) for key, words_of in own.items()},
         day_parts=tuple(day_parts),
         day_glue=tuple(day_glue),
-        weekdays=tuple(weekdays),
+        weekdays=tuple(tuple(forms) for forms in weekdays),
+        today=tuple(joining["today"]),
+        tomorrow=tuple(joining["tomorrow"]),
+        to=tuple(joining["to"]),
+        also=tuple(joining["and"]),
+        after_tomorrow=tuple(joining["after_tomorrow"]),
+        of_month=tuple(joining["of_month"]),
         birth=tuple(birth),
         short_names=tuple(names.get("short") or []),
         name_endings={letter: tuple(those.split()) for letter, those in endings.items()},
