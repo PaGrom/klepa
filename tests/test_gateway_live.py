@@ -5115,6 +5115,8 @@ async def test_the_rounds_small_steps_run_on_an_agent_of_their_own(stand_args, f
             if request.tool_results:
                 return fakemodel.Say("done")
             return fakemodel.Call("klepa__pick", {"lines": "1: 1"})
+        if "# Klepa looks around" in request.system and not request.tool_results:
+            return fakemodel.Call("klepa__leave", {"why": "nothing new"})
         return fakemodel.Say("OK")
 
     fake_model.script = script
@@ -5141,7 +5143,7 @@ async def test_the_rounds_small_steps_run_on_an_agent_of_their_own(stand_args, f
             day = then.date() + timedelta(days=30)
             matters.new_item(conn, space_id="shared", created_by="member", text="trip to Lisbon", on_date=day,
                              rule=None, todo=False, kind="event", now=now)  # fmt: skip
-            conn.execute("INSERT INTO round_pref(person_id, on_since) VALUES ('member', 1)")
+            conn.execute("INSERT INTO round_pref(person_id, on_since, times) VALUES ('member', 1, '[]')")
             conn.execute(
                 "INSERT INTO when_run(person_id, given, state, queued_at) VALUES ('member', ?, 'queued', ?)",
                 (json.dumps([["note", f"{said}.0"]]), now),
@@ -5159,7 +5161,8 @@ async def test_the_rounds_small_steps_run_on_an_agent_of_their_own(stand_args, f
         steps = [r for r in fake_model.requests if "# Klepa keeps" in r.system or "# Klepa looks for" in r.system]
         assert len(steps) >= 2
         assert set(steps[0].tools) == {f"klepa__{name}" for name in (*rounds.TOOLS, *rounds.BOX)}
-        [look] = [r for r in fake_model.requests if "# Klepa looks around" in r.system]
+        look, after = [r for r in fake_model.requests if "# Klepa looks around" in r.system]
+        assert "This look has ended" in after.tool_results[-1]
         assert remark in json.dumps(look.messages)  # what was picked lies in its picture
         assert "trip to Lisbon" in json.dumps(look.messages)
         assert "concert" not in json.dumps(steps[-1].messages)  # nothing of the run before it

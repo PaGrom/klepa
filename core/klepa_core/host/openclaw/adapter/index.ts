@@ -139,7 +139,7 @@ export interface PluginApi {
   registerService(service: Service): void;
   registerTool?(tool: Record<string, unknown>): void; // #789: `answer_now`
   registerAgentToolResultMiddleware?(
-    handler: (event: Record<string, unknown> | undefined, ctx: { sessionKey?: unknown } | undefined) => unknown,
+    handler: (event: Record<string, unknown> | undefined, ctx: { sessionKey?: unknown; runId?: unknown } | undefined) => unknown,
     options: { runtimes: string[] },
   ): void;
   // presses of Core's buttons, by the namespace before the data's first ":" (OpenClaw 2026.10)
@@ -1810,6 +1810,7 @@ export function pinnedParams(name: string, params: unknown): Record<string, unkn
 
 // #63: OpenClaw's own web search. Core checks each query before it leaves; what it finds is never stored.
 const WEB_SEARCH = "web_search";
+const FOUND_CHARS = 60_000;
 const MAX_RESULTS = 5;
 const FRESHNESS = new Set(["day", "week", "month", "year"]);
 const UNCHECKED = "Klepa could not check this search, so it was not made.";
@@ -1845,6 +1846,26 @@ async function askCore(
   } catch (error) {
     warn(`${kind}: ${why(error)}`);
     return { block: true, blockReason: UNCHECKED };
+  }
+}
+
+/** What a search of a look brought goes to Core before the model reads it (#638): Core holds the look's message against
+ *  it. Without it Core lets nothing out that rests on it. */
+export async function tellFound(
+  link: CoreLink, warn: (reason: string) => void, event: Record<string, unknown> | undefined,
+  ctx: { runId?: unknown } | undefined,
+): Promise<void> {
+  const runId = ctx?.runId;
+  const result = event?.result;
+  if (event?.toolName !== WEB_SEARCH || event.isError === true || typeof runId !== "string") return;
+  if (!runSteps().has(runId) || !isRecord(result) || !Array.isArray(result.content)) return;
+  const found = result.content
+    .map((part: unknown) => (isRecord(part) && typeof part.text === "string" ? part.text : ""))
+    .join("\n");
+  try {
+    await link.send("web_found", { run_id: runId, text: found.slice(0, FOUND_CHARS) });
+  } catch (error) {
+    warn(`web_found: ${why(error)}`);
   }
 }
 
@@ -3748,7 +3769,13 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
     if (typeof api.registerTool !== "function" || typeof api.registerAgentToolResultMiddleware !== "function") {
       throw new Error("no such registration");
     }
-    api.registerAgentToolResultMiddleware(toolResult, { runtimes: ["openclaw"] });
+    api.registerAgentToolResultMiddleware(
+      (event, ctx) =>
+        event?.toolName === WEB_SEARCH
+          ? tellFound(link, warn, event, ctx).then(() => toolResult(event, ctx))
+          : toolResult(event, ctx),
+      { runtimes: ["openclaw"] },
+    );
     api.registerTool({
       ...ANSWER_NOW_TOOL,
       canDeliverSourceReply: true,

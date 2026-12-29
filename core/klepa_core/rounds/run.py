@@ -1,0 +1,21 @@
+"""What keeps the rounds going (#638): the clock queues those that are due, and what a look found goes out."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+
+from ..aio import sleep_or_stop
+from .clock import Clock
+from .send import Sending
+
+TICK_SECONDS = 30.0
+
+
+async def keep(clock: Clock, sending: Sending, wake: Callable[[], None], stop: asyncio.Event) -> None:
+    """`wake`: the reader's, whose units the looks are. A find goes first, for no look begins while one waits."""
+    while not stop.is_set():
+        sending.send_pending()
+        if await clock.tick():
+            wake()
+        await sleep_or_stop(stop, TICK_SECONDS)

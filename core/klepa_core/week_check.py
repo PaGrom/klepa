@@ -172,6 +172,16 @@ def _spans[Day](text: str, named: Sequence[tuple[int, int, Day, Day]]) -> Iterat
                 yield begin, stop, first, until
 
 
+def days_in(text: str, near: date) -> list[tuple[int, int, date]]:
+    """Each day that the text writes as a date, with where it stands."""
+    return [(start, end, first) for start, end, first, last in _dates(_plain(text), near) if first == last]
+
+
+def weekdays_in(text: str) -> list[tuple[int, int, int]]:
+    """Each weekday named in any language Core knows, Monday 0, with where it stands."""
+    return [(found.start(), found.end(), weekday_numbers()[found[0]]) for found in _weekday().finditer(_plain(text))]
+
+
 # ---- a thing ---------------------------------------------------------------------------------------------------------
 def has_trace(text: str, thing: str) -> bool:
     """A word that names the thing stands in the text, in some form; an everyday one counts only when it has no other.

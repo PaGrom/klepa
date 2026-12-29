@@ -7,6 +7,7 @@ import pytest
 from helpers import HOST_KEY, OWNER, host_peers, reader_of
 from klepa_core import rounds
 from klepa_core.events import EventLog
+from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.reader import Reader
 from klepa_core.host.round_tools import ROUND_TOOLS
@@ -224,9 +225,10 @@ def test_the_app_connects_them_only_when_they_are_on(work, monkeypatch, tmp_path
         supervisor=None,
         adapter=SimpleNamespace(turns=work.turns, masks=None, searches=None, searchers=()),
     )
-    loops = app._rounds(work.cfg, work.conn, host, work.week, EventLog(work.conn))
-    assert [name for name, _ in loops] == ["when_words", "round_clean", "round_clean_sessions"]
-    assert all(asyncio.iscoroutinefunction(run) for _, run in loops)
+    work.box.knowledge = work.knowledge
+    loops = app._rounds(work.cfg, work.conn, host, work.week, Outbox(work.conn, None, None), EventLog(work.conn))
+    assert [name for name, _ in loops] == ["when_words", "rounds", "round_clean", "round_clean_sessions"]
+    assert work.reader.steps.look.sending.still is work.reader.steps.look.still
     assert work.turns.is_clean == work.reader.steps.is_clean
     assert work.reader.steps is work.box.steps is not None
     assert set(rounds.TOOLS) < set(work.box.tools)

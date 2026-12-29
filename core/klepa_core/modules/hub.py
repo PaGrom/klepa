@@ -38,6 +38,7 @@ from .builtin import BUILTINS, LINKS, MAIL_KEEP, NO_LINKS, Ask, Builtin, builtin
 from .bundle import OWN_TOOLS, Bundle, BundleRefused, pinned, read_bundle
 from .files import OUT, FileRefused, empty, prepare, take
 from .link import Linking
+from .login import Logins
 from .mailserver import PORT, slip
 from .needs import needs_of
 from .opener import Opener
@@ -47,6 +48,7 @@ from .schema import SchemaRefused, check_args, one_line
 from .several import (
     ITEM,
     LINE_CHARS,
+    MAX_ITEMS,
     News,
     joined,
     news_line,
@@ -178,6 +180,9 @@ class ModuleHub:
         self.of_owner: tuple[str, Builtin] | None = None  # what the owner has besides, and nobody else (#1112)
         # told of what a call returned whole: whose, the module, its things, and the round or None (rounds/new.py)
         self.saw: Callable[[str, str, Sequence[tuple[str, str | None]], int | None], None] | None = None
+        self.logins = Logins(store)
+        # told that a look found a link refused for good (#638): whose, what it is called, and a key of its own
+        self.link_gone: Callable[[str, str, str], None] | None = None
 
     # --- what a person has ---
 
@@ -321,11 +326,12 @@ class ModuleHub:
         marks: Mapping[str, Mapping[int, Mark]] | None = None,
         *,
         without: Collection[str] = (),
+        round_id: int | None = None,
     ) -> dict[str, dict[int, News]]:
         """How much is new in each account of each module that can say so: numbers and ids alone, for Core's own use. It
         moves no mark and gives way to the person: an account that is in use is left out, and so is one that fails.
         `marks`: from where to count, by module and account, in place of where the person was told; `without`: the
-        modules that are not even asked."""
+        modules that are not even asked; `round_id`: the round that asks, which notes a link that is refused."""
         found: dict[str, dict[int, News]] = {}
         modules = self._usable(person_id)
         waits = self._waits(person_id, modules)
@@ -346,18 +352,75 @@ class ModuleHub:
                 except (ModuleFailed, ToolRefused) as failed:
                     self.events.log("module_news_failed", {"module": module.id, "error": type(failed).__name__})
                     continue
+                if answer.link_refused and round_id is not None:
+                    await self._refused_in_a_look(module, person_id, number, round_id)
+                    continue
+                self._works(module, person_id, number, answer)
                 if not answer.error and (news := news_of(answer)) is not None:
                     found.setdefault(module.id, {})[number] = news
         return found
+
+    async def wrote_before(self, person_id: str, module_id: str, item: str, sender: str) -> bool | None:
+        """Whether this address stands on another thing of that account than this one (#638), for Core's own use. None:
+        that cannot be told."""
+        module = next((one for one in self._usable(person_id) if one.id == module_id), None)
+        of = split(item)
+        if module is None or of is None or of[0] not in self.accounts_of(person_id, module_id):
+            return None
+        tools = ((name, one["schema"].get("properties", {})) for name, one in module.tools.items() if one.get("news"))
+        tool, fields = next(tools, ("", {}))
+        if "from" not in fields or "count" not in fields:
+            return None
+        meta = self._meta(module, person_id, of[0], RESULT_CHARS, None)
+        asked = {"from": sender, "count": MAX_ITEMS}
+        try:
+            answer = await self._answer(module, person_id, tool, asked, number=of[0], seconds=NEWS_SECONDS, meta=meta)
+        except (ModuleFailed, ToolRefused) as failed:
+            self.events.log("module_news_failed", {"module": module.id, "error": type(failed).__name__})
+            return None
+        if answer.error or answer.link_refused:
+            return None
+        things = things_of(answer)
+        if any(one != of[1] and its == sender for one, its in things):
+            return True
+        return False if (of[1], sender) in things and len(things) < MAX_ITEMS else None
+
+    def accounts_of(self, person_id: str, module_id: str) -> set[int]:
+        """The numbers of this person's accounts there now; 1 stands for a module that needs none."""
+        module = next((one for one in self._usable(person_id) if one.id == module_id), None)
+        if module is None:
+            return set()
+        return {1} if module.connect is None else set(self.store.accounts(module_id, person_id))
+
+    def hints(self, person_id: str) -> list[str]:
+        """What the modules' own lines say, which the owner has approved."""
+        return [clean(module.hint) for module in self._usable(person_id)]
 
     async def _unlink(self, module_id: str, person_id: str, number: int) -> None:
         """The file first: a call that comes while the process ends would start a new one with the password."""
         self.store.unlink(module_id, person_id, number)
         await self.drop(module_id, person_id, number)
         self.store.clear(module_id, person_id, number)  # what the process wrote at its end
+        self.logins.over(module_id, person_id, number)
 
-    async def _link_ended(self, module: Installed, person_id: str, number: int) -> ToolRefused:
+    def _works(self, module: Installed, person_id: str, number: int, answer: Answer) -> None:
+        if module.connect is not None and not answer.error and not answer.link_refused:
+            self.logins.over(module.id, person_id, number)
+
+    async def _refused_in_a_look(self, module: Installed, person_id: str, number: int, look: int) -> ToolRefused:
+        """#638: the first time nobody hears of it; at a second look the link goes, and Core tells the person."""
+        if self.logins.refused(module.id, person_id, number, look):
+            names = self.store.names(module.id, person_id)
+            title = f"{module.title}, {names[number]}" if len(names) > 1 and number in names else module.title
+            await self._link_ended(module, person_id, number)
+            if self.link_gone is not None:
+                self.link_gone(person_id, title, f"{look}:{module.id}:{number}")
+        return ToolRefused("That account cannot be reached now. Go on without it.", reason="module login")
+
+    async def _link_ended(self, module: Installed, person_id: str, number: int, look: int | None = None) -> ToolRefused:
         """The service takes what they gave no longer: it opens nothing any more."""
+        if look is not None:
+            return await self._refused_in_a_look(module, person_id, number, look)
         self.events.log("module_link_broken", {"module": module.id, "person": person_id})
         await self._unlink(module.id, person_id, number)
         text = f"The link no longer works: the service refused it. Tell the person, and offer {module.id}_link."
@@ -465,7 +528,8 @@ class ModuleHub:
         if answer.link_refused and module.connect is not None:
             given = checked
             log("error")
-            raise await self._link_ended(module, person_id, number)
+            raise await self._link_ended(module, person_id, number, round_id)
+        self._works(module, person_id, number, answer)
         part = self._part(module, name, checked, answer, number, mark, limit=RESULT_CHARS)
         text, short = part.text, part.short
         left = self._left(run_id)  # asked again: another call of this turn may have read since; no await until the log
@@ -603,8 +667,9 @@ class ModuleHub:
                 parts.append(heads[number] + str(answer))
                 continue
             if answer.link_refused:
-                parts.append(heads[number] + str(await self._link_ended(module, person_id, number)))
+                parts.append(heads[number] + str(await self._link_ended(module, person_id, number, round_id)))
                 continue
+            self._works(module, person_id, number, answer)
             part = self._part(module, name, args, answer, number, chosen[number], limit=share, head=heads[number])
             text, short = part.text, part.short
             left = self._left(run_id) // len(names)

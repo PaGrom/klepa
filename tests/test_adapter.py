@@ -2625,6 +2625,16 @@ async def test_a_looks_search_is_answered_by_the_rounds_alone(channel):
     assert logged(conn) == []
 
 
+async def test_what_a_looks_search_found_is_given_to_the_rounds(channel):
+    adapter, _, steps, (look, *_), _ = await of_the_rounds(channel)
+    given = steps.found = []
+    steps.found = lambda *found: given.append(found)
+    assert told((await adapter.send("web_found", run_id=f"job-{look}", text="Open at 12:30"))[1]) == {"ok": True}
+    assert told((await adapter.send("web_found", run_id="run-of-nobody", text="x"))[1]) == {"ok": True}
+    assert given == [(look, f"job-{look}", "Open at 12:30"), (None, "run-of-nobody", "x")]
+    assert told((await adapter.send("web_found", run_id=7, text="x"))[1]) == {"ok": False}
+
+
 def either(built):
     tools = {"web_search", "klepa__module"} & set(built["tools_allow"])
     return bool(tools), any(part in built["instruction"] for part in ("## Web search", "## Modules"))

@@ -51,6 +51,10 @@ def after_restore(conn: sqlite3.Connection, now: float) -> None:
     )
     conn.execute(f"UPDATE round SET state = 'failed', why = 'restore', ended_at = ? WHERE NOT ({ENDED})", (now,))
     conn.execute("UPDATE round SET picture = NULL WHERE picture IS NOT NULL")
+    conn.execute(  # nobody was told
+        "UPDATE round_matter SET came = 'looked' WHERE came = 'told' "
+        "AND round_id IN (SELECT round_id FROM find WHERE state = 'waiting')"
+    )
     conn.execute("UPDATE find SET state = 'dropped', why = 'restore' WHERE state = 'waiting'")
     conn.execute("UPDATE find SET text = NULL, do = NULL, also = NULL")
     conn.execute("UPDATE round_question SET words = NULL")

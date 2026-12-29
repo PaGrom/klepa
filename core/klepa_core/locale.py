@@ -175,6 +175,9 @@ TEXT_KEYS = (
     "month_empty",
     "fact_moved",  # bills PR 2a: a deadline moved with its document
     "kept_lost",  # #1120
+    "find_from",  # #638: Core's own lines of the rounds
+    "find_new_sender",
+    "find_link_ended",
     "fact_back_button",
     "family_list",
     "fact_moved_back",
@@ -424,6 +427,8 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "draft_name_titled_version": ("title", "date", "version"),
     "fact_moved": ("text", "date"),
     "kept_lost": ("papers",),
+    "find_from": ("source",),
+    "find_link_ended": ("title",),
     "fact_moved_back": ("date",),
     "catchup_header": ("n",),
     "catchup_paid_one": ("month",),

@@ -1,9 +1,11 @@
 """What is new since the last look (#638), with an invented module: a ferry company's notices."""
 
 import json
+from dataclasses import replace
 
 import pytest
 
+from klepa_core.host.tools import ToolRefused
 from klepa_core.modules.process import Answer, ModuleFailed
 from klepa_core.modules.several import things_of
 from klepa_core.rounds.new import STAYS_SECONDS, New
@@ -211,3 +213,95 @@ async def test_a_mark_of_an_earlier_time_of_the_rounds_holds_no_more(ferry):
 )
 def test_a_thing_is_a_number_and_an_address(things, found):
     assert things_of(Answer("", error=False, things=things)) == found
+
+
+# ---- a link that the service refuses, and what the module is asked for Core itself (#638) ----------------------------
+REFUSED = Answer("no", error=True, link_refused=True)
+
+
+@pytest.fixture
+def gone(ferry):
+    ferry.gone = []
+    ferry.hub.link_gone = lambda *told: ferry.gone.append(told)
+    return ferry
+
+
+async def test_the_first_refused_link_says_nothing_and_the_second_look_ends_it(gone):
+    gone.boxes["ann"] = REFUSED
+    assert await gone.new.look(1, "member") == []
+    with pytest.raises(ToolRefused) as refusal:
+        await show(gone, 1)  # the same look asks again
+    assert "Go on without it" in str(refusal.value)
+    assert gone.gone == []
+    assert gone.store.accounts("demo", "member")
+    assert await gone.new.look(2, "member") == []
+    assert gone.gone == [("member", "Demo", "2:demo:1")]
+    assert not gone.store.accounts("demo", "member")
+
+
+async def test_a_link_that_worked_between_is_refused_for_the_first_time_again(gone):
+    gone.boxes["ann"] = REFUSED
+    await gone.new.look(1, "member")
+    gone.boxes["ann"] = notices(0)
+    await gone.new.look(2, "member")
+    gone.boxes["ann"] = REFUSED
+    await gone.new.look(3, "member")
+    assert gone.gone == []
+
+
+async def test_in_their_own_turn_a_refused_link_ends_at_once_as_ever(gone):
+    gone.boxes["ann"] = REFUSED
+    with pytest.raises(ToolRefused) as refusal:
+        await gone.look()
+    assert "demo_link" in str(refusal.value)
+    assert gone.gone == []
+
+
+async def test_one_of_two_accounts_is_named(gone):
+    await gone.link_box("bob")
+    gone.boxes |= {"ann": notices(0), "bob": REFUSED}
+    for number in (1, 2):
+        await show(gone, number)
+    assert gone.gone == [("member", "Demo, bob@example.org", "2:demo:2")]
+
+
+async def test_what_is_known_already_stands_above_it(ferry):
+    ferry.boxes["ann"] = notices(2, "11.40", "11.39", "11.38")
+    ferry.new.saw("member", "demo", [("11.40", None)], None)
+    ferry.new.saw("member", "demo", [("11.40", None), ("11.39", None)], 1)
+    await show(ferry, 2)
+    line = ferry.new.known("member", 2, "demo", "11.40 11.39 11.38")
+    assert line == "[Klepa: read together with them already: 11.40; seen in an earlier look: 11.39]\n"
+    assert ferry.new.known("member", 2, "demo", "11.38") == ""
+
+
+@pytest.mark.parametrize(
+    ("things", "before"),
+    [
+        ([("11.40", "ferry@example.org")], False),
+        ([("11.40", "ferry@example.org"), ("9.1", "ferry@example.org")], True),
+        ([("11.40", "ferry@example.org"), ("9.1", "ferry@example.org.uk")], False),
+        ([("9.1", "other@example.org")], None),  # not even the letter itself: the search finds other things
+        ([], None),
+    ],
+)
+async def test_whether_a_sender_wrote_before(ferry, monkeypatch, things, before):
+    asked = []
+    tool = {**ferry.store.get("demo").tools["look"], "news": True, "name": "look"}
+    fields = {"from": {"type": "string"}, "count": {"type": "integer"}}
+    tool["schema"] = {**tool["schema"], "properties": fields}
+    module = replace(ferry.store.get("demo"), tools={"look": tool})
+    monkeypatch.setattr(ferry.hub, "_usable", lambda person: [module])
+
+    def says(process, args):
+        asked.append(args)
+        return Answer("x", error=False, things=tuple({"id": one, "from": sender} for one, sender in things))
+
+    ferry.boxes["ann"] = says
+    assert await ferry.hub.wrote_before("member", "demo", "11.40", "ferry@example.org") is before
+    assert asked == [{"from": "ferry@example.org", "count": 20}]
+
+
+async def test_a_module_that_cannot_look_for_a_sender_is_not_asked(ferry):
+    assert await ferry.hub.wrote_before("member", "demo", "11.40", "ferry@example.org") is None
+    assert await ferry.hub.wrote_before("owner", "demo", "11.40", "ferry@example.org") is None

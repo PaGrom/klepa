@@ -49,7 +49,7 @@ from .host.forgetreset import ForgetReset
 from .host.forgetsearch import ForgetSearch
 from .host.gateway import LaunchdGateway
 from .host.ingress import IngressWatch, read_album, read_last_sent, read_later, read_received, read_update
-from .host.instruction import instruction
+from .host.instruction import LANGUAGES, instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
 from .host.ledger import Ledger
@@ -103,13 +103,15 @@ from .rounds import store as rounds_store
 from .rounds.around import Arounds
 from .rounds.box import Box, known_addresses, known_people
 from .rounds.clean import Clean
-from .rounds.clock import LIMIT_CALL_SECONDS, Limit
+from .rounds.clock import LIMIT_CALL_SECONDS, Clock, Limit
 from .rounds.look import Look
 from .rounds.mark import Marks
 from .rounds.new import New
 from .rounds.own import Own
 from .rounds.pick import Picking
 from .rounds.picture import Pictures as RoundPictures
+from .rounds.run import keep
+from .rounds.send import Sending
 from .rounds.steps import Steps
 from .rounds.when import When
 from .schedule import DailyJob, Scheduler
@@ -784,8 +786,7 @@ def _modules(
     host.tools.modules = host.adapter.modules = hub
     steps = None if host.reader is None else host.reader.steps
     if steps is not None and steps.look is not None:  # #638: a look has the modules its person linked
-        steps.look.hub, steps.look.news = hub, New(conn, hub, hub.zone)
-        hub.saw = steps.look.news.saw
+        steps.look.join(hub, New(conn, hub, hub.zone))
     if outbox.api is not None and host.adapter.intake is not None:
         hub.linking = Linking(
             store,
@@ -1197,10 +1198,11 @@ def _rounds_run(host: HostParts | None) -> bool:
 
 
 def _rounds(
-    cfg: Config, conn: sqlite3.Connection, host: HostParts | None, week: Week, events: EventLog
+    cfg: Config, conn: sqlite3.Connection, host: HostParts | None, week: Week, outbox: Outbox, events: EventLog
 ) -> list[tuple[str, Loop]]:
     """#638: the steps of the rounds, as units of the reader, and the lane of the one that a look waits for. The first
-    loop queues the night's runs; nothing queues a round yet. The modules join it with the hub (`_modules`)."""
+    loop queues the night's runs, the second the rounds, and sends what they found. The modules join it with the hub
+    (`_modules`)."""
     from .host.round_tools import ROUND_TOOLS
 
     assert host is not None
@@ -1209,6 +1211,7 @@ def _rounds(
     messages, days = tools.messages, tools.days
     assert messages is not None
     assert days is not None
+    assert tools.knowledge is not None
     own = Own(
         conn,
         messages,
@@ -1243,13 +1246,23 @@ def _rounds(
         boot=boot,
     )
     look = Look(picking, Box(tools, pictures, marks), None, clean, events, searches=adapter.searches,
-                searchers=adapter.searchers, wake=reader.wake.set)  # fmt: skip
+                searchers=adapter.searchers, wake=reader.wake.set, quiet=cfg.quiet_hours,
+                language=LANGUAGES.get(cfg.locale.code, "English"))  # fmt: skip
+    clock = Clock(conn, own.members, zone, cfg.quiet_hours, limit.used, events, again=look.again)
+    look.sending = Sending(conn, outbox, cfg.locale, own.members, zone, cfg.quiet_hours, look.still, tools.knowledge,
+                           events)  # fmt: skip
     steps = Steps(picking, words, look)
     reader.steps = tools.steps = steps
     tools.tools |= {tool.name: tool for tool in ROUND_TOOLS}
     host.queue.step_text = steps.text
     adapter.turns.is_round, adapter.turns.is_clean = steps.is_step, steps.is_clean
-    return [("when_words", words.run), ("round_clean", clean.run), ("round_clean_sessions", clean.run_cleaning)]
+    going = functools.partial(keep, clock, look.sending, reader.wake.set)
+    return [
+        ("when_words", words.run),
+        ("rounds", going),
+        ("round_clean", clean.run),
+        ("round_clean_sessions", clean.run_cleaning),
+    ]
 
 
 def _file_turns(
@@ -2014,7 +2027,7 @@ async def run_service(
                     host.queue.filing_text = lambda unit: filing.filing_text(
                         conn, unit, names, datetime.now(ZoneInfo(cfg.timezone)).date(), ZoneInfo(cfg.timezone)
                     )
-                rounds_loops = _rounds(cfg, conn, host, week, events) if _rounds_run(host) else []
+                rounds_loops = _rounds(cfg, conn, host, week, outbox, events) if _rounds_run(host) else []
                 voice = None
                 if host is not None and host.reader is not None:
                     voice = _voice(cfg, conn, host, reminders, events)  # 2026-12-18: reminders in the model's words

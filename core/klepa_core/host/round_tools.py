@@ -1,4 +1,4 @@
-"""What the rounds' small steps answer with (#638), and two tools that only a look has. They are no tools of anybody's
+"""What the rounds' small steps answer with (#638), and the tools that only a look has. They are no tools of anybody's
 while the rounds are switched off."""
 
 from __future__ import annotations
@@ -7,6 +7,9 @@ from collections.abc import Callable
 from typing import Any
 
 from ..knowledge import Refused
+from ..rounds.again import BECAUSE
+from ..rounds.endings import DO, LEAVE
+from ..rounds.sorts import SORTS
 from .tools import Caller, Tool, ToolBox, ToolRefused
 
 
@@ -69,6 +72,56 @@ ROUND_TOOLS: tuple[Tool, ...] = (
             "tool": {"type": "string", "description": "web_search, or a module's tool that asks outside"},
         },
         ("about", "tool"),
+        _in_a_look,
+    ),
+    Tool(
+        "bring",
+        "The one find of this look; it ends the look.",
+        {
+            "about": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "the numbers of the matters or mails it is about",
+            },
+            "sort": {
+                "type": "string",
+                "enum": list(SORTS),
+                "description": "needed and nice to have are for a find that rests on an old thing, and only for it",
+            },
+            "text": {"type": "string", "description": "the whole message, 500 characters at most"},
+            "until": {"type": "string", "description": "YYYY-MM-DD HH:MM, after which it is of no use"},
+            "do": {"type": "string", "enum": list(DO), "description": "what they may want done with it"},
+            "from": {
+                "type": "string",
+                "description": "what it rests on, once anything outside was asked or read: the site's bare name, or "
+                "the module's tool; family, when all of it is from the family's own things",
+            },
+            "interest": {"type": "string", "description": "the wish it answers, by its number (w1)"},
+            "also": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "up to three other matters worth a look the next time, by number",
+            },
+        },
+        ("about", "sort", "text"),
+        _in_a_look,
+    ),
+    Tool(
+        "leave",
+        "Nothing deserves a message; it ends the look.",
+        {"why": {"type": "string", "enum": list(LEAVE)}},
+        ("why",),
+        _in_a_look,
+    ),
+    Tool(
+        "look_again",
+        "It is not known yet, and you know when it will be: look again then. It ends the look.",
+        {
+            "about": {"type": "string", "description": "the matter's number"},
+            "at": {"type": "string", "description": "YYYY-MM-DD HH:MM"},
+            "because": {"type": "string", "enum": list(BECAUSE)},
+        },
+        ("about", "at", "because"),
         _in_a_look,
     ),
 )

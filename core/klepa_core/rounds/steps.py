@@ -137,6 +137,12 @@ class Steps:
         number = step if isinstance(step, int) and not isinstance(step, bool) else None
         return self.look.search(Turn(unit.number, unit.person, run_id, number), call_id, query)
 
+    def found(self, message: int | None, run_id: str, text: str) -> None:
+        """What a search of a look's run brought."""
+        unit = None if message is None else self.of_message(message)
+        if self.look is not None and unit is not None and unit.kind == LOOK and unit.running:
+            self.look.found(Turn(unit.number, unit.person, run_id, None), text)
+
     def recover(self) -> list[int]:
         """At Core's start: what was cut short begins anew. The messages of those runs, which are nobody's now."""
         cut = [

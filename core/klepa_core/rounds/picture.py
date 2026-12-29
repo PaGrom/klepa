@@ -21,6 +21,7 @@ from ..week import Week
 from .near import Near, hints, lately, near
 from .old import OLD_DAYS, Remark
 from .own import Own
+from .still import of_module, seen_now
 
 MOST_TOKENS = 2500
 TOKEN_CHARS = 3
@@ -32,6 +33,7 @@ _CAME = {
     "reminder": "a reminder told it", "reminder_ask": "a question about a reminder", "week_summary": "a week's summary",
     "filed": "what a new paper gave", "pay": "a question about a payment", "catchup": "what older papers gave",
     "fact_moved": "a day that moved", "nudge": "the morning's bills", "kept_lost": "a word after a restore",
+    "link_ended": "an account that must be linked again",
 }  # fmt: skip
 
 
@@ -85,9 +87,10 @@ class Pictures:
 
     def make(
         self, person: str, *, old: Sequence[tuple[Remark, str]] = (), news: Sequence[str] = (),
-        most: int = MOST_TOKENS,
+        first: Sequence[tuple[str, str]] = (), most: int = MOST_TOKENS,
     ) -> Picture:  # fmt: skip
-        """`old`: the remarks that were picked, each with its plan's key; `news`: the modules' lines on what is new."""
+        """`old`: the remarks that were picked, each with its plan's key; `news`: the modules' lines on what is new;
+        `first`: the keys of what an earlier look left for this one, each with why."""
         now = datetime.fromtimestamp(self.clock(), self.zone)
         today = now.date()
         unsaid = self.own.unsaid(person)
@@ -95,7 +98,9 @@ class Pictures:
         name = one_line(self.names[person], 40)
         lives = f" The family lives in {one_line(self.town, 40)}." if self.town else ""
         head = f"Now: {said_day(today)}, {now:%H:%M}. The person: {name}.{lives}"
+        ahead = [f"- {one}: {why}" for key, why in first if (one := self._still(person, key, unsaid)) is not None]
         parts = [
+            *([_Part("First of all", 0, ahead)] if ahead else []),
             _Part("Near (number, matter)", 0, [near_line(one, today) for one in things]),
             _Part("Hints", 1, [
                 "- " + one.words.format(*(_mark(key) for key in one.keys))
@@ -139,9 +144,9 @@ class Pictures:
     def _wishes(self, person: str, unsaid: Unsaid) -> list[str]:
         """What they asked to be told, what they want to hear no more of, and their last presses."""
         found = [
-            f"- asked for: {self._words(row['words'])}"
+            f"- {_mark(f'wish:{row["id"]}', 'w')}, asked for: {self._words(row['words'])}"
             for row in self.conn.execute(
-                "SELECT words FROM round_interest WHERE person_id = ? AND ended_at IS NULL ORDER BY id", (person,)
+                "SELECT id, words FROM round_interest WHERE person_id = ? AND ended_at IS NULL ORDER BY id", (person,)
             )
         ]
         for row in self.conn.execute(
@@ -176,15 +181,15 @@ class Pictures:
 
     def _still(self, person: str, key: str, unsaid: Unsaid) -> str | None:
         """A matter by its number and what it is, when they may still see it."""
-        kind, _, ident = key.partition(":")
-        if kind == "item":
-            row = self.conn.execute("SELECT * FROM item WHERE id = ?", (ident,)).fetchone()
-            seen = None if row is None else self.own.item(person, row, unsaid)
-        elif kind == "fact":
-            seen = next((self.own.fact(person, row) for row in self.own.facts(person, "f.key = ?", ident)), None)
-        else:
-            return None
-        return None if seen is None else f"{_mark(key)} {one_line(seen.text, WORDS_CHARS)}"
+        if (its := of_module(key)) is not None:  # its own number, and no word of what it says
+            return f"{its[1]} in {its[0]}"
+        if key.startswith("paper:"):
+            return f"{_mark(key, 'p')} a paper"
+        if key.startswith("wish:"):
+            return f"{_mark(key, 'w')} (a wish)"
+        seen = seen_now(self.own, self.days, person, key, unsaid)
+        prefix = "n" if key.startswith("note:") else ""
+        return None if seen is None else f"{_mark(key, prefix)} {one_line(seen.text, WORDS_CHARS)}"
 
 
 def with_numbers(text: str, number: Callable[[str], str]) -> str:

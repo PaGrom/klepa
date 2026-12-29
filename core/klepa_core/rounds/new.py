@@ -75,7 +75,7 @@ class New:
     async def look(self, number: int, person: str) -> list[str]:
         """The lines of this round's picture. An account that does not answer has none: that is not "0 new"."""
         marks, at = self.marks(person), self.clock()
-        found = await self.hub.news(person, marks, without=without(self.conn, person))
+        found = await self.hub.news(person, marks, without=without(self.conn, person), round_id=number)
         lines = []
         for module, accounts in found.items():
             names = self.hub.store.names(module, person)
@@ -101,6 +101,26 @@ class New:
                 "SET at = excluded.at, sender = COALESCE(excluded.sender, sender)",
                 [(person, module, number, sender, by, round_id or 0, now) for number, sender in things],
             )
+
+    def fresh(self, number: int) -> set[tuple[str, str]]:
+        """What this look's lines on what is new are made of: the module and the number of each thing."""
+        return {(line.module, one) for line in self._of.get(number, ("", []))[1] for one in line.things}
+
+    def known(self, person: str, number: int, module: str, text: str) -> str:
+        """Core's line above what a module returned: which of it is not new to them, or to her."""
+        found: dict[str, set[str]] = {"turn": set(), "round": set()}
+        for row in self.conn.execute(
+            "SELECT s.number, s.seen_by FROM module_seen s JOIN module_seen now ON now.person_id = s.person_id "
+            "AND now.module_id = s.module_id AND now.number = s.number AND now.round_id = ? "
+            "WHERE s.person_id = ? AND s.module_id = ? AND s.round_id != ?",
+            (number, person, module, number),
+        ):
+            if str(row["number"]) in text:
+                found[str(row["seen_by"])].add(str(row["number"]))
+        said = [f"read together with them already: {', '.join(sorted(found['turn']))}"] if found["turn"] else []
+        if earlier := sorted(found["round"] - found["turn"]):
+            said.append(f"seen in an earlier look: {', '.join(earlier)}")
+        return f"[Klepa: {'; '.join(said)}]\n" if said else ""
 
     def ended(self, number: int, *, well: bool) -> None:
         """The round is over. Its marks move where all that was new was shown, or has waited long enough."""

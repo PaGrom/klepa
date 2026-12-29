@@ -31,6 +31,7 @@ from .mark import Marks
 from .near import Near, near
 from .own import Own, Seen, bare
 from .picture import WORDS_CHARS, Pictures, near_line, said_day, with_numbers
+from .still import seen_now
 
 AHEAD_DAYS = 366
 MOST = 40  # lines of one list
@@ -139,20 +140,12 @@ class Box:
         key = self.key(turn.number, number)
         if key is None:
             raise host.ToolRefused(NO_NUMBER, reason="round number")
-        kind, _, ident = key.partition(":")
-        seen: Seen | None = None
-        if kind == "item":
-            row = self.conn.execute("SELECT * FROM item WHERE id = ?", (ident,)).fetchone()
-            seen = None if row is None else self.own.item(turn.person, row)
-        elif kind == "fact":
-            row = next(iter(self.own.facts(turn.person, "f.key = ?", ident)), None)
-            seen = None if row is None else self.own.fact(turn.person, row)
-        elif kind == "note":
-            text = next((one.text for one in self.days.standing(turn.person) if one.ref == ident), None)
-            kept = text is not None and self.own.kept(turn.person, text)
-            seen = None if text is None else Seen(key, text, not kept, kept)
-        else:
+        kind = key.partition(":")[0]
+        if kind == "paper":
             raise host.ToolRefused("That is a paper: read it with get.", reason="round number")
+        if kind not in ("item", "fact", "note"):
+            raise host.ToolRefused(NO_NUMBER, reason="round number")
+        seen = seen_now(self.own, self.days, turn.person, key)
         if seen is None:
             raise host.ToolRefused(GONE, reason="round number")
         return key, seen
@@ -190,7 +183,7 @@ class Box:
             self.marks.set(turn.number)
         self._looked(turn.number, key)
         answer: dict[str, Any] = {"matter": line}
-        if record is not None and self._paper(turn.person, str(record)) is not None:
+        if record is not None and self.paper(turn.person, str(record)) is not None:
             answer["from_paper"] = self.number(turn.number, f"paper:{record}")
         return answer
 
@@ -256,7 +249,7 @@ class Box:
         return self._listed([line for _, line in found[:MOST]], len(found))
 
     # ---- papers ------------------------------------------------------------------------------------------------------
-    def _paper(self, person: str, record: str) -> sqlite3.Row | None:
+    def paper(self, person: str, record: str) -> sqlite3.Row | None:
         """A paper they may read now: not one of which something is held back while somebody is asked."""
         marks = ", ".join("?" * len(READABLE))
         row: sqlite3.Row | None = self.conn.execute(
@@ -275,7 +268,7 @@ class Box:
         limit = min(max(params.get("limit", host.SEARCH_LIMIT), 1), MOST)
         found = []
         for hit in find(self.conn, visible_spaces(turn.person), READABLE, wanted, limit):
-            row = self._paper(turn.person, hit.evidence_id)
+            row = self.paper(turn.person, hit.evidence_id)
             if row is None:
                 continue
             told = letter(self.tools, turn.person, hit.evidence_id)
@@ -302,7 +295,7 @@ class Box:
     def get(self, turn: Turn, params: dict[str, Any]) -> dict[str, Any]:
         key = self.key(turn.number, params["id"]) or ""
         record = key.removeprefix("paper:")
-        row = self._paper(turn.person, record) if key.startswith("paper:") else None
+        row = self.paper(turn.person, record) if key.startswith("paper:") else None
         if row is None:
             raise host.ToolRefused(NO_PAPER, reason="round number")
         self.marks.read(turn.number)

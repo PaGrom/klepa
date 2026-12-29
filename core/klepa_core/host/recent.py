@@ -28,12 +28,25 @@ from .served import Item, clean, label
 KEEP = 3  # this many of the latest
 WITHIN = timedelta(hours=24)
 TEXT_MAX = 400  # characters of each message's text, in whole lines
+FIND_MAX = 650  # of a find of the rounds (#638): all of it, with Core's line on where it is from
 # What Klepa starts herself (the idempotency key's kind): a reminder and its repeats, its question, the week summary,
 # and since bills PR 2a (R2.9) a filing's notice, its payment question, the catch-up's message and a moved deadline
 # (the digest and its offers went). Replies, hold and loss notices and confirmations are answers, not messages she
 # starts.
 STARTED = frozenset(
-    {"reminder", "reminder_ask", "week_summary", "filed", "pay", "catchup", "fact_moved", "nudge", "kept_lost"}
+    {
+        "reminder",
+        "reminder_ask",
+        "week_summary",
+        "filed",
+        "pay",
+        "catchup",
+        "fact_moved",
+        "nudge",
+        "kept_lost",
+        "find",
+        "link_ended",
+    }
 )
 
 
@@ -58,13 +71,13 @@ def _text(payload: str) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _cut(text: str) -> str:
+def _cut(text: str, most: int = TEXT_MAX) -> str:
     kept: list[str] = []
     size = 0
     for line in clean(text).strip().splitlines():
-        if kept and size + len(line) + 1 > TEXT_MAX:
+        if kept and size + len(line) + 1 > most:
             break
-        kept.append(line[:TEXT_MAX])
+        kept.append(line[:most])
         size += len(line) + 1
     return "\n  ".join(kept)
 
@@ -153,7 +166,8 @@ class Recent:
             if str(key).split(":", 1)[0] not in STARTED or not (text := _text(payload)):
                 continue
             # what was forgotten since, or is kept from them since, is not said again from here (#1142)
-            if text := _cut(left_of(self.conn, person, str(key), text, str(created_at), self.clock())):
+            left = left_of(self.conn, person, str(key), text, str(created_at), self.clock())
+            if text := _cut(left, FIND_MAX if str(key).startswith("find:") else TEXT_MAX):
                 started.append((str(key), text, str(created_at)))
         lines = []
         for key, text, created_at in reversed(started):

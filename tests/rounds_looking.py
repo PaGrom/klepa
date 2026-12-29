@@ -9,6 +9,7 @@ import pytest
 from helpers import HOST_KEY, host_peers, reader_of
 from hub_stand import Stand
 from klepa_core.events import EventLog
+from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.reader import Reader
 from klepa_core.host.round_tools import ROUND_TOOLS
@@ -22,6 +23,7 @@ from klepa_core.rounds.mark import Marks
 from klepa_core.rounds.new import New
 from klepa_core.rounds.pick import Picking
 from klepa_core.rounds.picture import Pictures
+from klepa_core.rounds.send import Sending
 from klepa_core.rounds.steps import Steps
 from klepa_core.rounds.when import When
 from rounds_home import CHATS, NAMES, ZONE, Home
@@ -56,9 +58,13 @@ class Looking(Home):
             lambda: self.up, self.events, paused=lambda: self.paused, boot=lambda: "boot", clock=self.clock,
         )  # fmt: skip
         self.news = New(self.conn, self.hub, ZONE, clock=self.clock)
-        self.hub.saw = self.news.saw
         self.look = Look(self.pick, Box(self.box, self.pictures, self.marks), self.news, self.clean, self.events,
-                         hub=self.hub, searches=self.searches, searchers={"owner"}, wake=self.woken)  # fmt: skip
+                         searches=self.searches, searchers={"owner"}, wake=self.woken)  # fmt: skip
+        self.sending = self.look.sending = Sending(
+            self.conn, Outbox(self.conn, None, self.events), self.cfg.locale, CHATS, ZONE, self.cfg.quiet_hours,
+            self.look.still, self.knowledge, self.events, clock=self.clock,
+        )  # fmt: skip
+        self.look.join(self.hub, self.news)
         self.steps = Steps(self.pick, self.when, self.look)
         self.reader = Reader(self.conn, self.queue, Gate(), Resets(), self.launch, self.events, alerts=Alerts(),
                              clock=self.clock)  # fmt: skip
@@ -125,7 +131,10 @@ class Looking(Home):
         self.told = self.steps.told(self.message, self.run)
         return self.launches[-1][1]
 
-    async def end(self, ok=True):
+    async def end(self, ok=True, *, leave=True):
+        """The run is over; she left nothing, unless she had said how it ends."""
+        if ok and leave and self.row()["ending"] is None:
+            await self.call("leave", why="nothing new")
         self.reader.on_reply(self.message, ok, None)
         await self.reader.step()
 

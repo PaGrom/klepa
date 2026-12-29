@@ -11,11 +11,13 @@ from klepa_core.host.tools import LINK_TOOLS, TOOLS, Caller, ToolRefused
 from klepa_core.modules.process import Answer
 from klepa_core.not_told import NOT_TOLD
 from klepa_core.rounds import box, look, mark
+from klepa_core.rounds.instruction import look_instruction
 from klepa_core.rounds.store import on_since
 from rounds_looking import looking as looking  # the fixture
 from test_tools import issue, signed
 
 OWN = [f"klepa__{name}" for name in look.OWN]
+ENDS = ["klepa__bring", "klepa__leave", "klepa__look_again"]
 
 
 def linked(home, *, without=()):
@@ -36,14 +38,14 @@ async def test_a_look_has_its_own_tools_and_what_its_person_has_turned_on(lookin
     looking.modules.install("owner", cls="read")
     looking.modules.install("member", id="other", cls="query")
     await looking.begin()
-    assert looking.told.tools == [*OWN, "klepa__module", "web_search", "klepa__ask_outside"]
+    assert looking.told.tools == [*OWN, "klepa__module", "web_search", "klepa__ask_outside", *ENDS]
     assert looking.told.counted is True
     assert "demo_look(place: text" in looking.told.instruction
     assert "other_look" not in looking.told.instruction
     await looking.end()
     looking.conn.execute("INSERT INTO round_pref(person_id, on_since) VALUES ('member', 1)")
     await looking.begin("member")
-    assert looking.told.tools == [*OWN, "klepa__module", "klepa__ask_outside"]  # the search is not on for them
+    assert looking.told.tools == [*OWN, "klepa__module", "klepa__ask_outside", *ENDS]  # the search is not on for them
     assert "other_look(place: text" in looking.told.instruction
     assert "no such tool in this look" in await looking.refused("module", tool="demo_look", args='{"place": "x"}')
     assert "cannot be searched" in await looking.ask("harbour Potsdam")
@@ -52,8 +54,8 @@ async def test_a_look_has_its_own_tools_and_what_its_person_has_turned_on(lookin
 async def test_without_modules_or_search_only_the_familys_own_things_are_left(looking):
     looking.look.searchers = ()
     await looking.begin()
-    assert looking.told.tools == OWN
-    assert looking.told.instruction == look.INSTRUCTION
+    assert looking.told.tools == [*OWN, *ENDS]
+    assert looking.told.instruction == look_instruction("English")
     assert "no modules" in await looking.refused("module", tool="demo_look", args="{}")
 
 

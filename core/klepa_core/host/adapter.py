@@ -370,6 +370,7 @@ class AdapterServer:
             "press": self._press,
             "send_cancelled": self._send_cancelled,
             WEB_SEARCH: self._web_search,
+            "web_found": self._web_found,
             "memory_search": self._notes_search,
         }.get(kind if isinstance(kind, str) else "")
         if (
@@ -695,6 +696,16 @@ class AdapterServer:
             "allow": refused is None,
             "reason": "" if refused is None else self.searches.reason(refused),
         }
+
+    def _web_found(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """What a search of a look of the rounds brought (#638), before the model reads it: Core holds the look's
+        message against it. Kept in memory alone, as long as the look is on."""
+        run_id, text = message.get("run_id"), message.get("text")
+        steps = None if self.reader is None else self.reader.steps
+        if steps is None or not isinstance(run_id, str) or not isinstance(text, str):
+            return {"ok": False}
+        steps.found(self.turns.message_of(run_id), run_id, text)
+        return {"ok": True}
 
     def _notes_search(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         """Whether a turn may search its agent's notes now (#627): not while OpenClaw's index may still hold a line that

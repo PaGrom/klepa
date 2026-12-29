@@ -374,6 +374,26 @@ def test_a_nudge_goes_with_its_bill(home):
     assert "Water" not in block(home)
 
 
+@pytest.mark.parametrize("about", ["the fact", "the plan"])
+def test_a_find_of_the_rounds_goes_with_what_it_was_about(home, about):
+    conn = home[0].conn
+    a_notice(home)
+    item = conn.execute("SELECT id FROM item").fetchone()[0]
+    key = f"fact:{key_of(home, ROOM)}" if about == "the fact" else f"item:{item}"
+    conn.execute("INSERT INTO round(id, person_id, slot, state, queued_at) VALUES (3, 'member', 'a', 'done', 1)")
+    conn.execute("INSERT INTO round_matter(round_id, key, number, came, at) VALUES (3, ?, '1', 'told', 1)", (key,))
+    conn.execute("INSERT INTO find(id, round_id, person_id, about, sort, state, made_at) "
+                 "VALUES (4, 3, 'member', ?, 'other', 'sent', 1)", (key,))  # fmt: skip
+    sent(home, "Bring slippers, the floor there is cold. " + "And one more warm thing. " * 18, key="find:4")
+    assert "slippers" in block(home)
+    assert "warm thing. And one more warm thing. And" in block(home)[-200:]  # a find is told whole
+    if about == "the fact":
+        forget(home, ROOM)
+    else:
+        conn.execute("UPDATE matter SET space_id = 'personal:owner'")
+    assert "slippers" not in block(home)
+
+
 def a_reminder(home, recipients):
     conn = home[0].conn
     conn.execute(

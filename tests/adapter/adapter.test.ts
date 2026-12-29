@@ -38,6 +38,7 @@ import {
   pressHandler,
   toolSignature,
   toolAllowed,
+  tellFound,
   toolResult,
   HELD,
   type Boot,
@@ -1076,6 +1077,38 @@ test("a call of a look says in which of the run's requests it was written, and s
     assert.equal(await call("run-own", "c1"), undefined); // a person's turn says nothing of it
   } finally {
     cleanup();
+  }
+});
+
+test("what a look's search found goes to Core before the model reads it (#638)", async () => {
+  const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: ["web_search"], ...(m.run_id === "job-1" ? { steps: true } : {}) } : { ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  const warned: string[] = [];
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    for (const runId of ["job-1", "run-own"]) await hooks.before_prompt_build({}, { runId });
+    const said = (text: string) => ({ content: [{ type: "text", text }, { type: "image" }] });
+    const found = async (runId: string, event: Record<string, unknown>) => {
+      const before = core.seen.length;
+      await tellFound(one, (line) => void warned.push(line), { toolName: "web_search", result: said("Open at 12:30"), ...event }, { runId });
+      return core.seen.slice(before).map(({ type, run_id, text }) => ({ type, run_id, text }));
+    };
+    assert.deepEqual(await found("job-1", {}), [{ type: "web_found", run_id: "job-1", text: "Open at 12:30\n" }]);
+    assert.equal(String((await found("job-1", { result: said("x".repeat(70_000)) }))[0]?.text).length, 60_000);
+    assert.deepEqual(await found("run-own", {}), []); // a person's own search is nobody's to keep
+    assert.deepEqual(await found("job-1", { isError: true }), []);
+    assert.deepEqual(await found("job-1", { toolName: "klepa__get" }), []);
+    assert.equal(warned.length, 0);
+  } finally {
+    cleanup();
+  }
+  const { link: down, cleanup: tidy } = link(() => Promise.reject(new Error("no Core")));
+  try {
+    // the run goes on without it: Core then lets out nothing that rests on it
+    await tellFound(down, (line) => void warned.push(line), { toolName: "web_search", result: { content: [] as unknown[] } }, { runId: "job-1" });
+    assert.equal(warned.length, 1);
+  } finally {
+    tidy();
   }
 });
 

@@ -62,6 +62,10 @@ class Marks:
             raise ToolRefused(OVER)
         return row
 
+    def over(self, number: int) -> bool:
+        """Whether it has ended with a word of hers; one that Core has ended refuses."""
+        return self._row(number)["ending"] is not None
+
     def attempt(self, number: int, run_id: str) -> None:
         """The run begins, or once more: its steps are counted anew, so a mark that is set holds for all of them."""
         self._highest.pop(number, None)

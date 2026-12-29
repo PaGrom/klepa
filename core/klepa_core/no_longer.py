@@ -188,6 +188,8 @@ def _goes_whole(conn: sqlite3.Connection, person: str, key: str, facts: Collecti
             return True
         out = KEPT_OUT + person in json.loads(row["recipients"])
         return out and (item is None or not item_visible(conn, person, item))
+    if kind == "find" and _rests_on_gone(conn, person, rest, facts):
+        return True
     return any(
         item["fact_key"] in facts
         or not item_visible(conn, person, item)
@@ -196,10 +198,28 @@ def _goes_whole(conn: sqlite3.Connection, person: str, key: str, facts: Collecti
     )
 
 
+def _rests_on_gone(conn: sqlite3.Connection, person: str, find: str, facts: Collection[str]) -> bool:
+    """A find of the rounds (#638): of a fact or a paper among what it was about."""
+    rows = conn.execute(
+        "SELECT m.key FROM round_matter m JOIN find f ON f.round_id = m.round_id WHERE f.id = ? AND m.came = 'told'",
+        (find,),
+    )
+    keys = [str(row[0]).partition(":")[::2] for row in rows]
+    return any(
+        ident in facts if kind == "fact" else kind == "paper" and not _open(conn, person, ident) for kind, ident in keys
+    )
+
+
 def _its_items(conn: sqlite3.Connection, kind: str, key: str, rest: str) -> list[sqlite3.Row]:
     if kind == "fact_moved":  # the item, the fact and its version
         return conn.execute(
             "SELECT i.*, NULL AS paper FROM item i WHERE i.id = ?", (rest.partition(":")[0],)
+        ).fetchall()
+    if kind == "find":
+        return conn.execute(
+            "SELECT i.*, NULL AS paper FROM find f JOIN round_matter m ON m.round_id = f.round_id AND m.came = 'told' "
+            "JOIN item i ON m.key = 'item:' || i.id WHERE f.id = ?",
+            (rest,),
         ).fetchall()
     if kind == "nudge":  # the person and the day
         return conn.execute(
