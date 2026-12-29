@@ -23,6 +23,8 @@ def seen(own=OWN, page=PAGE, hints=()):
         "The museum on Saturday: a group ticket is 1250 EUR this year.",
         "Your museum with Emil is at 15:00, or 3 pm; it opens at 12:30.",
         "Something changed for the museum.",
+        "The museum opens at 12:30 on Saturday \U0001f98b",
+        "Take an umbrella \u2602\ufe0f, the museum is on 2 January.",
         "It opens at 12.30, for groups and/or families.",
         "2026 ends, and the museum is on 2 January.",
         "5 days to go! The museum takes euros only.",
