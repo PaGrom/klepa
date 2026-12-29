@@ -165,6 +165,9 @@ month_head_late = "🗓 Here's your month, since the 1st:"
 month_empty = "🗓 Nothing is planned for this month."
 fact_moved = "{text}: moved to {date}."
 kept_lost = "I was restored from a backup and no longer know what exactly you asked me to keep to yourself from this: {papers}. So I tell the others nothing from it. If it is no secret any more, write to me that everyone may hear it."
+find_from = "From: {source}"
+find_new_sender = "I have not seen anything from this address before."
+find_link_ended = "“{title}” does not let me in any more, so I have disconnected that account. If you still need it, write to me and we will connect it again."
 fact_back_button = "Put it back"
 family_list = "Family list"
 fact_moved_back = "Put back on {date}."
@@ -740,6 +743,17 @@ units = [
     "eur", "euro", "euros", "€", "usd", "dollar", "dollars", "$", "gbp", "pound", "pounds", "£", "chf",
     "km", "kg", "m", "miles", "kcal", "steps",
     "years",
+]
+# what a sum is counted in, and what a street is called; "-" before one: the end of a word. A question of a look around
+# holds neither a sum nor a street with its number (#638)
+money = [
+    "eur", "euro", "euros", "usd", "dollar", "dollars", "buck", "bucks", "gbp", "pound", "pounds", "quid", "chf",
+    "franc", "francs", "cent", "cents",
+]
+streets = [
+    "street", "st", "road", "rd", "avenue", "ave", "lane", "drive", "boulevard", "blvd", "square", "crescent", "terrace",
+    "rue", "via", "viale", "calle", "rua",
+    "-strasse", "-straße", "-str", "-gasse", "-platz", "-weg", "-allee", "-straat", "-laan",
 ]
 # how a paper says that its day comes back (#1046)
 repeats = [

@@ -29,7 +29,7 @@ MORE = 1.2  # a bill a fifth above the last one of its sender
 LATELY_DAYS = 14
 HINTS = 8
 _ITEM = re.compile(r"(lp|[pedlfo])(\d+)")
-_EXPIRY = re.compile(r"date:.*(expir|valid until)")
+EXPIRY = re.compile(r"date:.*(expir|valid until)")  # of `fact.field_kind`
 
 
 @dataclass(frozen=True)
@@ -158,7 +158,7 @@ def _expiries(own: Own, person: str, things: Sequence[Near], today: date) -> lis
     found = []
     for row in own.facts(person, "f.field_kind LIKE 'date:%'"):
         name = own.name(row)
-        if name is None or not _EXPIRY.match(str(row["field_kind"])):
+        if name is None or not EXPIRY.match(str(row["field_kind"])):
             continue
         try:
             day = date.fromisoformat(str(row["field_value"]))
@@ -223,14 +223,14 @@ def _sent(conn: sqlite3.Connection, chat: int, since: float, zone: ZoneInfo) -> 
         (chat, datetime.fromtimestamp(since, UTC).isoformat()),
     ):
         kind, _, rest = str(key).partition(":")
-        if kind in STARTED:
+        if kind in STARTED and kind != "find":  # which stands there by its matters
             day = datetime.fromisoformat(at).astimezone(zone).date()
-            found.append(Lately(_reminded(conn, rest) if kind == "reminder" else None, kind, day))
+            found.append(Lately(reminded(conn, rest) if kind == "reminder" else None, kind, day))
     newest = {(one.key, one.came): one for one in found}  # a course's reminders are one line
     return sorted(newest.values(), key=lambda one: one.day)
 
 
-def _reminded(conn: sqlite3.Connection, firing: str) -> str | None:
+def reminded(conn: sqlite3.Connection, firing: str) -> str | None:
     row = conn.execute(
         "SELECT r.item_id FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id WHERE f.id = ?",
         (firing.partition(":")[0],),

@@ -35,6 +35,9 @@ telegram_id = 100000002
 name = "Partner"
 role = "member"
 
+# [rounds]                 # optional; Klepa's looking around by herself is off for everybody, and this turns it not on
+# town = "Potsdam"         # where the family lives: she may name it in a question outside
+
 [schedule]
 snapshot_at = "03:30"      # local time; "off" disables
 daily_line_at = "09:00"    # the daily check behind the service bot's status card; "off" disables

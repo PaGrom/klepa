@@ -49,7 +49,7 @@ from .host.forgetreset import ForgetReset
 from .host.forgetsearch import ForgetSearch
 from .host.gateway import LaunchdGateway
 from .host.ingress import IngressWatch, read_album, read_last_sent, read_later, read_received, read_update
-from .host.instruction import instruction
+from .host.instruction import LANGUAGES, instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
 from .host.ledger import Ledger
@@ -69,7 +69,7 @@ from .host.runtime import OPENCLAW_VERSION, HostRuntimeError, Runtime, adapter_s
 from .host.skipped import Skipped
 from .host.supervisor import Expectations, GatewayControl, GatewayState, GatewayUnknown, HostTiming, Supervisor
 from .host.tools import ToolBox
-from .host.turns import TurnRegistry, link_key
+from .host.turns import TurnRegistry, clean_key, link_key
 from .host.voice import ReminderVoice
 from .host.websearch import WebSearches
 from .host.workspaces import Workspaces
@@ -101,10 +101,17 @@ from .recurrence import in_quiet_hours
 from .reminders import Reminders
 from .rounds import store as rounds_store
 from .rounds.around import Arounds
-from .rounds.clock import LIMIT_CALL_SECONDS, Limit
+from .rounds.box import Box, known_addresses, known_people
+from .rounds.clean import Clean
+from .rounds.clock import LIMIT_CALL_SECONDS, Clock, Limit
+from .rounds.look import Look
+from .rounds.mark import Marks
+from .rounds.new import New
 from .rounds.own import Own
 from .rounds.pick import Picking
 from .rounds.picture import Pictures as RoundPictures
+from .rounds.run import keep
+from .rounds.send import Sending
 from .rounds.steps import Steps
 from .rounds.when import When
 from .schedule import DailyJob, Scheduler
@@ -777,6 +784,9 @@ def _modules(
     hub.zone = ZoneInfo(cfg.timezone)
     hub.opener = None if readers is None else Opener(readers, cfg.jobs_dir)  # #986
     host.tools.modules = host.adapter.modules = hub
+    steps = None if host.reader is None else host.reader.steps
+    if steps is not None and steps.look is not None:  # #638: a look has the modules its person linked
+        steps.look.join(hub, New(conn, hub, hub.zone))
     if outbox.api is not None and host.adapter.intake is not None:
         hub.linking = Linking(
             store,
@@ -865,26 +875,6 @@ def _links(
     def paused() -> bool:
         return host.supervisor.paused
 
-    def names() -> set[str] | None:
-        """The members' last names and usernames, of who left and of before too: what the plugin puts in the place of
-        a stand-in. None until every member was read."""
-        table = adapter.masks.table()
-        if table is None:
-            return None
-        found = [name for row in table for name in (row["last_name"], row["username"])]
-        found += [name for row in table for name in (*row["last_names"], *row["usernames"])]
-        return {name for name in found if name}
-
-    async def delete_one(key: str) -> bool:
-        _, gone = await delete_links(lambda listed: listed == key)
-        return gone
-
-    async def delete_left(is_own: Callable[[str], bool]) -> tuple[list[int], bool]:
-        return await delete_links(lambda listed: not is_own(listed))
-
-    async def delete_links(takes: Callable[[str], bool]) -> tuple[list[int], bool]:
-        return await asyncio.to_thread(sessions.delete_links, _session_call(cfg), reference.layout_of(cfg), takes)
-
     def boot() -> str | None:
         return adapter.boots.boot_id
 
@@ -893,14 +883,13 @@ def _links(
         conn,
         host.queue,
         JobLauncher(adapter.turns, host.queue, _agent_rpc(cfg), boot, events, key=link_key),
-        delete_one,
-        delete_left,
+        *_deleting(cfg, sessions.LINK_SESSIONS),
         _open_to_jobs(host),
         events,
         has=has,
         paused=paused,
         boot=boot,
-        names=names,
+        names=functools.partial(_other_names, adapter),
     )
     desk = LinkDesk(
         conn,
@@ -916,6 +905,36 @@ def _links(
     host.queue.link_text, adapter.turns.is_link = reader.text, reader.is_turn
     adapter.links = host.tools.links = reader
     return desk, reader
+
+
+def _other_names(adapter: AdapterServer) -> set[str] | None:
+    """The members' last names and usernames, of who left and of before too: what the plugin puts in the place of a
+    stand-in. None until every member was read."""
+    table = None if adapter.masks is None else adapter.masks.table()
+    if table is None:
+        return None
+    found = [name for row in table for name in (row["last_name"], row["username"])]
+    found += [name for row in table for name in (*row["last_names"], *row["usernames"])]
+    return {name for name in found if name}
+
+
+def _deleting(
+    cfg: Config, of: str
+) -> tuple[Callable[[str], Awaitable[bool]], Callable[[Callable[[str], bool]], Awaitable[tuple[list[int], bool]]]]:
+    """How a lane's sessions (`of`: how their keys begin) are deleted: one of them, and all but its own."""
+
+    async def deleted(takes: Callable[[str], bool]) -> tuple[list[int], bool]:
+        call, layout = _session_call(cfg), reference.layout_of(cfg)
+        return await asyncio.to_thread(functools.partial(sessions.delete_links, call, layout, takes, of=of))
+
+    async def one(key: str) -> bool:
+        _, gone = await deleted(lambda listed: listed == key)
+        return gone
+
+    async def left(is_own: Callable[[str], bool]) -> tuple[list[int], bool]:
+        return await deleted(lambda listed: not is_own(listed))
+
+    return one, left
 
 
 def _open_to_jobs(host: HostParts) -> Callable[[], bool]:
@@ -1174,14 +1193,16 @@ def _voice(
 
 
 def _rounds_run(host: HostParts | None) -> bool:
-    """#638: switched off for everybody so far. The small steps are the reader's units, over the days' notes."""
+    """#638: switched off for everybody so far. The steps are the reader's units, over the days' notes."""
     return rounds.ROUNDS and host is not None and host.reader is not None and host.tools.days is not None
 
 
 def _rounds(
-    cfg: Config, conn: sqlite3.Connection, host: HostParts | None, week: Week, events: EventLog
-) -> Callable[[asyncio.Event], Awaitable[None]]:
-    """#638: the small steps of the rounds, as units of the reader. What is returned queues the night's runs."""
+    cfg: Config, conn: sqlite3.Connection, host: HostParts | None, week: Week, outbox: Outbox, events: EventLog
+) -> list[tuple[str, Loop]]:
+    """#638: the steps of the rounds, as units of the reader, and the lane of the one that a look waits for. The first
+    loop queues the night's runs, the second the rounds, and sends what they found. The modules join it with the hub
+    (`_modules`)."""
     from .host.round_tools import ROUND_TOOLS
 
     assert host is not None
@@ -1190,6 +1211,7 @@ def _rounds(
     messages, days = tools.messages, tools.days
     assert messages is not None
     assert days is not None
+    assert tools.knowledge is not None
     own = Own(
         conn,
         messages,
@@ -1198,11 +1220,49 @@ def _rounds(
     )
     limit = Limit(lambda: gatewaycall.call(gateway, "usage.status", {}, seconds=LIMIT_CALL_SECONDS))
     words = When(own, days, zone, limit.used, events)
-    steps = Steps(Picking(RoundPictures(own, days, week, zone), words.words, events), words)
-    host.reader.steps = tools.steps = steps
+    pictures = RoundPictures(own, days, week, zone, town=cfg.rounds_town)
+    picking = Picking(pictures, words.words, events)
+    reader, adapter, supervisor = host.reader, host.adapter, host.supervisor
+
+    def people(person: str) -> set[str] | None:
+        others = _other_names(adapter)
+        return None if others is None else known_people(own, person, {*own.names.values(), *others})
+
+    def boot() -> str | None:
+        return adapter.boots.boot_id
+
+    spent = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir).run_bytes
+    marks = Marks(conn, people, spent, addresses=functools.partial(known_addresses, own))
+    clean = Clean(
+        conn,
+        marks,
+        pictures,
+        host.queue,
+        JobLauncher(adapter.turns, host.queue, _agent_rpc(cfg), boot, events, key=clean_key),
+        *_deleting(cfg, sessions.CLEAN_SESSIONS),
+        _open_to_jobs(host),
+        events,
+        paused=lambda: supervisor.paused,
+        boot=boot,
+    )
+    look = Look(picking, Box(tools, pictures, marks), None, clean, events, searches=adapter.searches,
+                searchers=adapter.searchers, wake=reader.wake.set, quiet=cfg.quiet_hours,
+                language=LANGUAGES.get(cfg.locale.code, "English"))  # fmt: skip
+    clock = Clock(conn, own.members, zone, cfg.quiet_hours, limit.used, events, again=look.again)
+    look.sending = Sending(conn, outbox, cfg.locale, own.members, zone, cfg.quiet_hours, look.still, tools.knowledge,
+                           events)  # fmt: skip
+    steps = Steps(picking, words, look)
+    reader.steps = tools.steps = steps
     tools.tools |= {tool.name: tool for tool in ROUND_TOOLS}
-    host.queue.step_text, host.adapter.turns.is_round = steps.text, steps.is_step
-    return words.run
+    host.queue.step_text = steps.text
+    adapter.turns.is_round, adapter.turns.is_clean = steps.is_step, steps.is_clean
+    going = functools.partial(keep, clock, look.sending, reader.wake.set)
+    return [
+        ("when_words", words.run),
+        ("rounds", going),
+        ("round_clean", clean.run),
+        ("round_clean_sessions", clean.run_cleaning),
+    ]
 
 
 def _file_turns(
@@ -1967,9 +2027,7 @@ async def run_service(
                     host.queue.filing_text = lambda unit: filing.filing_text(
                         conn, unit, names, datetime.now(ZoneInfo(cfg.timezone)).date(), ZoneInfo(cfg.timezone)
                     )
-                nights = None
-                if _rounds_run(host):
-                    nights = _rounds(cfg, conn, host, week, events)
+                rounds_loops = _rounds(cfg, conn, host, week, outbox, events) if _rounds_run(host) else []
                 voice = None
                 if host is not None and host.reader is not None:
                     voice = _voice(cfg, conn, host, reminders, events)  # 2026-12-18: reminders in the model's words
@@ -2016,7 +2074,7 @@ async def run_service(
                     ("reminders", reminders.run),
                     ("slow_sends", slow.run),
                     *([("reminder_voice", voice.run)] if voice is not None else []),
-                    *([("when_words", nights)] if nights is not None else []),
+                    *rounds_loops,
                     ("week", week.run),
                     ("filing_notices", notices.run),
                     ("bill_nudges", nudges.run),

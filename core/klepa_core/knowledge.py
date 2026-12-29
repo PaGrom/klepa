@@ -28,6 +28,7 @@ from .events import EventLog
 from .locale import birth_words, month_words
 from .privacy import PrivacyJournal
 from .recurrence import REPEATS, date_parts, ends_short_month, next_date
+from .rounds import NOT_A_ROUND
 from .search import fold, plain
 
 if TYPE_CHECKING:
@@ -1465,7 +1466,7 @@ class Knowledge:
                 "AND COALESCE(e.tags, '') NOT LIKE '%forwarded%') "
                 # and what a module read in the person's own account, a mailbox: only a query keeps its arguments
                 "UNION ALL SELECT 1 FROM module_call WHERE person_id = ? AND bytes > 0 AND args IS NULL AND at >= ? "
-                "LIMIT 1",
+                f"AND run_id {NOT_A_ROUND} LIMIT 1",  # what a round reads never comes into their session (#638)
                 (person, f"personal:{person}", since, person, since),
             ).fetchone()
             is not None

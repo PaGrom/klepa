@@ -131,6 +131,15 @@ def people(value: str) -> str:
     return ", ".join(found) or one_line(words(value)) or "unknown"
 
 
+def sender(value: str) -> str:
+    """The address of who a mail names as its writer, "" when there is none that is one."""
+    try:
+        found = [address for _, address in getaddresses([value], strict=False) if address]
+    except (RecursionError, ValueError, IndexError):
+        return ""
+    return found[0].lower() if found and re.fullmatch(r"[^\s@<>\"',;|]+@[^\s@<>\"',;|]+", found[0]) else ""
+
+
 # --- what IMAP says ---
 
 

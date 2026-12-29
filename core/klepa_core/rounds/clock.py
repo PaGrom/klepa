@@ -1,6 +1,6 @@
 """When a round is due (#638): at each person's own times, and when Klepa or the person set another look.
 
-A round is a row in `round`, one for each person and time, so a restart gives none twice. Nothing starts it here. While
+A round is a row in `round`, one for each person and time, so a restart gives none twice. While
 something stands against it it waits, three hours at most; then the row says why there was none.
 """
 
@@ -14,12 +14,15 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from ..db import transaction
 from ..events import EventLog
 from ..recurrence import in_quiet_hours, place
+
+if TYPE_CHECKING:
+    from .again import Again
 
 LATE_SECONDS = 3 * 3600.0
 KEPT_SECONDS = 24 * 3600.0  # a set look whose own time was missed goes along with the next round, this long
@@ -62,6 +65,24 @@ def five_hours(answer: Mapping[str, Any]) -> float | None:
     return max(found, default=None)
 
 
+def talks(conn: sqlite3.Connection, chat: int, now: float) -> bool:
+    """They wrote a moment ago, or a turn of theirs runs or waits for its answer."""
+    wrote = conn.execute(
+        "SELECT 1 FROM host_message WHERE sender_id = ? AND cancelled_at IS NULL "
+        "AND (date > ? OR (answered_at IS NULL AND missed_at IS NULL AND date > ?)) LIMIT 1",
+        (chat, now - TALK_SECONDS, now - UNANSWERED_SECONDS),
+    ).fetchone()
+    runs = "SELECT 1 FROM host_run WHERE sender_id = ? AND ended_at IS NULL AND expires_at > ? LIMIT 1"
+    return wrote is not None or conn.execute(runs, (chat, now)).fetchone() is not None
+
+
+def enough(conn: sqlite3.Connection, person: str, now: float, zone: ZoneInfo) -> bool:
+    """Today this person was told as much as one is told in a day."""
+    midnight = place(datetime.fromtimestamp(now, zone).date(), time_of_day(), zone).timestamp()
+    sent = "SELECT COUNT(*) FROM find WHERE person_id = ? AND state = 'sent' AND sent_at >= ?"
+    return int(conn.execute(sent, (person, midnight)).fetchone()[0]) >= MOST_A_DAY
+
+
 @dataclass(frozen=True)
 class _Due:
     person: str
@@ -72,7 +93,7 @@ class _Due:
 
 
 class Clock:
-    """`chats`: each member's Telegram id."""
+    """`chats`: each member's Telegram id. `again`: knows which of the looks that were set still have a matter."""
 
     def __init__(
         self,
@@ -83,8 +104,10 @@ class Clock:
         used: Callable[[], Awaitable[float | None]],
         events: EventLog,
         *,
+        again: Again | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
+        self.again = again
         self.conn, self.chats, self.zone, self.quiet = conn, chats, zone, quiet
         self.used, self.events, self.clock = used, events, clock
         self._why: dict[tuple[str, str], str] = {}  # what a time that waits is waiting for
@@ -96,6 +119,8 @@ class Clock:
             "UPDATE round_again SET state = 'dropped' WHERE state = 'waiting' AND at < ?",
             (self.clock() - KEPT_SECONDS,),
         )
+        if self.again is not None:
+            self.again.drop_over(self.clock())
         return sum([await self._one(due) for due in self._due()])
 
     # ---- what is due -------------------------------------------------------------------------------------------------
@@ -191,26 +216,14 @@ class Clock:
             return "running"
         if self._has("SELECT 1 FROM find WHERE person_id = ? AND state = 'waiting'", person):
             return "waiting"
-        midnight = place(moment.date(), time_of_day(), self.zone).timestamp()
-        sent = "SELECT COUNT(*) FROM find WHERE person_id = ? AND state = 'sent' AND sent_at >= ?"
-        if self.conn.execute(sent, (person, midnight)).fetchone()[0] >= MOST_A_DAY:
+        if enough(self.conn, person, now, self.zone):
             return "enough"
-        if self._talks(self.chats[person], now):
+        if talks(self.conn, self.chats[person], now):
             return "talk"
         used = await self.used()
         if used is None:
             return "unknown"
         return "limit" if used > MOST_USED else None
-
-    def _talks(self, chat: int, now: float) -> bool:
-        """They wrote a moment ago, or a turn of theirs runs or waits for its answer."""
-        return self._has(
-            "SELECT 1 FROM host_message WHERE sender_id = ? AND cancelled_at IS NULL "
-            "AND (date > ? OR (answered_at IS NULL AND missed_at IS NULL AND date > ?))",
-            chat, now - TALK_SECONDS, now - UNANSWERED_SECONDS,
-        ) or self._has(
-            "SELECT 1 FROM host_run WHERE sender_id = ? AND ended_at IS NULL AND expires_at > ?", chat, now
-        )  # fmt: skip
 
     def _has(self, sql: str, *given: object) -> bool:
         return self.conn.execute(f"{sql} LIMIT 1", given).fetchone() is not None

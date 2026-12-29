@@ -511,6 +511,31 @@ class DayNotes:
                     found.append(Noted(f"{message}.{nth}", day, text))
         return found
 
+    def unwritten(self, person: str) -> list[Noted]:
+        """#638: what they said themselves since today a week ago that might stand in a note, whether it does or not:
+        today is in none yet, and a note has few sentences. For those alone whose days become notes, and as far as
+        nothing of it was to be forgotten."""
+        agent = self._agent(person)
+        if agent is None or not self._wanted(person) or not self._told(person) or self.forgetting.notes_off(agent):
+            return []
+        since = self.conn.execute("SELECT value FROM host_setting WHERE key = ?", (SINCE + person,)).fetchone()
+        wishes = self.conn.execute(
+            "SELECT * FROM note_forget WHERE agent = ? AND state != 'undone' ORDER BY id", (agent,)
+        ).fetchall()
+        if since is None or any(wish["state"] in ("waiting", "asked") for wish in wishes):
+            return []
+        unwanted = [said for wish in wishes for said in self._forgotten(wish)]
+        today, found = datetime.fromtimestamp(self.clock(), self.zone).date(), []
+        for day in (today - timedelta(days=back) for back in range(OLDEST, -1, -1)):
+            if self._span(day)[0] < float(since[0]) or self._refused(person, day):
+                continue
+            found += [
+                Noted(f"{one.row}.{one.nth}", day, one.text)
+                for one in offered(self.messages(person, day))[0]
+                if not any(gives_away(one.text, "", wish, ()) for wish in unwanted)
+            ]
+        return found
+
     def _forgotten(self, wish: sqlite3.Row) -> list[Said]:
         kind, _, key = str(wish["item"]).partition(":")
         if wish["words"] is not None or kind != "fact":

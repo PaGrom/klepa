@@ -14,7 +14,7 @@ from datetime import date, timedelta
 
 from .knowledge import normalize
 from .locale import common_words, day_glue, day_joins, little_words, month_words, weekday_numbers, weekday_words
-from .rounds.own import _bare, _said_as
+from .rounds.own import bare, said_as
 
 WEEK_CHARS, MONTH_CHARS, MUST_CHARS = 700, 1200, 80  # a summary's length, and for each thing past the fifth
 FEW_MUSTS = 5
@@ -172,6 +172,16 @@ def _spans[Day](text: str, named: Sequence[tuple[int, int, Day, Day]]) -> Iterat
                 yield begin, stop, first, until
 
 
+def days_in(text: str, near: date) -> list[tuple[int, int, date]]:
+    """Each day that the text writes as a date, with where it stands."""
+    return [(start, end, first) for start, end, first, last in _dates(_plain(text), near) if first == last]
+
+
+def weekdays_in(text: str) -> list[tuple[int, int, int]]:
+    """Each weekday named in any language Core knows, Monday 0, with where it stands."""
+    return [(found.start(), found.end(), weekday_numbers()[found[0]]) for found in _weekday().finditer(_plain(text))]
+
+
 # ---- a thing ---------------------------------------------------------------------------------------------------------
 def has_trace(text: str, thing: str) -> bool:
     """A word that names the thing stands in the text, in some form; an everyday one counts only when it has no other.
@@ -179,8 +189,8 @@ def has_trace(text: str, thing: str) -> bool:
     small = little_words() | day_glue() | month_words().keys() | weekday_words()
     words = {word for word in _WORD.findall(normalize(thing)) if len(word) > 2 and word.isalpha()} - small
     wanted = words - common_words() or words
-    there = {_bare(word) for word in _WORD.findall(normalize(text))}
-    return not wanted or any(_said_as(_bare(word), one) for word in wanted for one in there)
+    there = {bare(word) for word in _WORD.findall(normalize(text))}
+    return not wanted or any(said_as(bare(word), one) for word in wanted for one in there)
 
 
 # ---- what nobody listed ----------------------------------------------------------------------------------------------
@@ -192,6 +202,11 @@ def _times(text: str) -> Iterator[tuple[str, bool]]:
             continue
         hour = hour % 12 + (12 if half == "p" else 0) if half else hour
         yield f"{hour:02d}:{minute:02d}", bool(half) or hour > 12
+
+
+def times_at(text: str) -> list[tuple[int, int]]:
+    """Where a clock time in figures stands."""
+    return [found.span() for found in _TIME.finditer(text) if times_in(found[0])]
 
 
 def times_in(text: str) -> set[str]:

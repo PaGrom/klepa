@@ -28,7 +28,7 @@ from .bundle import Bundle, Connect, Field, copy_bundle
 from .news import newer
 
 CALL_LOG_SECONDS = 30 * 86_400.0
-SEARCH_BYTES = 4_500  # what one web search brings, at most: Core does not see it
+SEARCH_BYTES = 4_500  # what one web search counts as, whatever it found
 REQUESTS = "_requests"  # no module's id starts so
 LATER = "_later"  # by module: the request for a stranger's newer version that was skipped or ran out (#1226)
 RUNNING = "_running"
@@ -214,9 +214,11 @@ class ModuleStore(Accounts):
         )
 
     def run_bytes(self, run_id: str) -> int:
-        """How much outside text a turn has read, from modules and from the web searches it was allowed."""
+        """How much outside text a turn has read, from modules, from the web searches it was allowed, and in a look of
+        the rounds from the family's papers (#638)."""
         row = self.conn.execute(
-            "SELECT (SELECT COALESCE(SUM(bytes), 0) FROM module_call WHERE run_id = :run), "
+            "SELECT (SELECT COALESCE(SUM(bytes), 0) FROM module_call WHERE run_id = :run) "
+            "+ (SELECT COALESCE(SUM(bytes), 0) FROM round WHERE run_id = :run), "
             "(SELECT COUNT(*) FROM web_search_log WHERE run_id = :run AND refused IS NULL)",
             {"run": run_id},
         ).fetchone()

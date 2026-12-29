@@ -148,6 +148,7 @@ class Config:
     retention: RetentionConfig = RetentionConfig()
     service_in_family: bool = False  # one-bot mode: the service part lives in the family bot's System tab
     web_search_month: int = 1000  # #638: the searches the household has in any 31 days
+    rounds_town: str | None = None  # #638: where the family lives, as a look around may name it in a question outside
     web_search: tuple[str, ...] = ()  # #63: the people the owner turned web search on for; nobody by default
     # those of them who have it now: nobody while there is no key. Read once, with the config, so that the gateway's
     # config, its proxy and the turns never disagree
@@ -407,6 +408,16 @@ def _web_search_month(raw: object) -> int:
     return month
 
 
+def _rounds_town(raw: object) -> str | None:
+    """[rounds] town = "..." (#638)."""
+    if raw is None:
+        return None
+    town = raw.get("town") if isinstance(raw, dict) else 0
+    if town is not None and not (isinstance(town, str) and 0 < len(town.strip()) <= 40 and town.isprintable()):
+        raise ConfigError("rounds.town must be the name of a town, 40 characters at most")
+    return None if town is None else town.strip()
+
+
 def _web_search(raw: object, members: tuple[Member, ...]) -> tuple[str, ...]:
     """[web_search] people = ["<person_id>", ...] (#63)."""
     if raw is None:
@@ -639,6 +650,7 @@ def load_config(path: Path) -> Config:
         reminders_for_others=for_others,
         week_summary_when_empty=week_when_empty,
         source=Path(path),
+        rounds_town=_rounds_town(raw.get("rounds")),
         web_search=web_search,
         web_search_month=_web_search_month(raw.get("web_search")),
         searchers=web_search if web_search and _stored(_brave_key(data_dir)) else (),

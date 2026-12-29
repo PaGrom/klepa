@@ -76,6 +76,28 @@ def test_a_remark_gets_its_words_once(night):
     assert night.tick("2026-12-30 04:35") == 0  # nothing is new
 
 
+@pytest.mark.parametrize(
+    ("said", "kept"),
+    [
+        ("HEALTH: Emil, school", "health: Emil, school"),
+        ("PLACE: home, address", "place: home, address"),
+        ("health - Emil, school", "health: Emil, school"),
+        ("Paper: car, road", "paper: car, road"),
+        ("PAPER:", "paper:"),  # what it is counts without a word, too
+        ("healthy food, cooking", "healthy, food, cooking"),
+        ("paper, scissors", "paper, scissors"),
+        ("HEALTH: -", None),
+    ],
+)
+def test_what_is_about_health_or_runs_out_is_named_so(night, said, kept):
+    """#1229: for these a place among the candidates is kept."""
+    night.fact("Emil swells up from peanuts", days_ago=20)
+    night.tick()
+    run, _ = night.begin()
+    night.answer(run, said)
+    assert [row[1] for row in night.rows()] == [kept]
+
+
 def test_many_remarks_go_in_runs_the_newest_first(night):
     for n in range(MOST_A_RUN * 2 + 10):
         night.fact(f"Remark of number {n} about the kettle", days_ago=200 - n)

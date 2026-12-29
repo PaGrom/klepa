@@ -84,7 +84,7 @@ def home(core_db, tmp_path):
 def test_an_empty_day(home):
     made = home.make()
     assert (made.text, made.numbers) == (EMPTY, {})
-    assert "The person: Nora. The family lives in Leipzig." in home.make("member", town="Leipzig").text
+    assert "The person: Nora. Home: Leipzig." in home.make("member", town="Leipzig").text
 
 
 def test_a_matter_in_every_way_it_can_be_near(home):
@@ -189,7 +189,7 @@ def test_wishes_and_presses(home):
     home.find(f"item:{plan}", "useful")
     home.find(f"item:{secret}", "not for me", "2026-12-21")
     assert home.part("Their wishes") == [
-        '- asked for: "Tell me when the ferry changes"',
+        '- w1, asked for: "Tell me when the ferry changes"',
         "- not for them: deadline",
         "- not for them: anything about 1 Dentist",
         "- Sunday, 20 December 2026: useful, deadline, about 1 Dentist",

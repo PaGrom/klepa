@@ -38,6 +38,7 @@ import {
   pressHandler,
   toolSignature,
   toolAllowed,
+  tellFound,
   toolResult,
   HELD,
   type Boot,
@@ -1036,6 +1037,80 @@ test("nothing but that refusal, in this turn, is changed", () => {
   assert.equal(sayLaterNames("x"), "x");
   const bare = { tools: LATER_TOOLS };
   assert.equal(sayLaterNames(bare), bare);
+});
+
+test("a call of a look says in which of the run's requests it was written, and signs it (#638)", async () => {
+  const core = fakeCore((m) =>
+    m.type === "prompt_built"
+      ? { ok: true, instruction: "I", tools_allow: ["klepa__get", "web_search"], ...(m.run_id === "job-1" ? { steps: true } : {}) }
+      : { ok: true, allow: true, reason: "" },
+  );
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    const asks = (runId: string, requestKind = "turn") =>
+      hooks.before_model_request({ payload: openai(["klepa__get"]), requestKind }, { runId });
+    const call = async (runId: string, toolCallId: string) => {
+      const ctx = { runId, toolCallId, sessionKey: "agent:rounds:klepa-job:1" };
+      const got = await hooks.before_tool_call({ toolName: "klepa__get", params: { id: "p1" } }, ctx);
+      const { step, sig } = (got as { params: { _klepa: { step?: number; sig: string } } }).params._klepa;
+      assert.equal(sig, toolSignature(KEY, runId, toolCallId, "get", { id: "p1" }, false, step));
+      await hooks.before_tool_call({ toolName: "web_search", params: { query: "q" } }, ctx);
+      const sent = core.seen.at(-1)!;
+      assert.equal(sent.type, "web_search");
+      assert.equal(sent.step, step);
+      return step;
+    };
+    assert.notEqual(toolSignature(KEY, "r", "c", "get", {}, false, 1), toolSignature(KEY, "r", "c", "get", {}, false, 2));
+    for (const runId of ["job-1", "run-own"]) await hooks.before_prompt_build({}, { runId });
+    await asks("job-1");
+    assert.equal(await call("job-1", "c1"), 1);
+    assert.equal(await call("job-1", "c2"), 1);
+    await asks("job-1", "compaction");
+    assert.equal(await call("job-1", "c3"), 1);
+    await asks("job-1");
+    assert.equal(await call("job-1", "c4"), 2);
+    await hooks.before_prompt_build({}, { runId: "job-1" }); // its next attempt counts anew
+    await asks("job-1");
+    assert.equal(await call("job-1", "c5"), 1);
+    await asks("run-own");
+    assert.equal(await call("run-own", "c1"), undefined); // a person's turn says nothing of it
+  } finally {
+    cleanup();
+  }
+});
+
+test("what a look's search found goes to Core before the model reads it (#638)", async () => {
+  const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: ["web_search"], ...(m.run_id === "job-1" ? { steps: true } : {}) } : { ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  const warned: string[] = [];
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    for (const runId of ["job-1", "run-own"]) await hooks.before_prompt_build({}, { runId });
+    const said = (text: string) => ({ content: [{ type: "text", text }, { type: "image" }] });
+    const found = async (runId: string, event: Record<string, unknown>) => {
+      const before = core.seen.length;
+      await tellFound(one, (line) => void warned.push(line), { toolName: "web_search", result: said("Open at 12:30"), ...event }, { runId });
+      return core.seen.slice(before).map(({ type, run_id, text }) => ({ type, run_id, text }));
+    };
+    assert.deepEqual(await found("job-1", {}), [{ type: "web_found", run_id: "job-1", text: "Open at 12:30\n" }]);
+    assert.deepEqual(await found("run-own", {}), []); // a person's own search is nobody's to keep
+    assert.deepEqual(await found("job-1", { isError: true }), []);
+    assert.deepEqual(await found("job-1", { toolName: "klepa__get" }), []);
+    assert.equal(warned.length, 0);
+    assert.deepEqual(await found("job-1", { result: said("x".repeat(200_001)) }), []);
+    assert.equal(warned.pop(), "web_found: too long");
+  } finally {
+    cleanup();
+  }
+  const { link: down, cleanup: tidy } = link(() => Promise.reject(new Error("no Core")));
+  try {
+    // the run goes on without it: Core then lets out nothing that rests on it
+    await tellFound(down, (line) => void warned.push(line), { toolName: "web_search", result: { content: [] as unknown[] } }, { runId: "job-1" });
+    assert.equal(warned.length, 1);
+  } finally {
+    tidy();
+  }
 });
 
 test("a refused call counts for its own turn alone", () => {

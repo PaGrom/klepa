@@ -42,7 +42,8 @@ async def test_a_call_shows_the_token_asks_for_the_least_scope_and_gives_the_pay
     assert connect["auth"] == {"token": TOKEN}
     assert (connect["role"], connect["scopes"]) == ("operator", ["operator.read"])
     assert (connect["client"]["id"], connect["client"]["mode"]) == ("cli", "cli")  # else the scopes are emptied
-    assert connect["caps"] == ["ultrafast", "question-form-message", "session-scoped-events"]  # a run's tools by them
+    # a run's tools by them
+    assert connect["caps"] == ["ultrafast", "question-form-message", "personal-session-pins", "session-scoped-events"]
     assert "device" not in connect
     assert not {"Origin", "Cookie", "Authorization"} & set(fake.headers[0])
     assert fake.asked == [("channels.status", {"channel": "telegram"})]

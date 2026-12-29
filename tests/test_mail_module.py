@@ -137,7 +137,10 @@ def test_search(server, imap):
         "77.5 | 2026-12-01 09:00 +0000 | read",
         "Bob <bob@example.net>: Old",
     ]
-    assert result["structuredContent"] == {"items": ["77.9", "77.5"]}
+    assert result["structuredContent"] == {
+        "items": ["77.9", "77.5"],
+        "things": [{"id": "77.9", "from": "ivan@example.org"}, {"id": "77.5", "from": "bob@example.net"}],
+    }
     assert f"EXAMINE {FOLDER}" in imap.asked
     assert not [one for one in imap.asked if one.startswith(("SELECT", "UID STORE", "STORE", "UID SEARCH"))]
 
@@ -173,6 +176,21 @@ def test_search_by(server, imap, args, found):
         assert text == "No mail matches."
 
 
+@pytest.mark.parametrize(
+    ("writer", "thing"),
+    [
+        ("Ann <Ann@Example.org>", {"id": "77.9", "from": "ann@example.org"}),
+        ("ann@example.org, bob@example.net", {"id": "77.9", "from": "ann@example.org"}),
+        ("Ann", {"id": "77.9"}),
+        ("", {"id": "77.9"}),
+    ],
+)
+def test_each_mail_names_its_writer_apart_from_the_text(server, imap, writer, thing):  # #638
+    imap.add(9, mail(sender=writer))
+    assert call(server, "search")[1]["structuredContent"]["things"] == [thing]
+    assert call(server, "read", id="77.9")[1]["structuredContent"] == {"things": [thing]}
+
+
 def test_a_search_cannot_be_two_commands(server, imap):
     imap.add(1, mail())
     said(server, "search", text="a\r\nZ1 STORE 1 +FLAGS (\\Deleted)")
@@ -203,7 +221,9 @@ def told(server, **core):
     params = {"name": "search", "arguments": {"new": True}}
     result = server.call(params | ({"_meta": {"klepa": core}} if core else {}))
     assert not result.get("isError"), result
-    return result["content"][0]["text"], result["structuredContent"]
+    more = result["structuredContent"]
+    assert [one["id"] for one in more.pop("things")] == more["items"]
+    return result["content"][0]["text"], more
 
 
 def test_new_is_what_came_after_the_mark(server, imap):
@@ -315,7 +335,7 @@ def test_a_search_too_shows_what_there_is_room_for(server, imap):
     shown = result["structuredContent"]["items"]
     assert 1 < len(shown) < 10
     assert f"{10 - len(shown)} more are not shown" in result["content"][0]["text"]
-    assert set(result["structuredContent"]) == {"items"}
+    assert set(result["structuredContent"]) == {"items", "things"}
 
 
 @pytest.mark.parametrize("more", [{"text": "a"}, {"from": "a"}, {"since": "2026-12-01"}, {"unread": True}])

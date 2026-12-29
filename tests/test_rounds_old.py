@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 
 from klepa_core.rounds.near import Near
-from klepa_core.rounds.old import Remark, candidates, not_again, plan_sha, remarks
+from klepa_core.rounds.old import ALWAYS_MOST, Remark, candidates, not_again, papers, plan_sha, remarks, resting
 from klepa_core.rounds.own import Seen
-from rounds_home import Home
+from rounds_home import ZONE, Home
 
 TODAY = date(2026, 12, 28)
 DATA = Path(__file__).parent / "rounds_remarks"
@@ -51,17 +51,81 @@ def test_it_works_less_well_by_their_own_words_alone():
 def test_the_order_of_the_rows_decides_nothing():
     plans, _, found, when = load("en")
     near = [Seen(f"item:{n}", text, True) for n, text in enumerate(plans)]
-    once = candidates(found, when, near)
+    once, few = candidates(found, when, near), candidates(found, when, near, 5)
     random.Random(3).shuffle(found)
     random.Random(4).shuffle(near)
     assert candidates(found, when, near) == once
-    assert candidates(found, when, near, 5) == once[:5]
+    assert candidates(found, when, near, 5) == few
 
 
 def test_a_plan_that_is_a_field_draws_nothing():
     found = [Remark("fact", "1", "An event in Lisbon is loud", TODAY)]
     assert candidates(found, {}, [Seen("item:1", "an event from a paper, Lisbon", False)]) == []
     assert candidates(found, {}, [Seen("item:1", "Lisbon", True)]) == [(found[0], "item:1")]
+
+
+# ---- health, and papers that run out (#1229) -------------------------------------------------------------------------
+def said(ref, text, day=TODAY):
+    return Remark("fact", ref, text, day)
+
+
+PEANUTS, LICENCE = said("a", "Emil swells up from peanuts"), said("b", "The licence is good until February")
+KINDS = {"fact:a": "health: Emil, school", "fact:b": "paper: car, road"}
+
+
+def test_what_is_about_health_or_runs_out_has_a_place_whatever_the_plan_says():
+    crowd = [said(f"c{n:02}", f"Oslo again, number {n}") for n in range(60)]
+    found = candidates([*crowd, PEANUTS, LICENCE], KINDS, [Seen("item:1", "Oslo", True)])
+    assert len(found) == 42
+    assert {(PEANUTS, "item:1"), (LICENCE, "item:1")} <= set(found)
+
+
+def test_the_kind_is_no_word_that_ties_a_remark_to_a_plan():
+    sore = said("c", "My back is sore")
+    assert candidates([sore], {"fact:c": "bed, chair"}, [Seen("item:1", "health fair, paper aeroplanes", True)]) == []
+
+
+def test_a_plan_of_which_only_a_field_is_shown_is_one_for_them_too_and_a_kept_one_is_not():
+    trip, kept = Seen("item:1", "an event from a paper, Lisbon", False), Seen("item:2", "an event, kept", False, True)
+    assert candidates([LICENCE, said("c", "Lisbon is loud")], KINDS, [trip, kept]) == [(LICENCE, "item:1")]
+    assert candidates([LICENCE], KINDS, [kept]) == []
+    assert candidates([LICENCE], KINDS, []) == []
+
+
+def test_they_take_no_place_from_the_others_and_those_that_fit_a_plan_come_first():
+    many = [said(f"h{n:02}", f"Illness number {n}", TODAY - timedelta(days=n)) for n in range(ALWAYS_MOST + 10)]
+    many.append(said("z", "Emil and the peanuts", TODAY - timedelta(days=900)))
+    crowd = [said(f"c{n:02}", f"Oslo again, number {n}") for n in range(60)]
+    when = {one.key: "health: doctor" for one in many}
+    found = [one for one, _ in candidates([*many, *crowd], when, [Seen("item:1", "Oslo with Emil", True)])]
+    assert len(found) == 40 + ALWAYS_MOST
+    ill = [one for one in found if one in many]
+    assert len(ill) == ALWAYS_MOST
+    assert many[-1] in ill  # it fits by its words, and is the oldest
+    assert many[0] in ill  # of the others the newest
+    assert many[ALWAYS_MOST + 5] not in ill
+
+
+def test_one_that_was_told_beside_a_plan_is_there_for_the_other_plans(home):
+    near = [Seen("item:1", "Emil's school fair", True), Seen("item:2", "Oslo", True)]
+    assert candidates([PEANUTS], KINDS, near) == [(PEANUTS, "item:1")]
+    assert candidates([PEANUTS], KINDS, near, resting={("fact:a", "item:1")}) == [(PEANUTS, "item:2")]
+    assert candidates([PEANUTS], KINDS, near, resting={("fact:a", "item:1"), ("fact:a", "item:2")}) == []
+
+
+@pytest.mark.parametrize("language", ["en", "ru"])
+def test_none_of_the_invented_ones_is_ever_left_out(language):
+    """Each beside nine other plans, among all remarks; the words and the kinds are what the model wrote."""
+    plans, others, found, when = load(language)
+    more = json.loads((DATA / f"{language}.json").read_text())["always"]
+    new = [Remark("fact", f"m{at}", text, TODAY) for at, (_, text, _) in enumerate(more)]
+    when |= {one.key: words for one, (*_, words) in zip(new, more, strict=True)}
+    for seed in range(10):
+        some = random.Random(seed)
+        for one, (plan, *_) in zip(new, more, strict=True):
+            texts = [plan, *some.sample([*plans, *others], 9)]
+            near = [Seen(f"item:{n}", text, True) for n, text in enumerate(texts)]
+            assert one in [there for there, _ in candidates([*found, *new], when, near)], (seed, plan)
 
 
 # ---- whose remarks ---------------------------------------------------------------------------------------------------
@@ -94,6 +158,36 @@ def test_nothing_kept_secret_or_of_a_paper(home):
     home.fact("The alarm code is with Otto", days_ago=30)
     home.fact("The lease ends on 1 March", paper=home.paper("lease"), days_ago=30)
     assert home.texts() == []
+
+
+def test_a_paper_that_runs_out_stands_there_by_its_name_and_day(home):
+    def runs_out(name, day, **more):
+        return home.fact(f"{name} is valid until {day}", paper=home.paper(f"p-{name}"), about=name,
+                         kind="date:expiry", value=day, **more)  # fmt: skip
+
+    key = runs_out("Passport of Felix", "2027-06-10")
+    runs_out("Library card", "2026-12-27")  # over
+    runs_out("Tenancy", "2028-03-01")  # far off
+    home.fact("The lease was signed on 1 March 2027", paper=home.paper("lease"), about="Lease", kind="date:signed",
+              value="2027-03-01")  # fmt: skip
+    [one] = papers(home.own, "owner", TODAY, ZONE)
+    assert (one.key, one.text) == (f"fact:{key}", "Passport of Felix runs out on 2027-06-10")
+    assert (one.by, one.kind_of) == ("", "paper")
+    kept = runs_out("Permit of Nora", "2027-05-01")
+    home.conn.execute("UPDATE fact SET space_id = 'personal:member' WHERE key = ?", (kept,))
+    assert [there.key for there in papers(home.own, "owner", TODAY, ZONE)] == [f"fact:{key}"]
+    assert [there.key for there in papers(home.own, "member", TODAY, ZONE)] == [f"fact:{key}"]
+    home.fact("I have lost the passport", person="member", space="personal")
+    assert papers(home.own, "member", TODAY, ZONE) == []  # its name would tell what they keep
+    assert [there.key for there in papers(home.own, "owner", TODAY, ZONE)] == [f"fact:{key}"]
+
+
+def test_a_day_somebody_told_makes_their_own_words_a_paper_that_runs_out(home):
+    home.fact("My passport is good until 10 June 2027", about="Passport", kind="date:expiry", value="2027-06-10",
+              days_ago=30)  # fmt: skip
+    [one] = remarks(home.own, home.days, "owner", TODAY)
+    assert (one.text, one.kind_of) == ("My passport is good until 10 June 2027", "paper")
+    assert papers(home.own, "owner", TODAY, ZONE) == []  # it is there in their own words
 
 
 def test_what_was_forgotten(home):
@@ -154,6 +248,7 @@ def test_a_pair_that_was_told_or_left_rests_for_a_month_while_the_plan_is_as_it_
     assert ask(plan(day=TODAY + timedelta(days=1))) == pairs
     assert ask(plan(), "member") == pairs
     assert ask(plan(), at=now + 30 * 86400) == pairs
+    assert resting(home.conn, "owner", [plan()], now) == {("fact:a", "item:1")}
     home.conn.execute("UPDATE round_pick SET state = 'waiting'")
     assert ask(plan()) == pairs
 

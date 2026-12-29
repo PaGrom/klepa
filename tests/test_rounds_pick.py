@@ -6,7 +6,7 @@ import pytest
 
 from klepa_core.events import EventLog
 from klepa_core.knowledge import Refused
-from klepa_core.rounds.pick import MOST, Picking
+from klepa_core.rounds.pick import FIRST_MOST, MOST, Picking
 from klepa_core.rounds.picture import Pictures
 from klepa_core.rounds.sorts import HELD, NICE
 from rounds_home import CHATS, ZONE, Home
@@ -101,6 +101,29 @@ def test_the_when_words_make_a_candidate(table):
     assert "border" not in table.pick.prompt(number)  # they are nobody's words, and are shown to nobody
 
 
+def test_a_paper_that_runs_out_and_an_illness_reach_the_step_whatever_the_plan_says(table):
+    """#1229"""
+    table.plan("book the ferry to Tallinn for May", "2027-01-14")
+    nuts = table.fact("Emil swells up from peanuts", days_ago=60)
+    table.words[f"fact:{nuts}"] = "health: Emil, school"
+    card = table.fact("The card is valid until 2027-06-10", paper=table.paper("card"), about="Card of Vera",
+                      kind="date:expiry", value="2027-06-10")  # fmt: skip
+    number = table.round()
+    assert table.begin() == (number, "owner")
+    text = table.pick.prompt(number)
+    assert "Emil swells up from peanuts" in text
+    assert "health:" not in text  # its kind and its words are Core's own
+    assert "\n\nRemarks on health, and papers that run out:\nr1 " in text
+    assert "Card of Vera runs out on 2027-06-10" in text
+    table.pick.note(number, f"1: {table.place(number, 'Card of Vera')}")
+    table.pick.over(number, "ok")
+    assert table.picked(number)[0][0] == "Card of Vera runs out on 2027-06-10"
+    shown = table.pictures.make("owner", old=table.pick.picked(number)).text
+    assert 'o1, for 1: "Card of Vera runs out on 2027-06-10" (from a paper, ' in shown
+    table.keep(card)
+    assert table.picked(number) == []
+
+
 def test_the_same_day_s_second_round_uses_the_first_ones_answer(table):
     trip, _ = lisbon(table)
     first = table.round()
@@ -168,6 +191,26 @@ def test_five_pairs_give_the_first_four(table):
     assert table.pick.note(number, "1: 3\n1: 1\n1: 6\n1: 3\n1: 2\n1: 4") == {"status": "noted", "pairs": MOST}
     table.pick.over(number, "ok")
     assert [text for text, _ in table.picked(number)] == [lines[one] for one in "3162"]
+
+
+def test_health_and_papers_have_a_list_and_places_of_their_own(table):
+    """#1229: with the real model they lay among the forty and were passed over for what shares a word."""
+    table.plan("trip to Lisbon with Nora", "2027-01-14")
+    for n in range(8):
+        table.fact(f"Lisbon thing of number {n}", days_ago=60)
+        table.words[f"fact:{table.fact(f'Nora has illness number {n}', days_ago=60)}"] = "health: Nora"
+    number = table.round()
+    table.begin()
+    text = table.pick.prompt(number)
+    first, others = text.split("\n\n")[1:]
+    assert first.splitlines()[0] == "Remarks on health, and papers that run out:"
+    assert others.splitlines()[0] == "Remarks:"
+    assert (first.count("illness"), others.count("illness")) == (8, 0)
+    assert re.findall(r"^r(\d+) ", text, re.MULTILINE) == [str(one) for one in range(1, 17)]
+    answer = "\n".join(f"1: r{one}" for one in range(16, 0, -1))
+    assert table.pick.note(number, answer) == {"status": "noted", "pairs": FIRST_MOST + MOST}
+    table.pick.over(number, "ok")
+    assert ["illness" in one for one, _ in table.picked(number)] == [True] * FIRST_MOST + [False] * MOST
 
 
 def test_a_number_that_is_in_neither_list_is_refused_once(table):

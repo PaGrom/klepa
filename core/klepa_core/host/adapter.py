@@ -40,7 +40,6 @@ from ..events import EventLog
 from ..keys import ensure_private_dir
 from ..knowledge import MANY_HABITS, Knowledge
 from ..locale import Locale
-from ..rounds.steps import KINDS as ROUND_STEPS
 from ..slowsends import SlowSends
 from . import asked
 from .agents import CORES
@@ -371,6 +370,7 @@ class AdapterServer:
             "press": self._press,
             "send_cancelled": self._send_cancelled,
             WEB_SEARCH: self._web_search,
+            "web_found": self._web_found,
             "memory_search": self._notes_search,
         }.get(kind if isinstance(kind, str) else "")
         if (
@@ -599,7 +599,12 @@ class AdapterServer:
             return {"ok": True, "instruction": reminder_instruction(self.locale.code) + memory,
                     "tools_allow": [*REMINDER_TOOLS, *extra], "failure": ""}  # fmt: skip
         if self.queue.peers.reader_space(sender_id) is not None:  # a background turn of a reader peer
-            kind = None if self.reader is None else self.reader.current_kind(sender_id, self.turns.message_of(run_id))
+            unit = self.turns.message_of(run_id)
+            kind = None if self.reader is None else self.reader.current_kind(sender_id, unit)
+            steps = None if self.reader is None else self.reader.steps
+            if steps is not None and (told := steps.told(unit, run_id)) is not None:  # #638
+                return {"ok": True, "instruction": told.instruction, "tools_allow": told.tools, "failure": "",
+                        **({"steps": True} if told.counted else {})}  # fmt: skip
             if kind == "week":  # stage 4b part 3: the Monday summary, in Klepa's words
                 return {"ok": True, "instruction": week_instruction(self.locale.code),
                         "tools_allow": list(WEEK_TOOLS), "failure": ""}  # fmt: skip
@@ -613,9 +618,6 @@ class AdapterServer:
                 phase = "pick" if self.day_phase is None else self.day_phase(self.turns.message_of(run_id))
                 return {"ok": True, "instruction": day_instruction(phase), "tools_allow": list(DAY_TOOLS),
                         "failure": ""}  # fmt: skip
-            if kind in ROUND_STEPS and self.reader is not None and self.reader.steps is not None:  # #638
-                told, allowed = self.reader.steps.turn(kind)
-                return {"ok": True, "instruction": told, "tools_allow": allowed, "failure": ""}
             if kind == "arrange":  # #412: the old Klepa's photos of one document
                 return {"ok": True, "instruction": arrange_instruction(), "tools_allow": list(ARRANGE_TOOLS),
                         "failure": ""}  # fmt: skip
@@ -681,6 +683,11 @@ class AdapterServer:
         """Whether one query may leave (#63): only of a live run Core offered search to, for that run's person."""
         run_id, call = message.get("run_id"), message.get("tool_call_id")
         person = self._search_runs.get(run_id) if isinstance(run_id, str) else None
+        steps = None if self.reader is None else self.reader.steps
+        if steps is not None and isinstance(run_id, str) and isinstance(call, str) and 0 < len(call) <= CALL_ID_MAX:
+            said = steps.search(self.turns.message_of(run_id), run_id, call, message.get("query"), message.get("step"))
+            if said is not False:  # a look's (#638)
+                return {"ok": True, "allow": said is None, "reason": said or ""}
         if self.searches is None or person is None or not isinstance(call, str) or not 0 < len(call) <= CALL_ID_MAX:
             return {"ok": True, "allow": False, "reason": REASONS["off"]}
         refused = self.searches.ask(person, str(run_id), call, message.get("query"))
@@ -689,6 +696,16 @@ class AdapterServer:
             "allow": refused is None,
             "reason": "" if refused is None else self.searches.reason(refused),
         }
+
+    def _web_found(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """What a search of a look of the rounds brought (#638), before the model reads it: Core holds the look's
+        message against it. Kept in memory alone, as long as the look is on."""
+        run_id, text = message.get("run_id"), message.get("text")
+        steps = None if self.reader is None else self.reader.steps
+        if steps is None or not isinstance(run_id, str) or not isinstance(text, str):
+            return {"ok": False}
+        steps.found(self.turns.message_of(run_id), run_id, text)
+        return {"ok": True}
 
     def _notes_search(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         """Whether a turn may search its agent's notes now (#627): not while OpenClaw's index may still hold a line that
@@ -879,6 +896,9 @@ class AdapterServer:
                 voice.on_end(job, ok)
             if job is not None and self.links is not None and self.links.is_turn(job):  # #737
                 self.links.on_end(job, ok)
+            steps = None if self.reader is None else self.reader.steps
+            if job is not None and steps is not None and steps.look is not None and steps.is_clean(job):  # #638
+                steps.look.clean.on_end(job, ok)
             if replied is not None and replied[0] == "reading" and self.reader is not None:
                 self.reader.on_reply(replied[1], ok, None if ok else BLOCKED if blocked else _reason(message))
             return {"ok": True}

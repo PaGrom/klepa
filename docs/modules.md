@@ -287,6 +287,8 @@ One tool may have `news = true`. It takes a boolean argument `new`, and with it 
 
 `new` is how many there are, shown or not. `newest` is the last one this very look found, or `after` when it found none: from there the next look counts. `newsletters` may be left out. Core writes the line "New since Saturday 19:40: 7." itself.
 
+If the tool also takes `from` (an address) and `count`, Core can ask it for itself whether an address has written before: a message Klepa begins about a letter then says that it is from a new one. Nothing else is done with that answer. Without them she does not say it.
+
 #### A mailbox, at whatever server it is
 
 ```toml
@@ -358,6 +360,16 @@ Two things it can still learn: that a path exists, with its size and times, and 
 | `${PLUGIN_DATA}` | 100 MB and 10,000 files, then it is **emptied** and the owner told. One file at most 100 MB, 256 open at once |
 
 A result goes to the model once, in the turn that asked. It is stored nowhere, so in the next message the model calls again: give each result all it takes to be understood, and let long ones be asked for in parts. To let the person say "the second one" later, give `structuredContent` a list `items` of up to 20 names of the form `77.9` (digits, a dot, digits): these stay in the session.
+
+For Core alone a result may also name each thing it returned and the address that thing is from:
+
+```json
+{"things": [{"id": "77.9", "from": "office@example.org"}, {"id": "77.8"}]}
+```
+
+`id` has the form of `items`; `from` may be left out, and counts only as an address of 254 characters at most. The model never sees this list. Core keeps the id, the address and the time for 30 days, and only of a person for whom Klepa [looks around by herself](architecture.md#the-rounds): so she knows what was read already, and how far her last look came. Leave out what your text does not show; what Core had to cut counts as not shown.
+
+In such a look Klepa calls your `read` and `query` tools herself, with no person's message behind it, so say in the manifest what each really is: a `query` tool's arguments go to somebody outside. She may then ask you only with the words Core let through, and in one look at most ten times.
 
 ## Checking it
 

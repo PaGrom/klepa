@@ -7,18 +7,24 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import time
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 
 import fakemodel
 from helpers import MEMBER, OWNER, query, wait_until
-from klepa_core import config
+from klepa_core import config, db, matters, rounds
 from klepa_core.app import run_service
 from klepa_core.host import reference
 from klepa_core.host.websearch import REASONS
+from klepa_core.rounds import mark
 from test_gateway_live import (  # noqa: F401 (two are fixtures)
     RUNTIME,
+    channel_open,
+    channel_readers_stand,
+    events,
     fake_model,
     member_session,
     ready,
@@ -184,6 +190,82 @@ async def test_a_search_goes_only_to_brave_until_its_key_is_removed(stand_args, 
         after = [request for request in fake_model.requests[asked:] if request.human == "after"]
         assert after
         assert not any("web_search" in request.tools for request in after)
+
+
+async def test_what_a_look_of_the_rounds_may_ask(stand_args, fake_model, key, tmp_path, monkeypatch):  # noqa: F811
+    """#638, with the rounds switched on. The plugin counts the model's steps and signs each call with its own: two
+    searches of one step leave, one of the next does not, and then only what a run of its own wrote, word for word. What
+    was found reaches Core before the model: a find with a time that stood nowhere is not taken, and the mended one goes
+    to the person with Core's line under it."""
+    monkeypatch.setattr(rounds, "ROUNDS", True)
+    monkeypatch.setattr("klepa_core.rounds.clock.TALK_SECONDS", 0.0)
+    monkeypatch.setattr("klepa_core.rounds.send.in_quiet_hours", lambda *of: False)
+    monkeypatch.setattr("klepa_core.rounds.run.TICK_SECONDS", 1.0)
+    shown = f"{FOUND}, ask for ZEBRA, from 10.30 only"
+    fake_model.found = [{"title": "Tides", "url": "https://tides.example/", "description": shown}]
+    find = {"about": ["1"], "sort": "changed", "from": "tides.example"}
+    steps = [
+        fakemodel.Calls([
+            fakemodel.Call("web_search", {"query": "harbour open"}),
+            fakemodel.Call("web_search", {"query": "boat trips"}),
+            fakemodel.Call("klepa__matters", {}),
+        ]),
+        fakemodel.Call("web_search", {"query": "ZEBRA"}),
+        fakemodel.Call("klepa__ask_outside", {"about": "1", "tool": "web_search"}),
+        fakemodel.Call("web_search", {"query": "harbour in winter"}),
+        fakemodel.Call("klepa__bring", find | {"text": "The boats go from 10:45 only."}),
+        fakemodel.Call("klepa__bring", find | {"text": "The boats go from 10:30 only, the harbour says."}),
+        fakemodel.Say("done"),
+    ]  # fmt: skip
+    results = [0, 3, 4, 5, 6, 7, 8]  # how many each of them has seen
+    heard = []
+
+    def script(request):
+        if "# Klepa asks outside" in request.system:
+            if request.tool_results:
+                return fakemodel.Say("done")
+            heard.append(request)
+            return fakemodel.Call("klepa__questions", {"lines": "harbour in winter"})
+        if "# Klepa looks around" in request.system:
+            heard.append(request)
+            return steps[results.index(len(request.tool_results))]
+        return fakemodel.echo(request)
+
+    fake_model.script = script
+    change = {"plugins.entries.brave.config.webSearch.baseUrl": f"{fake_model.url}/brave"}
+    more = '\n[reader]\nday_notes = ["member"]\n' + PEOPLE
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, more=more, table_change=change) as live:
+        await channel_open(live)
+        await answered(live, MEMBER, "Put down the boat trip.")  # else the plan below is in nobody's own words
+        now = time.time()
+        with contextlib.closing(db.connect(live.cfg.core_db_path)) as conn:
+            matters.new_item(conn, space_id="shared", created_by="member", text="boat trip", rule=None, todo=False,
+                             on_date=date.today() + timedelta(days=5), kind="event", now=now)  # fmt: skip
+            conn.execute("INSERT INTO round_pref(person_id, on_since, times) VALUES ('member', 1, '[]')")
+            conn.execute(
+                "INSERT INTO round(person_id, slot, state, near_sha, queued_at) VALUES ('member', 'x', 'queued', "
+                "'none', ?)", (now,),
+            )  # fmt: skip
+        ended = lambda: [row["state"] for row in query(live.cfg, "SELECT state FROM round")]  # noqa: E731
+        await wait_until(lambda: ended() == ["done"], timeout=240)
+        assert sorted(one["q"] for one in fake_model.searched[:2]) == ["boat trips", "harbour open"]
+        assert [one["q"] for one in fake_model.searched[2:]] == ["harbour in winter"]
+        looks = [request for request in heard if "# Klepa looks around" in request.system]
+        assert looks[2].tool_results[-1].count(mark.CHOOSE) == 1
+        assert "harbour in winter" in looks[3].tool_results[-1]
+        [clean] = [request for request in heard if "# Klepa asks outside" in request.system]
+        told = json.dumps(clean.messages)
+        assert "Matter: " in told
+        assert not [word for word in ("ZEBRA", FOUND, "boat trips") if word in told]
+        asked = [tuple(row) for row in query(live.cfg, "SELECT words, state, why FROM round_question ORDER BY id")]
+        assert sorted(asked[:2]) == [("boat trips", "asked", None), ("harbour open", "asked", None)]
+        assert asked[2:] == [(None, "refused", "mark"), ("harbour in winter", "asked", None)]
+        assert "turn_refused" not in events(live.cfg)
+        assert "10:45" in looks[5].tool_results[-1]
+        await wait_until(lambda: len(live.sent()) == 2, timeout=60)
+        line = live.cfg.locale.text("find_from").format(source="tides.example")
+        assert live.sent()[1] == f"The boats go from 10:30 only, the harbour says.\n\n{line}"
+        assert [tuple(row) for row in query(live.cfg, "SELECT state, picture FROM round")] == [("done", None)]
 
 
 async def test_with_no_key_nobody_is_shown_it(stand_args, fake_model, no_brave):  # noqa: F811

@@ -74,6 +74,7 @@ class Answer:
     new: int | None = None  # asked what is new: how many there are, however many it shows
     newest: str | None = None  # and the id of the last of all it looked at
     newsletters: int | None = None  # and how many of the new ones are such
+    things: tuple[Any, ...] = ()  # each thing it returned, with its sender, as it says (`several.things_of`)
 
 
 class ModuleProcess:
@@ -155,7 +156,7 @@ class ModuleProcess:
         text = "\n".join(part for part in parts if part is not None)
         more = message["result"].get("structuredContent")
         more = more if isinstance(more, dict) else {}
-        items, file = more.get("items"), more.get("file")
+        items, file, things = more.get("items"), more.get("file"), more.get("things")
         return Answer(
             text,
             error=message["result"].get("isError") is True,
@@ -165,6 +166,7 @@ class ModuleProcess:
             new=_whole_number(more.get("new")),
             newest=more["newest"] if isinstance(more.get("newest"), str) else None,
             newsletters=_whole_number(more.get("newsletters")),
+            things=tuple(things) if isinstance(things, list) else (),
         )
 
     async def stop(self) -> None:

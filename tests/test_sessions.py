@@ -959,6 +959,15 @@ def test_delete_links_takes_those_asked_for(tmp_path):
     assert [params["key"] for method, params in gateway.calls if method == "sessions.delete"] == [LINK_JOBS[2]]
 
 
+def test_each_lane_deletes_its_own_sessions_alone(tmp_path):
+    """#638: the runs that write a look's questions, on the rounds' agent."""
+    layout, _ = setup(tmp_path)
+    clean = ["agent:rounds:klepa-clean:4", "agent:rounds:klepa-job:5"]
+    gateway = Jobs([*LINK_JOBS, *clean])
+    assert module.delete_links(gateway, layout, of=module.CLEAN_SESSIONS) == ([4], True)
+    assert [params["key"] for method, params in gateway.calls if method == "sessions.delete"] == clean[:1]
+
+
 def test_one_page_that_cannot_go_holds_no_other(tmp_path):
     layout, _ = setup(tmp_path)
     gateway = Jobs(LINK_JOBS)

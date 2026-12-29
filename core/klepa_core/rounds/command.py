@@ -62,7 +62,7 @@ def picture(cfg: Config, person: str) -> Picture:
         days = DayNotes(conn, messages, host_dir, zone, chats, cfg.day_notes, forgetting, events)
         week = Week(conn, Outbox(conn, None, events), cfg.locale, members, zone, cfg.quiet_hours, False, events)
         own = Own(conn, messages, chats, {member.person_id: member.name for member in cfg.members})
-        return Pictures(own, days, week, zone).make(person)
+        return Pictures(own, days, week, zone, town=cfg.rounds_town).make(person)
 
 
 def run(cfg: Config, args: argparse.Namespace) -> int:
