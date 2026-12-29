@@ -38,7 +38,7 @@ from ..aio import sleep_or_stop
 from ..alerts import Alerts
 from ..events import EventLog
 from ..keys import ensure_private_dir
-from ..knowledge import Knowledge
+from ..knowledge import MANY_HABITS, Knowledge
 from ..locale import Locale
 from ..rounds.steps import KINDS as ROUND_STEPS
 from ..slowsends import SlowSends
@@ -451,7 +451,11 @@ class AdapterServer:
         if self.knowledge is None or member is None:
             return ""
         block = f"\n## How {member.name} likes answers\n"
-        lines = [f"- {row['kind']}: {clean(row['value'])}\n" for row in self.knowledge.habits(member.person_id)]
+        lines = [  # a wish for the summary is for its own turn (#1209)
+            f"- {row['kind']}: {clean(row['value'])}\n"
+            for row in self.knowledge.habits(member.person_id)
+            if row["kind"] not in MANY_HABITS
+        ]
         if not lines:
             return ""
         for line in lines:

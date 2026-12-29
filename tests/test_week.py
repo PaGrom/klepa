@@ -56,7 +56,7 @@ def reminder(conn, text="water the flowers", *, recipients=("owner",), start="20
 # ---- the items -------------------------------------------------------------------------------------------------------
 # ---- the template ----------------------------------------------------------------------------------------------------
 def test_template_of_an_empty_week(wk):
-    assert wk.template("owner", [], MONDAY) == wk.locale.text("week_empty")
+    assert wk.template([], MONDAY) == ""  # what goes instead hangs on the person's mode (#1209)
 
 
 # ---- the mode --------------------------------------------------------------------------------------------------------
@@ -108,7 +108,8 @@ def test_an_empty_week_is_queued_unless_skipped(core_db):
     week.set_mode("member", "off")
     assert week.queue_day("2027-01-11") == 1
     assert summaries(week.conn) == [("owner", "2027-01-11", "queued")]
-    assert week.conn.execute("SELECT template FROM week_summary").fetchone()[0] == week.locale.text("week_empty")
+    assert week.send_pending() == 1
+    assert sent(week.conn)[0][1] == week.locale.text("week_empty")
 
 
 def test_one_summary_per_person_per_week(wk):
@@ -151,25 +152,28 @@ def test_write_checks_the_ids(wk):
 
     summary = queued(wk)
     running(wk, summary)
-    for text, ids, why in [
-        ("Your week", [], "every listed id"),
-        ("Your week", ["e1@2027-01-11", "e9@2027-01-12"], "every listed id"),
-        ("   ", ["e1@2027-01-11"], "text"),
-        ("x" * 3501, ["e1@2027-01-11"], "text"),
+    text = "Monday: water the flowers 🌱"
+    for told, left_out, why in [
+        ([], [], "every listed id"),
+        (["e1@2027-01-11", "e9@2027-01-12"], [], "every listed id"),
+        (["e1@2027-01-11", "e1@2027-01-11"], [], "every listed id"),
+        (["e1@2027-01-11"], ["e1@2027-01-11"], "every listed id"),
+        ([], ["e1@2027-01-11"], "must be told, never left out: e1@2027-01-11"),
+        ([], ["e1@2027-01-11"], "must be told, never left out: e1@2027-01-11"),  # each time
     ]:
         with pytest.raises(WeekRefused, match=why):
-            wk.write(summary, text, ids)
-    wk.write(summary, "Monday: water the flowers 🌱", ["e1@2027-01-11"])
+            wk.write(summary, text, told, left_out)
+    wk.write(summary, text, ["e1@2027-01-11"], [])
     row = wk.conn.execute("SELECT state, text FROM week_summary WHERE id = ?", (summary,)).fetchone()
     assert tuple(row) == ("written", "Monday: water the flowers 🌱")
     with pytest.raises(WeekRefused, match="the summary is written"):
-        wk.write(summary, "again", ["e1@2027-01-11"])
+        wk.write(summary, "again", ["e1@2027-01-11"], [])
 
 
 def test_written_text_is_sent_once(wk):
     summary = queued(wk)
     running(wk, summary)
-    wk.write(summary, "Monday: water the flowers 🌱", ["e1@2027-01-11"])
+    wk.write(summary, "Monday: water the flowers 🌱", ["e1@2027-01-11"], [])
     assert wk.send_pending() == 1
     assert sent(wk.conn) == [(f"week_summary:{summary}", "Monday: water the flowers 🌱")]
     assert wk.conn.execute("SELECT state, sent_at FROM week_summary").fetchone()[0] == "sent"
@@ -257,7 +261,12 @@ def week_row(conn, person="owner", items=()):
     return conn.execute(
         "INSERT INTO week_summary(person_id, week_start, items, template, state, queued_at) "
         "VALUES (?, '2027-01-11', ?, 'template', 'queued', 1)",
-        (person, json.dumps([{"id": i, "kind": "reminder", "day": "2027-01-11", "text": "x"} for i in items])),
+        (
+            person,
+            json.dumps(
+                [{"id": i, "kind": "reminder", "day": "2027-01-11", "text": "x", "weight": "free"} for i in items]
+            ),
+        ),
     ).lastrowid
 
 
@@ -282,12 +291,22 @@ def test_week_turn_goes_first(wworker):
     )
     served = wworker[6]._message(conn.execute("SELECT * FROM host_message WHERE id = ?", (message,)).fetchone())
     assert "r1@2027-01-11" in served["text"]
-    reader.week.write(1, "Your week", ["r1@2027-01-11"])
+    reader.week.write(1, "Your week", ["r1@2027-01-11"], [])
     asyncio.run(reader.step())  # written: the turn is over, the reading goes next
     asyncio.run(reader.step())
     assert week_states(conn) == ["written"]
     assert reader.current is not None
     assert reader.current.kind == "reading"
+
+
+def test_a_week_queued_by_the_version_before_gets_no_turn(wworker):
+    """#1209: its things have no weights."""
+    reader, conn = wworker[0], wworker[1]
+    week_row(conn, items=["r1@2027-01-11"])
+    conn.execute("UPDATE week_summary SET items = replace(items, '\"weight\"', '\"was\"')")
+    asyncio.run(reader.step())
+    assert week_states(conn) == ["cancelled"]
+    assert reader.current is None
 
 
 def test_week_without_reader_peer_is_cancelled(wworker, monkeypatch):
@@ -361,7 +380,7 @@ def test_a_week_turn_writes_through_the_tool(tbox):
     from test_tools import signed
 
     week_run(tbox.conn)
-    params = {"text": "Monday: water the flowers", "ids": ["r1@2027-01-11"]}
+    params = {"text": "Monday: water the flowers", "told": [], "left_out": ["r1@2027-01-11"]}
     assert tbox.call("write_week", signed("write_week", params, "week-1", "w1")) == {"status": "written"}
     with pytest.raises(Exception, match="the summary is over"):
         tbox.call("write_week", signed("write_week", params, "week-1", "w2"))
@@ -372,7 +391,7 @@ def test_a_refused_write_says_why(tbox):
     from test_tools import signed
 
     week_run(tbox.conn)
-    params = {"text": "Your week", "ids": []}
+    params = {"text": "Your week", "told": [], "left_out": []}
     with pytest.raises(ToolRefused, match="every listed id"):
         tbox.call("write_week", signed("write_week", params, "week-1", "w1"))
 
@@ -394,7 +413,7 @@ def test_write_week_only_in_a_week_turn(tbox):
 
     week_run(tbox.conn)
     issue(tbox.conn, OWNER, "talk-1")
-    params = {"text": "x", "ids": ["r1@2027-01-11"]}
+    params = {"text": "x", "told": ["r1@2027-01-11"], "left_out": []}
     with pytest.raises(ToolRefused, match="only a week summary writes it"):
         tbox.call("write_week", signed("write_week", params, "talk-1", "c1"))
 
@@ -432,6 +451,18 @@ def test_week_tool_names_the_days_of_a_repeat_from_today(tbox):
     assert (gym["kind"], gym["day"]) == ("event", "2027-01-16")
 
 
+def test_week_tool_tells_a_thing_kept_out_of_the_summaries(tbox):
+    """#1209: the person asks what is on; the summary's rule is for the message nobody asked for."""
+    from helpers import OWNER
+    from test_tools import issue, signed
+
+    made = reminder(tbox.conn, "dentist", start="2027-01-16")
+    tbox.conn.execute("UPDATE item SET in_summary = 0")
+    issue(tbox.conn, OWNER, "talk-1")
+    answer = tbox.call("week", signed("week", {}, "talk-1", "c1"))
+    assert [item["id"] for item in answer["items"]] == [f"e{made}@2027-01-16"]
+
+
 def test_week_summary_sets_only_the_callers_mode(tbox):
     from helpers import MEMBER
     from test_tools import issue, signed
@@ -443,6 +474,31 @@ def test_week_summary_sets_only_the_callers_mode(tbox):
     assert tbox.week.mode("owner") == "on"
 
 
+def test_the_week_instruction_keeps_the_context_out_of_the_text():
+    """#1209: a time or a number from "around it" is refused, and no habit of theirs makes a list of the summary."""
+    from klepa_core.host.instruction import week_instruction
+
+    text = " ".join(week_instruction("ru").split())
+    assert "never a time, a link or a number from it" in text
+    assert "a month never has headings by day" in text
+    assert "gives the tone, never a list" in text
+
+
+def test_the_week_instruction_asks_for_the_guests_and_for_easy_words():
+    """#1209, the real model's plays: once in five it left out who was staying, it put a meeting at a place nobody had
+    named, and it wrote "today, on Monday" and old dates as an office does."""
+    from klepa_core.host.instruction import week_instruction
+
+    text = " ".join(week_instruction("ru").split())
+    assert "always say so here, by name" in text
+    assert "Say of a thing only what its line says" in text
+    assert "a day of this week by its weekday alone" in text
+    assert "it still waits, without its old date" in text
+    assert "in a month every day by its date, today too" in text  # the check takes no "today" for a bill there
+    assert "in the morning of its first day, or of the day the message says it is sent late" in text
+    assert "nor a list it stands on" in text  # "in your shopping list": nobody keeps one
+
+
 def test_the_week_instruction():
     from klepa_core.host.instruction import MAX_CHARS, WEEK_TOOLS, week_instruction
 
@@ -450,8 +506,14 @@ def test_the_week_instruction():
     text = week_instruction("ru")
     assert "Russian" in text
     assert "klepa__write_week" in text
-    assert "how often it comes, the days named for it" in text  # #1209
-    assert "only when they cannot both be done, and then name both" in text
+    for part in (
+        "must: always tell it",
+        "free: tell it only when",
+        "left_out",
+        "Around it",
+        "told all the same",
+    ):
+        assert part in text  # #1209
     assert text.isascii()
     assert len(text) <= MAX_CHARS
 

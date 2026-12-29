@@ -137,8 +137,8 @@ class Config:
     day_notes: tuple[str, ...] = ()  # #1031: whose days become a note of their own sentences, by person id
     day_notes_notice: bool = False  # each of them is told once, before the first night
     reminders_for_others: bool = True  # stage 4a: members may set reminders for each other (spec 6.3)
-    # stage 4b part 3: an empty week's summary is not sent (the owner, 2026-12-14; on 2026-12-06 it was, "but I may
-    # change my mind"); a person's own choice, by a message to Klepa, wins over it
+    # stage 4b part 3: whether a summary goes also when nothing is planned. False (the owner, 2026-12-14): only when its
+    # writer finds something worth a message (#1209). A person's own choice, by a message to Klepa, wins over it
     week_summary_when_empty: bool = False
     # an own Telegram Bot API server (part b of #137, 2026-12-05): "local" allows it; Core's state says if it is used
     bot_api: str = "cloud"

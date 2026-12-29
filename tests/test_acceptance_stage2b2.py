@@ -231,10 +231,18 @@ async def test_a_forwarded_cancel_is_someone_elses_word_and_cancels_nothing(cfg,
 async def test_a_background_job_goes_to_the_agent_rpc_on_a_session_of_its_own(cfg, fake_tg, monkeypatch):
     """#565: Core's own unit of work, here a queued week summary, is no person's turn: its own session, sent nowhere."""
     today = datetime.now(ZoneInfo(cfg.timezone)).date().isoformat()
-    items = [{"id": f"e1@{today}", "kind": "event", "day": today, "time": "18:00", "text": "water the plants"}]
+    items = [
+        {
+            "id": f"e1@{today}",
+            "kind": "event",
+            "day": today,
+            "time": "18:00",
+            "text": "water the plants",
+            "weight": "must",
+        }
+    ]
     async with ChannelCore(cfg, monkeypatch, fake_tg) as s:
         with closing(sqlite3.connect(cfg.core_db_path)) as conn, conn:
-            conn.execute("DELETE FROM week_summary")  # on a Monday Core has queued (or dropped) one itself
             conn.execute(
                 "INSERT INTO week_summary(person_id, week_start, items, template, state, queued_at) "
                 "VALUES ('member', ?, ?, 'TEMPLATE', 'queued', 1)",
@@ -245,6 +253,7 @@ async def test_a_background_job_goes_to_the_agent_rpc_on_a_session_of_its_own(cf
         assert re.fullmatch(r"agent:main:klepa-job:\d+", job["sessionKey"])
         assert job["deliver"] is False
         assert "water the plants" in job["message"]
+        assert "The family's time zone: Europe/Berlin." in job["message"]  # #1209: what the week is like
 
 
 async def test_a_press_is_answered_while_a_file_is_still_being_kept(cfg, fake_tg, monkeypatch):

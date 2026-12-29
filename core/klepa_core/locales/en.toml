@@ -157,11 +157,8 @@ week_deadline = "📄 Due: {text}"
 week_expected = "📄 Usually due around now: {text}"
 week_expected_other = "📄 Usually due around now: {text}"
 about_day = "about {day}"
-summary_every_day = "Every day: {text}"
 summary_every_day_until = "Every day until {end}: {text}"
-summary_often = "Regularly: {text}"
 summary_often_until = "Regularly until {end}: {text}"
-summary_open = "Still open: {items}"
 summary_more = "…and {n} more"
 month_head = "🗓 Here's your month:"
 month_head_late = "🗓 Here's your month, since the 1st:"
@@ -306,6 +303,7 @@ dates = { one = "{n} date", other = "{n} dates" }
 birthdays = { one = "{n} birthday", other = "{n} birthdays" }
 accounts = { one = "{n} account", other = "{n} accounts" }
 mailboxes = { one = "{n} mailbox", other = "{n} mailboxes" }
+changes = { one = "{n} change", other = "{n} changes" }
 
 # #680: how the words that call a day a birthday begin; lower case
 [birthday]
@@ -579,8 +577,8 @@ module_card_can = "What it will be able to do:"
 module_card_can_connect = "connect to {hosts}, and to nothing else"
 module_card_can_account = "get what a person gives it to sign in with. It can then do everything there that you can"
 module_card_can_connect_mail = "sign in to the mail server of a mailbox that somebody links. Klepa first asks them about the server"
-module_card_new_server = "New: almost any mailbox will do. Klepa asks before she signs in to a new server."
-module_card_links_stay = "What is linked stays linked."
+module_card_new_server = "almost any mailbox will do: Klepa asks before she signs in to a new server"
+module_card_links_stay = "what is linked stays linked"
 module_card_details_server = "It connects to the mail server of the mailbox a person links, once they said yes to that server (port 993). Klepa lets it go nowhere else."
 module_card_details_unchecked = "Klepa checked the server before the person said yes. Whether the module checks it each time is up to its author."
 module_card_can_questions = "see the questions Klepa passes to it"
@@ -588,14 +586,11 @@ module_card_cannot = "What it cannot do: read your chats, documents and the file
 module_card_cannot_offline = "What it cannot do: reach the internet, or read your chats, documents and the files on this Mac by itself."
 module_card_trust = "Allow it only if you trust the author."
 module_card_provider = "What she learns this way goes to {provider} too: Klepa works on their model. So it is with all she reads."
-module_card_same = "Klepa will be able to do the same as before. It connects to the same places."
-module_card_new_hosts = "New: it can connect to {hosts} too."
-module_card_new_tools = "New: {tools}."
-module_card_new_mail_file = "New: Klepa can open a file of a mail when you ask about it."
-module_card_new_mail_several = "New: each of you can link several mailboxes, and Klepa can say what is new since you last asked."
-module_card_first_account = "New: it asks for an account of yours."
-module_card_new_account = "New: it asks for an account in another way, so it has to be linked anew."
-module_card_new_words = "What the model is told of it has changed: see Details."
+module_card_new_hosts = "it can connect to {hosts} too"
+module_card_new_tools = "new: {tools}"
+module_card_first_account = "it asks for an account of yours"
+module_card_new_account = "it asks for an account in another way, so it has to be linked anew"
+module_card_new_words = "what Klepa is told of it has changed: see “About the module”"
 module_card_details = "{title}, in detail\n\nVersion {version}. Author: {author}. {source}"
 module_card_details_own = "It comes with Klepa."
 module_card_details_source = "From the folder “{source}”."
@@ -604,9 +599,9 @@ module_card_details_no_hosts = "It does not reach the internet."
 module_card_details_tenants = "If the author has an account there too, the module can pass on to it what it has learned."
 module_card_details_tools = "What it does:"
 module_card_details_connect = "What each person is asked for:"
-module_card_details_secret = "Klepa keeps it on this Mac. The module gets it, the model is not given it."
+module_card_details_secret = "Klepa keeps it on this Mac. The module gets it; it never comes into the talk with Klepa."
 module_card_details_skills = "The skills in its folder are not used."
-module_card_details_words = "What the model is told of it, word for word (mostly in English):"
+module_card_details_words = "What Klepa is told of it, word for word (mostly in English):"
 module_me_button = "Only me"
 module_all_button = "The whole family"
 module_update_button = "Update"
@@ -627,7 +622,32 @@ module_tool_mail_file = "opens a file of a mail when asked about it"
 module_tool_weather_forecast = "asks for the weather: the service gets the name of the place"
 module_card_over = "Too much for Klepa's instruction, over the limit of {limit} tokens:"
 module_over_line = "{person}: {over} tokens too many"
-module_updated = "Done. {title} is updated."
+module_updated = "Done. {title} is updated to {version}."
+module_card_changes = "What is new:"
+module_card_changes_stranger = "What is new, as the author puts it:"
+module_card_changes_none = "The author did not say what changed."
+module_card_changes_gaps = "There are gaps in the author's list: more than this may have changed."
+module_card_changes_older = "This version is no newer than the one you have, {old}."
+module_card_changes_more = "And {count} more: “About the module”, then “All changes”."
+module_card_quoted = "“{text}”"
+module_card_mark_skipped = "(was skipped)"
+module_card_mark_installed = "(you have this one)"
+module_card_seen = "What changes in what it may do:"
+module_card_seen_stranger = "What changes in what it may do (checked by Klepa herself):"
+module_card_seen_nothing = "nothing new"
+module_card_new_several = "each of you can link several accounts"
+module_card_there = "Version {version} can be installed."
+module_skip_button = "Skip this version"
+module_about_button = "About the module"
+module_bring_button = "Update to {version}"
+module_log_button = "All changes"
+module_log_newer_button = "Newer"
+module_log_older_button = "Older"
+module_log = "{title}: all changes, up to version {version}"
+module_log_stranger = "In the author's words:"
+module_skipped = "{title}: version {version} is skipped, {old} stays."
+module_way_back = "You can update at any time: “About the module” has the button “Update to {version}”."
+module_not_updated = "{title}: not updated, {old} stays."
 module_list_button = "Modules"
 module_list = "🧩 Klepa's modules"
 module_list_none = "There are no modules yet."
@@ -635,11 +655,9 @@ module_list_on = "On for: {people}"
 module_list_off = "Off for everyone"
 module_list_can_add = "Can be added:"
 module_list_add_button = "Add: {title}"
-module_list_more_button = "Details: {title}"
+module_list_more_button = "About: {title}"
 module_lost = "The files of {title} are gone or changed, so Klepa does not use it. Install it anew."
 module_card_details_stranger = "It is a stranger's module."
-module_card_now_mail_file = "Klepa can now open a file of a mail when you ask about it."
-module_card_now_mail_several = "Each of you can now link several mailboxes, and Klepa can say what is new since you last asked."
 module_does_mail = "Klepa finds and reads mails when she is asked to."
 module_does_mail_files = "Klepa finds and reads mails and opens the files in them when she is asked to, and keeps papers out of them: tickets, contracts, bills."
 module_does_weather = "Klepa looks up the weather forecast for the place you ask about."
@@ -765,7 +783,7 @@ little = [
 [own_words]
 # what a number is the number of (#1039, #1153), each form by itself: words that also mean something else beside a
 # number ("office 7 pm", "class 7") are left out
-room = ["room", "rooms", "ward"]
+room = ["room", "ward"]
 floor = ["floor"]
 gate = ["gate"]
 seat = ["seat", "seats"]
@@ -850,9 +868,20 @@ were = []
 [day_parts]
 # what stands before a day or an hour, and more forms of the weekdays (#943)
 before = ["on", "at", "by", "until", "till", "from", "for", "to", "on the", "by the"]
-weekdays = [
-    "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat", "sun",
+weekdays = [  # from Monday
+    ["mon"],
+    ["tue", "tues"],
+    ["wed"],
+    ["thu", "thur", "thurs"],
+    ["fri"],
+    ["sat"],
+    ["sun"],
 ]
+# a day by where it stands, what joins the ends of a span, and what joins two days (#1209)
+today = ["today"]
+tomorrow = ["tomorrow"]
+to = ["to", "until", "till", "through"]
+and = ["and"]
 words = [
     "morning", "in the morning", "noon", "at noon", "midday", "afternoon", "in the afternoon", "evening",
     "in the evening", "night", "at night", "for the night", "bedtime", "at bedtime", "before bed", "before bedtime",

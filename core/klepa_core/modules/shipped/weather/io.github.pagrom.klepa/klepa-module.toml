@@ -1,6 +1,6 @@
 id = "weather"
-version = "0.1.1"
-klepa = ">=1.1,<2"
+version = "0.1.2"
+klepa = ">=1.4,<2"
 kind = "ability"
 scope = "personal"
 title = "Weather"
@@ -41,3 +41,21 @@ ask = "🌦 Погода: дозволити Клепі дивитися про�
 does = "Вона зможе сказати, яка буде погода там, де ти спитаєш."
 does_not = "Сервісу прогнозу вона повідомляє місце, але не імена."
 next = "«Яка завтра погода в Парижі?»"
+
+[changes."0.1.2"]
+en = "You can now see what each version brought."
+ru = "Теперь видно, что нового принесла каждая версия."
+sr = "Sada se vidi šta je novo donela svaka verzija."
+uk = "Тепер видно, що нового принесла кожна версія."
+
+[changes."0.1.1"]
+en = "The module's card says in plain words what it does."
+ru = "Карточка модуля простыми словами говорит, что он делает."
+sr = "Kartica modula jednostavnim rečima kaže šta on radi."
+uk = "Картка модуля простими словами каже, що він робить."
+
+[changes."0.1.0"]
+en = "Klepa tells what the weather will be in the place you ask about."
+ru = "Клепа говорит, какая будет погода в месте, о котором спросили."
+sr = "Klepa kaže kakvo će vreme biti u mestu za koje je pitaju."
+uk = "Клепа каже, яка буде погода в місці, про яке спитали."

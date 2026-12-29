@@ -15,6 +15,7 @@ from .. import held
 from ..called import called
 from ..knowledge import Said, _backs, _comes_back, _same_day, _value_key, normalize
 from ..locale import available_locales, day_glue, load_locale
+from ..numbered import kinds, kinds_of
 from ..spaces import is_private_caption
 from ..still_says import _forms, _within, only_without_one_of, says_all, tells
 from . import one_space
@@ -102,7 +103,9 @@ def look(box: ToolBox, caller: Caller, record: str, said: Said, about: str | Non
     text, found = _text(box, record), Found()
     for row in _rows(box, known | there):
         one = _said(row)
-        same = _is_it(box, one, _called(row), said, about, text if row["source_evidence_id"] == record else "")
+        same = _is_it(
+            box, one, _called(row), said, about, text if row["source_evidence_id"] == record else "", caller.person_id
+        )
         if same is None and row["source_kind"] != "record" and _same_thing(about, _called(row)) is not False:
             same = True  # they were told it once, so nobody says that the family does not know it
         if same and row["source_kind"] != "record":
@@ -149,7 +152,9 @@ def _forgotten_first(
         key, one = str(row["key"]), _said(row)
         if row["space_id"] != "shared" or row["status"] != "hidden" or row["source_kind"] != "record":
             continue
-        same = _is_it(box, one, _called(row), said, about, text) or _comes_back(one, said, reading=False)
+        same = _is_it(box, one, _called(row), said, about, text, caller.person_id) or _comes_back(
+            one, said, reading=False
+        )
         if same and bool(_gave(box, [key]) & others) is given:
             known.append((key, one))
     return known
@@ -234,7 +239,9 @@ def _text(box: ToolBox, record: str) -> str:
     return normalize("\n".join(str(page[0]) for page in pages))
 
 
-def _is_it(box: ToolBox, one: Said, thing: Sequence[str], said: Said, about: str | None, text: str) -> bool | None:
+def _is_it(
+    box: ToolBox, one: Said, thing: Sequence[str], said: Said, about: str | None, text: str, keeper: str | None = None
+) -> bool | None:
     """Whether a fact of the family's tells what is kept; None: it may, so it stays, is named, and they are asked. A
     question costs a line, a wrong yes takes from the family what nobody asked to hide: so yes needs a sign that it is
     the same, and nothing that speaks against it. `text`: the record's, when both are from it."""
@@ -256,8 +263,12 @@ def _is_it(box: ToolBox, one: Said, thing: Sequence[str], said: Said, about: str
     short, long = sorted((mine, its), key=len)
     here = bool(short) and short in long and text.count(short) == 1  # one place, and it is known which
     two = same_thing is not True and _names_two(long, [one.statement, *thing], [said.statement, about or ""])
-    if here and not two and _labelled(one, said):  # a reading and a person's turn seldom call a thing alike
-        return True
+    if here and not two:  # a reading and a person's turn seldom call a thing alike
+        if _labelled(one, said):
+            return True
+        if _of_one_kind(one, said):  # in two languages nobody sees two things in it, but a name of somebody else
+            named = {who for who, name in box.names.items() if called(one.statement, name)}
+            return None if named and keeper not in named else True  # one the keeper shares is theirs to keep
     if two or _apart(one, said):
         return None
     if not here:
@@ -308,6 +319,28 @@ def _labelled(one: Said, said: Said) -> bool:
     both = [word for word in label(one.statement) if any(_bent(word, its) for its in label(said.statement))]
     fields = [word for fact in (one, said) for word in _words((fact.kind or "").partition(":")[2])]
     return len(re.findall(here, normalize(place))) == 1 and any(_bent(word, field) for word in both for field in fields)
+
+
+def _of_one_kind(one: Said, said: Said) -> bool:
+    """The number stands once in that place, and both facts and the place call it by words for the same kind of thing,
+    in whatever languages: "room 7" and "soba 7", or by the name of their field where the words stand apart ("the room
+    at the clinic: 7")."""
+    value = said.value or said.statement
+    number = {found[0].lstrip("0") for found in re.finditer(r"\d+(?:[^\W\d_]\b)?", normalize(value))}
+    if (said.kind or "").startswith("date") or len(number) != 1:
+        return False
+    its, place = number.pop(), normalize(max(one.quote, said.quote, key=len))
+    if len(re.findall(rf"(?<![\w.,:])0*{re.escape(its)}(?![.,:]?\w)", place)) != 1:
+        return False
+    return bool(kinds(place, its) & _kinds(one, its) & _kinds(said, its))
+
+
+def _kinds(fact: Said, number: str) -> set[str]:
+    """What the number is the number of in a fact, by its statement; by its field where that does not say it."""
+    field = (fact.kind or "").partition(":")[2]
+    mentioned = re.search(rf"(?<![\w.,:])0*{re.escape(number)}(?![.,:]?\w)", normalize(fact.statement))
+    named = {kind for word in re.findall(r"\w+", field) for kind in kinds_of(word)}
+    return kinds(fact.statement, number) or (named if mentioned else set())
 
 
 def _alike(one: Said, said: Said, things: Sequence[str]) -> bool:
@@ -553,7 +586,8 @@ def own_copies(box: ToolBox, caller: Caller, item: str) -> list[str]:
     own = _rows(box, [key for key, _ in box.knowledge.said_of(record, f"personal:{caller.person_id}")])
     return [
         str(one["key"]) for one in own
-        if _is_it(box, its, _called(row), _said(one), one["about"], text) and says_all(one["statement"], known)
+        if _is_it(box, its, _called(row), _said(one), one["about"], text, caller.person_id)
+        and says_all(one["statement"], known)
         and box.conn.execute("SELECT 1 FROM item WHERE fact_key = ?", (one["key"],)).fetchone() is None
     ]  # fmt: skip
 

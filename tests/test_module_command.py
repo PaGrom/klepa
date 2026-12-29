@@ -59,6 +59,17 @@ def test_module_check_prints_the_card_and_installs_nothing(run, cfg, folder, cap
 
 
 @pytest.mark.skipif(not sandbox_available(), reason="needs macOS's sandbox")
+def test_module_check_prints_the_whole_log(run, tmp_path, capsys):
+    """#1226: its author sees each sentence as the owner will."""
+    log = "".join(f'[changes."0.0.{n}"]\nen = "Change {n}."\n' for n in range(1, 12))
+    log += '[changes."0.1.0"]\nen = "The newest."\n'
+    assert run("check", write_bundle(tmp_path / "logged", add=log, files={"server.py": serving()})) == 0
+    out = capsys.readouterr().out
+    assert "\u2022 0.1.0: \u201cThe newest.\u201d" in out
+    assert "\u2022 0.0.1: \u201cChange 1.\u201d" in out  # on the second page
+
+
+@pytest.mark.skipif(not sandbox_available(), reason="needs macOS's sandbox")
 def test_check_says_what_is_wrong(run, tmp_path, capsys):
     broken = write_bundle(tmp_path / "broken", files={"server.py": "raise SystemExit(1)"})
     assert run("check", broken) == 2

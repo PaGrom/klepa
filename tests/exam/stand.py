@@ -32,6 +32,7 @@ from klepa_core.host import install as host
 from klepa_core.host import runtime as rt
 from klepa_core.host import supervisor as watched
 from klepa_core.host.supervisor import HostTiming, Supervisor
+from weekfakes import WeekOnRequest
 
 from . import pace
 from .budget import ACCOUNT, Stopped, windows
@@ -378,6 +379,7 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
         mock.patch.object(watched, "_model_outcome", told),
         mock.patch.object(watched, "_refusal", refused),
         mock.patch.object(Supervisor, "_ask_model", recorded),
+        mock.patch.object(app, "Week", WeekOnRequest),
         *hearing(failed),
     ]
     await telegram.start()

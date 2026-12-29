@@ -405,7 +405,8 @@ def test_a_week_whose_launch_failed_has_had_its_one_chance(worker):
         return False
 
     class Week:
-        pass
+        def old(self, summary):
+            return False
 
     reader.launch, reader.week = launch, Week()
     conn.execute(
@@ -443,7 +444,8 @@ def test_a_week_whose_job_wrote_it_is_not_failed_by_a_late_launch_error(worker):
         return False
 
     class Week:
-        pass
+        def old(self, summary):
+            return False
 
     reader.launch, reader.week = launch, Week()
     conn.execute(

@@ -90,7 +90,7 @@ class Stand:
     async def details(self):
         """What the owner reads after Details, with all before it that came by the same press."""
         before = len(self.sent())
-        said = await self.press("Details")
+        said = await self.press("Details" if "Details" in self.buttons() else "About the module")
         return "\n".join([*(item["text"] for _, item in self.sent()[before:]), said])
 
     def do(self, **what):
@@ -120,13 +120,13 @@ class Stand:
     async def press(self, label):
         """As the service bot does it: the message's buttons are spent first."""
         action = self.buttons()[label]
-        if label != "Details":
+        if label not in ("Details", "About the module"):
             card = action.rsplit(":", 1)[0] + "%"
             self.conn.execute(
                 "UPDATE button_action SET used_at = 't' WHERE action LIKE ? AND action NOT LIKE '%:more'", (card,)
             )
         text, _ = await self.desk.pressed(action)
-        return text
+        return text or self.last()  # what the card of an update says now
 
     def requests(self):
         return sorted(path.name for path in (self.store.root / "_requests").iterdir())
@@ -212,7 +212,7 @@ async def test_details_say_all_and_spend_nothing(stand):
             "skills",
             "the mailbox address",
             "16 letters",
-            "The module gets it, the model is not given it",
+            "it never comes into the talk with Klepa",
         ):
             assert part in text, part
         assert "never shown" not in text
@@ -377,7 +377,7 @@ async def test_running_instances_stop_before_an_update_or_a_removal(stand):
 
     stand.ask("c", files={"server.py": "newer"})
     await stand.desk.look()
-    assert list(stand.buttons()) == ["Update", "No", "Details"]
+    assert list(stand.buttons()) == ["Update", "Skip this version", "About the module"]
     assert "0.1.0" in await stand.details()
     await stand.press("Update")
     assert stand.dropped == [("demo", None, "print('hello')\n")]
@@ -493,7 +493,7 @@ async def test_a_module_whose_tools_changed_is_asked_again(stand):
     stand.listed = [{**LISTED, "description": "Something else."}]
     stand.ask("again")
     await stand.desk.look()
-    assert "What the model is told of it has changed" in stand.last()
+    assert "what Klepa is told of it has changed" in stand.last()
     assert "Something else." in await stand.details()
     await stand.press("Update")
 
@@ -507,9 +507,9 @@ async def test_an_update_says_what_is_new(stand):
 
     stand.ask("code", files={"server.py": "newer"})
     await stand.desk.look()
-    assert "Klepa will be able to do the same as before. It connects to the same places." in stand.last()
+    assert "What changes in what it may do (checked by Klepa herself):\n\u2022 nothing new" in stand.last()
     assert "A stranger's module" in stand.last()
-    assert await stand.press("No") == "All right, it stays as it is."
+    assert "0.1.0 stays" in await stand.press("Skip this version")
 
     stand.listed = [LISTED, {**LISTED, "name": "touch"}, {"name": "check"}]
     stand.ask(
@@ -519,9 +519,9 @@ async def test_an_update_says_what_is_new(stand):
     )
     await stand.desk.look()
     text = stand.last()
-    for part in ("New: it can connect to more.example.org too", "New: touch", "New: it asks for an account of yours"):
+    for part in ("it can connect to more.example.org too", "new: touch: sends", "it asks for an account of yours"):
         assert part in text, part
-    assert "same as before" not in text
+    assert "nothing new" not in text
     assert "linked anew" not in text  # there was none before
 
 
@@ -533,8 +533,8 @@ async def test_other_words_are_not_hidden_behind_another_news(stand):
     stand.listed = [{**LISTED, "description": "Something else."}]
     stand.ask("more", change=[('"api.example.org:443"]', '"api.example.org:443", "more.example.org:443"]')])
     await stand.desk.look()
-    assert "New: it can connect to more.example.org too" in stand.last()
-    assert "What the model is told of it has changed" in stand.last()
+    assert "it can connect to more.example.org too" in stand.last()
+    assert "what Klepa is told of it has changed" in stand.last()
 
 
 async def test_a_module_that_goes_to_the_mail_server_of_whoever_links(stand):
@@ -570,10 +570,10 @@ async def test_an_update_to_almost_any_mailbox(stand, monkeypatch, own):
         stand.ask("new", **more)
     await stand.desk.look()
 
-    ours = "New: almost any mailbox will do. Klepa asks before she signs in to a new server."
+    ours = "almost any mailbox will do: Klepa asks before she signs in to a new server"
     assert (ours in stand.last()) is own  # of a stranger's Core knows only where it goes
-    assert ("What is linked stays linked" in stand.last()) is own
-    assert ("New: sign in to the mail server of a mailbox that somebody links" in stand.last()) is not own
+    assert ("what is linked stays linked" in stand.last()) is own
+    assert ("\u2022 sign in to the mail server of a mailbox that somebody links" in stand.last()) is not own
     assert "asks for an account" not in stand.last()
 
 

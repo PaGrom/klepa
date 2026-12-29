@@ -794,6 +794,21 @@ def test_and_the_number_goes_back_to_its_place(home):
     )
 
 
+def test_a_new_room_takes_the_place_of_the_one_that_somebody_keeps(home):
+    """Whoever keeps room 7 is not told both after another has written room 9."""
+    room = knows(home)
+    plan = plans(home)
+    run = says(home, OWNER, "The dentist is in room 7, and that is only for me")
+    call(home, "remember", {"statement": "The dentist is in room 7", "quote": "The dentist is in room 7",
+                            "about": "dentist", "private": True}, run)  # fmt: skip
+    call(home, "forget", {"item": room}, run)
+    done = call(home, "plan", {"id": plan["id"], "text": "dentist, room 9"}, says(home, MEMBER, "it is in room 9"))
+    assert "7" not in json.dumps({**done, "id": ""})
+    told = comes(home)
+    assert told["Member"][0] == "Reminder: dentist, room 9"
+    assert told["Owner"][0] == "Reminder: dentist, room 9"
+
+
 def test_what_another_keeps_is_not_told_by_the_answer_to_a_forget(home):
     room = knows(home)
     plans(home, "dentist, room 7, pick up the ring")

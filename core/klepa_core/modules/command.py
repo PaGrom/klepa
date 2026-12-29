@@ -14,7 +14,7 @@ from ..config import Config, ConfigError
 from . import desk
 from .builtin import BUILTINS
 from .bundle import ID, Bundle, BundleRefused, pinned
-from .card import Card
+from .card import Card, log_page
 from .needs import NeedsRefused
 from .process import ModuleFailed
 from .store import ModuleStore
@@ -52,8 +52,8 @@ def run(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def _check(cfg: Config, word: str) -> int:
-    """The cards the owner would get, with their details, from one start of each module with no network. Nothing is
-    left behind."""
+    """The cards the owner would get, with their details and the log of changes, from one start of each module with no
+    network. Nothing is left behind."""
     bundles = [one.named(cfg.locale.code) for one in _plan(cfg, word)]
     provider = None if cfg.host is None else cfg.host.provider
     for number, bundle in enumerate(bundles):
@@ -65,6 +65,11 @@ def _check(cfg: Config, word: str) -> int:
         source = _source(bundle) or bundle.id
         card = Card(cfg.locale, bundle, tools, source=source, own=own, provider=provider, others=bundles)
         print(("" if number == 0 else "\n---\n\n") + card.text() + "\n\n---\n\n" + card.details())
+        pages = 1 if bundle.changes else 0
+        page = 0
+        while page < pages:
+            text, page, pages = log_page(cfg.locale, bundle, page + 1, own=own, skipped=(), installed="")
+            print("\n---\n\n" + text)
         if not card.fits():
             raise ConfigError("this card does not fit one message, so Core would refuse the module: make it shorter")
     return 0
