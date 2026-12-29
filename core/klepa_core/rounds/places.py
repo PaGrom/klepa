@@ -85,7 +85,7 @@ class Places:
         }
 
     def _said(self, person: str, today: date) -> dict[str, Source]:
-        """Their own words of the last days, those that are no note too, and the older ones that say where somebody is."""
+        """Their own words of the last days, those that are no note too, and older ones that say where somebody is."""
         places = {key for key, words in self.words(person).items() if kind_beside(words) == PLACE}
         since = today - timedelta(days=OLD_DAYS)
         found = [
