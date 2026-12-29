@@ -1229,7 +1229,7 @@ def _rounds(
         return adapter.boots.boot_id
 
     spent = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir).run_bytes
-    marks = Marks(conn, people, spent, addresses=functools.partial(known_addresses, conn))
+    marks = Marks(conn, people, spent, addresses=functools.partial(known_addresses, own))
     clean = Clean(
         conn,
         marks,

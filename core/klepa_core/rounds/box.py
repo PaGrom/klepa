@@ -28,7 +28,7 @@ from ..originals import READABLE, stems
 from ..search import find
 from .mark import Marks
 from .near import Near, near
-from .own import Seen, bare
+from .own import Own, Seen, bare
 from .picture import WORDS_CHARS, Pictures, near_line, said_day, with_numbers
 
 AHEAD_DAYS = 366
@@ -339,11 +339,8 @@ def known_people(conn: sqlite3.Connection, person: str, names: Collection[str]) 
     return {*names, *(str(row[0]) for row in rows if row[0])}
 
 
-def known_addresses(conn: sqlite3.Connection, person: str) -> set[str]:
-    """Those that stand in a fact this person may see."""
-    rows = conn.execute(
-        "SELECT field_value FROM fact WHERE field_kind LIKE 'address%' AND field_value IS NOT NULL "
-        "AND superseded_by IS NULL AND space_id IN (?, ?)",
-        visible_spaces(person),
-    )
-    return {str(row[0]) for row in rows}
+def known_addresses(own: Own, person: str) -> set[str]:
+    """Those in the facts this person is told: a refusal must not say that there is one which another keeps or the
+    family forgot."""
+    rows = own.facts(person, "f.field_kind LIKE 'address%' AND f.field_value IS NOT NULL")
+    return {str(row["field_value"]) for row in rows}

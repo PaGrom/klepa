@@ -77,7 +77,7 @@ def test_what_hides_a_letter_or_a_digit_hides_nothing():
     assert refused("open \uff11\uff14 January", PEOPLE) == "date"
 
 
-HOME = ["Zmaj Jovina 4, Novi Sad"]
+HOME = ["Zmaj Jovina 4, stan 12, 21000 Novi Sad"]
 
 
 @pytest.mark.parametrize("text", ["parking Zmaj Jovina 4", "taxi jovine 4 station"])
@@ -86,9 +86,34 @@ def test_an_address_the_family_has_is_known_without_the_word_street(text):
     assert refused(text, PEOPLE, HOME) == "street"
 
 
-@pytest.mark.parametrize("text", ["parking Novi Sad", "concert Novi Sad January 2027", "parking Zmaj Jovina", "bus 4"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "parking Novi Sad",
+        "concert Novi Sad January 2027",
+        "parking Zmaj Jovina",
+        "bus 4 Novi Sad timetable",
+        "tram 12 Novi Sad",
+        "weather Novi Sad 12 days",
+        "21000 Novi Sad post office",
+    ],
+)
 def test_a_word_or_the_number_of_it_alone_is_no_address(text):
     assert refused(text, PEOPLE, HOME) is None
+
+
+@pytest.mark.parametrize(
+    ("home", "text"),
+    [
+        ("21000 Novi Sad, Jovina 4", "parking Jovina 4"),
+        ("Jovina, 4", "parking Jovina 4"),
+        ("Novi Sad Zmaj Jovina 4", "parking Jovina 4"),
+        ("12a Fernhill, Dover", "taxi Fernhill 12"),
+        ("Jovina 4/12", "parking 4 Jovina"),
+    ],
+)
+def test_the_house_is_found_however_the_address_is_written(home, text):
+    assert refused(text, PEOPLE, [home]) == "street"
 
 
 def test_each_reason_says_what_to_do_instead():

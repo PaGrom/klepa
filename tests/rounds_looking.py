@@ -49,7 +49,7 @@ class Looking(Home):
         self.when = When(self.own, self.days, ZONE, self.limit, self.events, clock=self.clock)
         self.pick = Picking(self.pictures, self.when.words, self.events, clock=self.clock)
         self.marks = Marks(self.conn, self.known, self.modules.store.run_bytes, clock=self.clock,
-                           addresses=lambda person: known_addresses(self.conn, person))  # fmt: skip
+                           addresses=lambda person: known_addresses(self.own, person))  # fmt: skip
         self.launched, self.deleted, self.paused, self.up = [], [], False, True
         self.clean = Clean(
             self.conn, self.marks, self.pictures, self.queue, self.launch_clean, self.delete_clean, self.tidy,

@@ -2134,6 +2134,9 @@ def test_a_trace_of_a_thing_in_another_form(text, thing, found):
         ("Dorde skola", "Đorđe"),
         ("Djordje skola", "Đorđe"),
         ("Ђорђе школа", "Đorđe"),
+        ("poklon za Mišu", "Миша"),
+        ("Lev birthday present", "Лев"),
+        ("Петрову врач", "Olga Petrova"),
     ],
 )
 def test_a_name_stays_at_home_in_either_script(text, name):
@@ -2166,7 +2169,24 @@ def test_what_a_question_holds_in_the_familys_languages(text, why):
         "паром в Осло зимой расписание",
         "pijaca Novi Sad subota",
         "Lisbon tram strike January",
+        "mission impossible cinema times",
+        "мишень тир",
+        "mash potatoes recipe",
+        "level crossing closed",
+        "iran visa",
+        "time zone lisbon",
+        "tim hortons",
+        "alice in wonderland theatre",
+        "romantic dinner Novi Sad",
+        "may holidays",
+        "маяк экскурсия",
+        "июль отпуск",
+        "коляска прокат",
+        "петровка 38",
+        "музей Ленина 3 зал",
     ],
 )
 def test_an_ordinary_question_leaves_in_any_of_them(text):
-    assert refused(text, ["Миша", "Olga Petrova", "Đorđe", "Нина"], ["Zmaj Jovina 4, Novi Sad"]) is None
+    family = ["Миша", "Маша", "Olga Petrova", "Đorđe", "Нина", "Лев", "Ира", "Тима", "Алиса", "Соня", "Роман", "Майя",
+              "Юля", "Коля"]  # fmt: skip
+    assert refused(text, family, ["Zmaj Jovina 4, Novi Sad", "ул. Ленина 5, кв. 3"]) is None

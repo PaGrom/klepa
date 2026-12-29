@@ -12,14 +12,15 @@ import functools
 import re
 from collections.abc import Collection, Iterable
 
-from ..called import called, sounds
+from ..called import bent, called, sounds
 from ..host import websearch
 from ..locale import common_words, money_words, month_words, street_words
 from ..payments import names_money
+from ..search import plain
 from .own import bare, said_as
 
 REASONS = {
-    "name": "It names a person. Ask without the name.",
+    "name": "It names a person, or has a word that is somebody's name here. Ask without it, or in other words.",
     "date": "It holds a whole day, or a number that reads as one (2.5, 7/8), which may not leave. Ask with the month, "
     "the weekday, or without the number.",
     "sum": "It holds a sum of money, which may not leave. Ask without it.",
@@ -70,9 +71,17 @@ def _street() -> re.Pattern[str]:
     return re.compile(rf"{street}{name}[\s,]*{number}|{number}{name}[\s,]+{street}", re.IGNORECASE)
 
 
-def _by_ear(text: str) -> set[str]:
-    """Its words by their sound, one spelling for either script."""
-    return {word.replace("di", "d") for word in sounds(text)}  # "Djordje", "Dorde"
+def _heard(text: str) -> set[str]:
+    """Its words by their sound, one spelling for either script ("Djordje", "Dorde")."""
+    return {word.replace("di", "d") for word in sounds(text)}
+
+
+@functools.lru_cache(maxsize=1024)
+def _heard_as(word: str) -> frozenset[str]:
+    """How a word of a name may sound in the other script: itself, and its cases of four letters or more, for among
+    shorter ones too many words are alike. Never by its beginning: "iran" is no Ira."""
+    cases = {sound for form in bent(word) | bent(plain(word)) for sound in _heard(form) if len(sound) > 3}
+    return frozenset(cases | _heard(word))
 
 
 def _names(text: str, people: Collection[str]) -> bool:
@@ -86,19 +95,43 @@ def _names(text: str, people: Collection[str]) -> bool:
     said = {bare(word) for word in _WORD.findall(text.casefold())}
     if any(said_as(word, one) for word in said for one in known) or any(called(text, name) for name in people):
         return True
-    heard = {sound for one in known for sound in _by_ear(one)}
-    return any(said_as(word, one) for word in _by_ear(text) for one in heard if min(len(word), len(one)) > 2)
+    others = _heard(" ".join(word for word in _WORD.findall(text.casefold()) if word not in common_words()))
+    return any(others & _heard_as(one) for one in known)
+
+
+@functools.lru_cache(maxsize=1024)
+def _houses(address: str) -> tuple[tuple[str, frozenset[str]], ...]:
+    """Each number of an address with the two words next to it, which are the street's when it is the house's: the town
+    beside the number of a bus is no address. They stand before the number, a comma between or not, or else after it. A
+    post code is no house."""
+    found, before = [], list[str]()
+    for part in address.split(","):
+        ends = 0
+        for number in _FIGURES.finditer(part):
+            before += _telling(part[ends : number.start()])
+            ends = number.end()
+            words = before[-2:] or _telling(part[ends:])[:2]
+            if len(number.group()) < 5 and words:
+                found.append((number.group(), frozenset(_heard(" ".join(words)))))
+        rest = _telling(part[ends:])
+        before = rest if rest or ends else before
+    return tuple(found)
+
+
+def _telling(text: str) -> list[str]:
+    small = common_words() | street_words()
+    return [word for word in _WORD.findall(text.casefold()) if len(word) > 2 and word not in small]
 
 
 def _at_home(text: str, addresses: Collection[str]) -> bool:
-    """A word and the number of an address the family has: many write a street without the word "street", and Core does
-    not know a street from a hotel."""
-    numbers, said = set(_FIGURES.findall(text)), _by_ear(text)
+    """The street and the house of an address the family has: many write a street without the word "street", and Core
+    does not know a street from a hotel."""
+    numbers, said = set(_FIGURES.findall(text)), _heard(text)
     return any(
-        numbers & set(_FIGURES.findall(one)) and any(said_as(word, known) for word in said for known in _by_ear(one)
-                                                   if min(len(word), len(known)) > 2)
-        for one in addresses
-    )  # fmt: skip
+        number in numbers and any(said_as(word, one) for word in said for one in street if len(word) > 2)
+        for address in addresses
+        for number, street in _houses(address)
+    )
 
 
 def refused(

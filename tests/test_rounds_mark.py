@@ -184,6 +184,16 @@ async def test_an_address_the_family_has_stays_at_home_without_the_word_street(l
     assert await looking.ask("parking Jovina market") is None
 
 
+async def test_a_refusal_tells_of_no_address_that_another_keeps_or_the_family_forgot(looking):
+    kept = looking.fact("Tom's flat is at Dunavska 7", person="member", kind="address", value="Dunavska 7", days_ago=20)
+    looking.keep(kept, "member")
+    gone = looking.fact("The garage is at Futoska 9", kind="address", value="Futoska 9", days_ago=15)
+    looking.forget(gone)
+    await looking.begin()
+    assert await looking.ask("parking Dunavska 7") is None
+    assert await looking.ask("parking Futoska 9") is None
+
+
 async def test_after_its_five_minutes_a_look_may_do_nothing(looking):
     await looking.begin()
     looking.now[0] += mark.SECONDS
