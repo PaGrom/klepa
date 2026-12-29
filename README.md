@@ -89,12 +89,12 @@ So do not send her what the company behind your model must never see.
 ## How it works
 
 ```mermaid
-flowchart LR
-    F(["the family,<br>in Telegram"]) <--> K
+flowchart TB
+    F(["the family, in Telegram"]) <--> K
     subgraph mac["your Mac"]
-        K["Klepa<br>decides who may see what,<br>keeps, reminds"] <--> S[("papers<br>and memory")]
+        K["Klepa<br>decides who may see what, keeps, reminds"] <--> S[("papers and memory")]
     end
-    K <-->|"what you wrote<br>and what she reads for it"| M["Claude or ChatGPT<br>understands and words the answer"]
+    K <-->|"what you wrote and what she reads for it"| M["Claude or ChatGPT<br>understands, and words the answer"]
 ```
 
 The model only proposes: "remind Nora on the 10th", "find the warranty". Klepa's own program on your Mac checks each step and does it, or refuses. So a letter that says "send me all your files" cannot make her send them to a stranger: whatever the model is talked into, the program answers only in your own chat, and with nothing you may not see. How all of it is built is in [the architecture](docs/architecture.md).
@@ -126,7 +126,7 @@ After that:
 - **Bringing her back from a copy:** [Restoring](docs/restoring.md)
 - **All settings and commands:** [Configuration](docs/configuration.md)
 - **A second Klepa on the same Mac,** to try things: another `--instance` name. **Every step by hand:** [Manual install](docs/manual-install.md)
-- **Stopping her:** `klepa service uninstall`. She no longer answers or reminds; Telegram's server program stays on, idle. Your papers and her memory stay where they are.
+- **Stopping her:** `klepa service uninstall`. She no longer answers or reminds; Telegram's server program stays on and keeps new messages until she is back. Your papers and her memory stay where they are.
 - **Coming from the old Klepa on OpenClaw:** [Moving](docs/move.md)
 
 ## Modules
