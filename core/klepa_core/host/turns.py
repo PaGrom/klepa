@@ -51,6 +51,11 @@ def rounds_key(host_message_id: int) -> str:
     return f"agent:{ROUNDS_AGENT}:klepa-job:{host_message_id}"
 
 
+def clean_key(host_message_id: int) -> str:
+    """The same of the run that writes a look's questions (#638), in a lane of its own."""
+    return f"agent:{ROUNDS_AGENT}:klepa-clean:{host_message_id}"
+
+
 class Prompt(NamedTuple):
     """What before_agent_run reports of its prompt, the text of the turn's message: its SHA-256 and its length in
     UTF-16 code units."""
@@ -109,7 +114,8 @@ class TurnRegistry:
             )
         }
         self.is_link: Callable[[int], bool] | None = None  # is a background message a page's reader's (#737)?
-        self.is_round: Callable[[int], bool] | None = None  # or a small step of the rounds (#638)?
+        self.is_round: Callable[[int], bool] | None = None  # or a step of the rounds (#638)?
+        self.is_clean: Callable[[int], bool] | None = None  # or the run that writes a look's questions?
         self._send_refused: dict[str, None] = {}  # runs whose answer Telegram refused (#797)
         self._tab_cost: dict[int, None] = {}  # messages that lost an answer of Core's own run to a tab that is gone
         self._given_up: set[str] = set()  # runs Core ended itself, and no hook has reported the end of (#346)
@@ -299,6 +305,8 @@ class TurnRegistry:
         own = self.job_session(message) if words is None else self.say_key(message)
         if self.is_link is not None and self.is_link(message):
             own = link_key(message)
+        if self.is_clean is not None and self.is_clean(message):
+            own = clean_key(message)
         if session_key != own:  # its own kind's (#440)
             return None
         return int(row[0]), int(row[1])

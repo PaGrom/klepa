@@ -8,7 +8,6 @@ the next line, three days at most.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import time
 from collections.abc import Callable, Collection, Sequence
@@ -22,20 +21,9 @@ from ..modules.budget import short_name
 from ..modules.hub import ModuleHub
 from ..modules.several import joined
 from .picture import said_day
+from .store import on_since, without
 
 STAYS_SECONDS = 3 * 86400
-
-
-def on_since(conn: sqlite3.Connection, person: str) -> float | None:
-    """When this person turned the rounds on; None while they are off."""
-    row = conn.execute("SELECT on_since FROM round_pref WHERE person_id = ?", (person,)).fetchone()
-    return None if row is None or row["on_since"] is None else float(row["on_since"])
-
-
-def without(conn: sqlite3.Connection, person: str) -> frozenset[str]:
-    """What this person took out of their rounds' box: modules by id, and `web_search`."""
-    row = conn.execute("SELECT without FROM round_pref WHERE person_id = ?", (person,)).fetchone()
-    return frozenset() if row is None else frozenset(str(one) for one in json.loads(row["without"]))
 
 
 @dataclass(frozen=True)

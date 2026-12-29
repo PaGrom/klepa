@@ -214,9 +214,11 @@ class ModuleStore(Accounts):
         )
 
     def run_bytes(self, run_id: str) -> int:
-        """How much outside text a turn has read, from modules and from the web searches it was allowed."""
+        """How much outside text a turn has read, from modules, from the web searches it was allowed, and in a look of
+        the rounds from the family's papers (#638)."""
         row = self.conn.execute(
-            "SELECT (SELECT COALESCE(SUM(bytes), 0) FROM module_call WHERE run_id = :run), "
+            "SELECT (SELECT COALESCE(SUM(bytes), 0) FROM module_call WHERE run_id = :run) "
+            "+ (SELECT COALESCE(SUM(bytes), 0) FROM round WHERE run_id = :run), "
             "(SELECT COUNT(*) FROM web_search_log WHERE run_id = :run AND refused IS NULL)",
             {"run": run_id},
         ).fetchone()

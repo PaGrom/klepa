@@ -1669,6 +1669,7 @@ def job_message(conn, peer):
 
 
 class KindReader:
+    steps = None
     """A reader whose current unit is `kind`, for `peer`; it keeps the replies it hears."""
 
     def __init__(self, peer, kind):

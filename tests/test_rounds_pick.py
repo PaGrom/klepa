@@ -6,7 +6,7 @@ import pytest
 
 from klepa_core.events import EventLog
 from klepa_core.knowledge import Refused
-from klepa_core.rounds.pick import MOST, Picking
+from klepa_core.rounds.pick import FIRST_MOST, MOST, Picking
 from klepa_core.rounds.picture import Pictures
 from klepa_core.rounds.sorts import HELD, NICE
 from rounds_home import CHATS, ZONE, Home
@@ -193,10 +193,10 @@ def test_five_pairs_give_the_first_four(table):
     assert [text for text, _ in table.picked(number)] == [lines[one] for one in "3162"]
 
 
-def test_health_and_papers_have_a_list_and_four_places_of_their_own(table):
+def test_health_and_papers_have_a_list_and_places_of_their_own(table):
     """#1229: with the real model they lay among the forty and were passed over for what shares a word."""
     table.plan("trip to Lisbon with Nora", "2027-01-14")
-    for n in range(6):
+    for n in range(8):
         table.fact(f"Lisbon thing of number {n}", days_ago=60)
         table.words[f"fact:{table.fact(f'Nora has illness number {n}', days_ago=60)}"] = "health: Nora"
     number = table.round()
@@ -205,12 +205,12 @@ def test_health_and_papers_have_a_list_and_four_places_of_their_own(table):
     first, others = text.split("\n\n")[1:]
     assert first.splitlines()[0] == "Remarks on health, and papers that run out:"
     assert others.splitlines()[0] == "Remarks:"
-    assert (first.count("illness"), others.count("illness")) == (6, 0)
-    assert re.findall(r"^r(\d+) ", text, re.MULTILINE) == [str(one) for one in range(1, 13)]
-    answer = "\n".join(f"1: r{one}" for one in range(12, 0, -1))
-    assert table.pick.note(number, answer) == {"status": "noted", "pairs": 2 * MOST}
+    assert (first.count("illness"), others.count("illness")) == (8, 0)
+    assert re.findall(r"^r(\d+) ", text, re.MULTILINE) == [str(one) for one in range(1, 17)]
+    answer = "\n".join(f"1: r{one}" for one in range(16, 0, -1))
+    assert table.pick.note(number, answer) == {"status": "noted", "pairs": FIRST_MOST + MOST}
     table.pick.over(number, "ok")
-    assert ["illness" in one for one, _ in table.picked(number)] == [True] * 4 + [False] * 4
+    assert ["illness" in one for one, _ in table.picked(number)] == [True] * FIRST_MOST + [False] * MOST
 
 
 def test_a_number_that_is_in_neither_list_is_refused_once(table):

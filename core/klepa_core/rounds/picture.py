@@ -96,7 +96,7 @@ class Pictures:
         lives = f" The family lives in {one_line(self.town, 40)}." if self.town else ""
         head = f"Now: {said_day(today)}, {now:%H:%M}. The person: {name}.{lives}"
         parts = [
-            _Part("Near (number, matter)", 0, [_near_line(one, today) for one in things]),
+            _Part("Near (number, matter)", 0, [near_line(one, today) for one in things]),
             _Part("Hints", 1, [
                 "- " + one.words.format(*(_mark(key) for key in one.keys))
                 for one in hints(self.own, person, things, today)
@@ -121,7 +121,7 @@ class Pictures:
         keys of a list that was shown before, which keep their numbers; what came since is left out."""
         today = self.today()
         things = tuple(one for one in near(self.own, self.week, person, today) if not shown or one.seen.key in shown)
-        return _numbered("\n".join(_near_line(one, today) for one in things), things, shown)
+        return _numbered("\n".join(near_line(one, today) for one in things), things, shown)
 
     @staticmethod
     def _words(text: str) -> str:
@@ -187,7 +187,12 @@ class Pictures:
         return None if seen is None else f"{_mark(key)} {one_line(seen.text, WORDS_CHARS)}"
 
 
-def _near_line(one: Near, today: date) -> str:
+def with_numbers(text: str, number: Callable[[str], str]) -> str:
+    """A line made here, with the numbers that somebody else gives."""
+    return _KEY.sub(lambda found: number(found[1].partition("|")[2]), text)
+
+
+def near_line(one: Near, today: date) -> str:
     text = f"{_mark(one.seen.key)}. {one_line(one.seen.text, WORDS_CHARS)}"
     hour = f", {one.hour}" if one.hour else ""
     if one.how == "open":

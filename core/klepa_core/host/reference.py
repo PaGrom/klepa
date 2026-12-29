@@ -422,15 +422,17 @@ def shown_tools(agent: str) -> list[str]:
     return [name for name in FIXED["tools.alsoAllow"] if name in turns]
 
 
-def _add_rounds(values: dict[str, Any], layout: HostLayout) -> None:
-    """#638: the agent of the rounds' small steps, shown their tools and none of the other background work's (in the
-    trial those were four fifths of the first request); its sign-in is main's, as a member's is. Nobody else is shown
-    these tools: each agent has a list of its own."""
+def _add_rounds(values: dict[str, Any], layout: HostLayout, *, search: bool) -> None:
+    """#638: the agent of the rounds, shown their tools and none of the other background work's (in the trial those were
+    four fifths of the first request); its sign-in is main's, as a member's is. Nobody else is shown the tools that are
+    the rounds' alone: each agent has a list of its own. What a run may call of its list, Core says for each run; and
+    `search`, that somebody has the web search, shows it here too, which is then asked for by its person."""
     names = [f"klepa__{name}" for name in rounds.TOOLS]
+    box = [*(f"klepa__{name}" for name in rounds.BOX), *([WEB_SEARCH] if search else [])]
     values["agents.entries"][ROUNDS_AGENT] = {
         "workspace": str(agent_workspace(layout, ROUNDS_AGENT)),
         "memory": {"search": {"enabled": False}},
-        "tools": {"alsoAllow": names},
+        "tools": {"alsoAllow": [*names, *box]},
     }
     # where the members have no agents yet, main has no list of its own: it keeps what the common one held
     values["agents.entries"][MAIN].setdefault("tools", {"alsoAllow": [*FIXED["tools.alsoAllow"]]})
@@ -585,7 +587,7 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
     values |= _memory(settings)
     values |= _web_search(settings)
     if settings.rounds:
-        _add_rounds(values, layout)
+        _add_rounds(values, layout, search=bool(settings.search_agents))
     if settings.search_agents:
         values["plugins.allow"] = [*values["plugins.allow"], BRAVE_PLUGIN]
         values["plugins.load.paths"] = [*values["plugins.load.paths"], str(_brave_dir(layout))]

@@ -25,7 +25,8 @@ from .old import Remark, candidates, not_again, papers, plan_sha, remarks, resti
 from .picture import Pictures
 from .sorts import held
 
-MOST = 4  # and as many on health and papers besides
+MOST = 4
+FIRST_MOST = 6  # on health and papers, besides
 SECONDS = 60.0
 REMARK_CHARS = 300
 UNSERVED_SECONDS = 3600.0  # a round of somebody whom no reader serves ends then
@@ -193,7 +194,7 @@ class Picking:
                 chosen.setdefault(given["remarks"][of], given["plans"][at])
         shown = [(found[remark], plan) for remark, plan in chosen.items()]
         free, when = not_again(self.conn, person, shown, list(near.values()), self.clock()), self.words(person)
-        first = [pair for pair in free if stands_first(pair[0], when)][:MOST]
+        first = [pair for pair in free if stands_first(pair[0], when)][:FIRST_MOST]
         pairs = [*first, *[pair for pair in free if not stands_first(pair[0], when)][:MOST]]
         with transaction(self.conn):
             self.conn.execute("DELETE FROM round_pick WHERE round_id = ? AND state = 'waiting'", (number,))

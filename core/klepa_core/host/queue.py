@@ -311,7 +311,8 @@ class HostQueue:
         return self._background(peer, bind)
 
     def add_link(self, peer: int) -> int:
-        """The message of a run that reads a page (#737): the page itself is in nobody's table (links/reader.py)."""
+        """The message of a run in a lane of its own (lane.py), as one that reads a page (#737): the page itself is in
+        nobody's table."""
         return self._background(peer)
 
     def _background(self, peer: int, bind: Callable[[int], None] | None = None) -> int:

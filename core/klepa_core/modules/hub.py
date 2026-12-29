@@ -67,6 +67,7 @@ NEWS_SECONDS = 10.0  # for a count of what is new, which nobody waits for
 LOOK_SECONDS = 2.0  # how often what runs is looked at
 RESULT_CHARS = 12_000  # of one result: OpenClaw writes one over 16,000 to a file of its own
 TURN_BYTES = 45_000  # of outside text one turn may read: 15,000 tokens
+ROUND_CLASSES = ("read", "query")  # what a look of the rounds may call (#638)
 MEMORY_BYTES = 512 << 20
 log = logging.getLogger(__name__)
 DATA_BYTES = MODULE_FILE_BYTES
@@ -204,13 +205,45 @@ class ModuleHub:
         own = [line for one in self._builtins(person_id) if not one.told_with for line in builtin_lines(one)]
         return modules_part(modules, lines, own)
 
-    def _next(self, module: Installed, name: str, person_id: str) -> str:
-        """Core's words before an answer of that tool: the tools that go with it, which no prompt names."""
+    def _next(self, module: Installed, name: str, person_id: str, *, own: bool) -> str:
+        """Core's words before an answer of that tool: the tools that go with it, which no prompt names. `own`: Core's
+        own among them, which only a person's turn has."""
         lines = tool_lines(module, more=len(self.store.names(module.id, person_id)) > 1, told_with=name)
-        if (mail := self._own_mail(person_id)) is not None and mail.id == module.id:
+        if own and (mail := self._own_mail(person_id)) is not None and mail.id == module.id:
             for one in self._builtins(person_id):
                 lines += builtin_lines(one) if one.told_with == name else []
         return NEXT + "\n".join(lines) + "\n" if lines else ""
+
+    def for_round(self, person_id: str, without: Collection[str]) -> dict[str, tuple[Installed, str]]:
+        """What a look of the rounds may call for this person (#638): of every module they can use now what reads or
+        asks, by its class, and nothing that changes something, links or unlinks. `without`: what they took out."""
+        modules = self._usable(person_id)
+        waits = self._waits(person_id, modules)
+        return {
+            f"{module.id}_{name}": (module, name)
+            for module in modules
+            if module.id not in waits and module.id not in without
+            for name, tool in module.tools.items()
+            if tool["class"] in ROUND_CLASSES
+        }
+
+    @staticmethod
+    def line(module: Installed, name: str) -> str:
+        """One tool as a prompt shows it, without the choice of an account."""
+        tool = module.tools[name]
+        return clean(one_line(f"{module.id}_{name}", tool["schema"], str(tool["description"])))
+
+    def round_part(self, person_id: str, without: Collection[str]) -> str:
+        """What a look is told of them, each with its own hint."""
+        modules = list({one.id: one for one, _ in self.for_round(person_id, without).values()}.values())
+
+        def lines(module: Installed) -> list[str]:
+            names = self.store.names(module.id, person_id).values()
+            more = len(names) > 1
+            return [*tool_lines(module, more=more), *([accounts_line(module, names)] if more else []),
+                    clean(module.hint)]  # fmt: skip
+
+        return modules_part(modules, lines)
 
     def not_theirs(self, person_id: str) -> str:
         """What a member is told of what they have not, but the owner can give them (#1168)."""
@@ -366,13 +399,15 @@ class ModuleHub:
         attempt: str = "",
         marks: Mapping[int, Mark] | None = None,
         round_id: int | None = None,
+        gate: Callable[[str, Mapping[str, Any]], None] | None = None,
     ) -> Outside:
         """Runs one tool of this person's modules. ToolRefused, always with a reason of Core's own, when it does not.
         `chat_id`: the person's private chat, which their turn is in; `said`: what they surely wrote themselves in the
         message it answers; `chosen`: the quick answer they pressed, when it is a press; `row_id`: that message's row
         in the ledger; `attempt`: the run and when it began, as OpenClaw tries a turn again under the same run id.
         `marks`: from where Core itself wants what is new, by account; only a person's own turn moves their mark.
-        `round_id`: the round that asks (#638)."""
+        `round_id`: the round that asks (#638); `gate`: its own word on a call that is about to be made, with the tool's
+        class and arguments: it refuses by an exception."""
         own = {f"{one.id}_{name}": (one, name) for one in self._builtins(person_id) for name in one.tools}
         if tool in own:
             return await self._answer_own(*own[tool], person_id, run_id, args, chat_id, row_id, attempt or run_id)
@@ -403,6 +438,8 @@ class ModuleHub:
                 self._may_leave(checked)
             if self._left(run_id) <= 0:
                 raise ToolRefused(ENOUGH, reason="module share")
+            if gate is not None:
+                gate(cls, checked)
             number = numbers[0]
             mark = self._mark(module, person_id, number, marks)
             if len(numbers) > 1:
@@ -444,7 +481,7 @@ class ModuleHub:
             self._seen(person_id, module, part.things, round_id)
         ids = [] if short else shared_out([part.ids])
         stub = f"[klepa module] {tool}" + (f": {' '.join(ids)}" if ids else "")
-        further = FAILED if answer.error else self._next(module, name, person_id)
+        further = FAILED if answer.error else self._next(module, name, person_id, own=round_id is None)
         return Outside(stub, further + HEAD + text + (CUT if short else ""), error=answer.error)
 
     def _part(
@@ -590,7 +627,7 @@ class ModuleHub:
         self._seen(person_id, module, things, round_id)
         shown = shared_out(ids)
         stub = f"[klepa module] {module.id}_{name}" + (f": {' '.join(shown)}" if shown else "")
-        further = self._next(module, name, person_id) if good else FAILED
+        further = self._next(module, name, person_id, own=round_id is None) if good else FAILED
         return Outside(stub, further + HEAD + whole, error=not good)
 
     def _seen(

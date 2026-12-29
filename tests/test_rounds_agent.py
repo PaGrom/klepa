@@ -13,6 +13,7 @@ from klepa_core.host.instruction import BACKGROUND_TOOLS
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.runkind import RunKind, run_kind
 from klepa_core.host.turns import TurnRegistry, job_key, rounds_key
+from klepa_core.host.websearch import WEB_SEARCH
 
 
 @pytest.fixture
@@ -51,7 +52,7 @@ def test_on_their_agent_has_their_tools_alone_and_every_other_agent_what_it_had(
     entry = on["agents.entries"].pop(ROUNDS_AGENT)
     assert on["agents.entries"] == off["agents.entries"]  # to the byte: who is not of it sees nothing of it
     names = [f"klepa__{name}" for name in rounds.TOOLS]
-    assert entry["tools"]["alsoAllow"] == names
+    assert entry["tools"]["alsoAllow"] == [*names, *(f"klepa__{name}" for name in rounds.BOX)]
     assert not set(names) & BACKGROUND_TOOLS
     assert entry["memory"] == {"search": {"enabled": False}}
     assert entry["workspace"] == str(ref.agent_workspace(settings[1], ROUNDS_AGENT))
@@ -60,6 +61,13 @@ def test_on_their_agent_has_their_tools_alone_and_every_other_agent_what_it_had(
     assert set(on["gateway.tools.deny"]) - set(off["gateway.tools.deny"]) == set(names)
     changed = {key for key in on if on[key] != off.get(key)}
     assert changed == {"tools.alsoAllow", "gateway.tools.deny"}  # and nothing else of the gateway's
+
+
+def test_their_agent_is_shown_the_web_search_where_somebody_has_it(settings):
+    searching = replace(settings[0], search_agents=("m1",)), settings[1]
+    off, on = table(searching, False), table(searching, True)
+    assert WEB_SEARCH in on["agents.entries"].pop(ROUNDS_AGENT)["tools"]["alsoAllow"]
+    assert on["agents.entries"] == off["agents.entries"]
 
 
 def test_without_agents_of_the_members_main_keeps_its_own_list(settings):

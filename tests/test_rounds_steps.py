@@ -195,10 +195,16 @@ def test_with_the_mode_off_there_is_neither_step_nor_tool(work):
 
 
 def test_each_step_has_an_instruction_of_its_own_and_one_tool(work):
-    for kind, tool in (("pick", "pick"), ("when", "when_it_matters")):
-        instruction, tools = work.steps.turn(kind)
-        assert tools == [f"klepa__{tool}"]  # as the gateway names it, or it lets no call through
-        assert tools[0] in instruction
+    for queue, tool in ((work.round, "pick"), (work.night, "when_it_matters")):
+        queue()
+        message = work.step().message_id
+        told = work.steps.told(message, "job-1")
+        assert told.tools == [f"klepa__{tool}"]  # as the gateway names it, or it lets no call through
+        assert told.tools[0] in told.instruction
+        assert told.counted is False
+        work.reply()
+        assert work.steps.told(message, "job-1") is None  # it is over
+        work.conn.execute("DELETE FROM round")
 
 
 def test_the_app_connects_them_only_when_they_are_on(work, monkeypatch, tmp_path):
@@ -212,10 +218,16 @@ def test_the_app_connects_them_only_when_they_are_on(work, monkeypatch, tmp_path
     work.box.tools = {tool.name: tool for tool in TOOLS}
     work.box.messages, work.box.days = work.messages, work.days
     host = SimpleNamespace(
-        reader=work.reader, tools=work.box, queue=work.queue, adapter=SimpleNamespace(turns=work.turns)
+        reader=work.reader,
+        tools=work.box,
+        queue=work.queue,
+        supervisor=None,
+        adapter=SimpleNamespace(turns=work.turns, masks=None, searches=None, searchers=()),
     )
-    run = app._rounds(work.cfg, work.conn, host, work.week, EventLog(work.conn))
-    assert asyncio.iscoroutinefunction(run)
+    loops = app._rounds(work.cfg, work.conn, host, work.week, EventLog(work.conn))
+    assert [name for name, _ in loops] == ["when_words", "round_clean", "round_clean_sessions"]
+    assert all(asyncio.iscoroutinefunction(run) for _, run in loops)
+    assert work.turns.is_clean == work.reader.steps.is_clean
     assert work.reader.steps is work.box.steps is not None
     assert set(rounds.TOOLS) < set(work.box.tools)
     off = gateway._core_tools()

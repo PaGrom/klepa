@@ -393,9 +393,14 @@ class ToolBox:
         if caller.step is None and name in ROUND_NAMES:  # before the parameters say anything (#638)
             raise ToolRefused("only a step of the rounds answers with it")
         if caller.step is not None:
-            its = None if self.steps is None else self.steps.tool[caller.step[0]]
-            if name != its:
-                raise ToolRefused(f"this step may only answer with {its}")
+            assert self.steps is not None  # it made the caller
+            kind, unit = caller.step
+            its = self.steps.tools(kind)
+            if name not in its:
+                may = "call" if kind == "look" else "answer with"
+                raise ToolRefused(f"this step may only {may} {', '.join(sorted(its))}")
+            if kind == "look":
+                return self.steps.called(unit, caller, name, tool.check(params))
             return tool.run(self, caller, tool.check(params))
         if name == "module" and caller.background:  # before the parameters say anything (#635)
             raise ToolRefused("only a person's own turn calls a module")
