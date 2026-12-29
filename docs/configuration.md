@@ -80,7 +80,7 @@ While the bot is on the own server, Core checks the server every 30 seconds and 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `max_file_bytes` | `20971520` | Files above this size are recorded as `too_large`, and the sender is asked to send them another way. The Bot API does not hand bots files over 20 MB. |
+| `max_file_bytes` | `20971520` | Files above this size are recorded as `too_large`, and the sender is asked to send them another way. The Bot API does not hand bots files over 20 MB. On Klepa's own Bot API server, where the family bot always is, this does not count: the limit there is 2000 MB. |
 | `batch_window_seconds` | `2.0` | Attachments of one chat that arrive less than this apart become one message for the model. |
 | `album_quiet_seconds` | `60` | Album items are copied only after no new item of that album has arrived for this long, so a late private caption still keeps the whole album out of the shared folder. |
 | `poll_timeout_seconds` | `30` | Long-polling timeout for `getUpdates`. |
