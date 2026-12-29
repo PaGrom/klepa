@@ -129,6 +129,7 @@ def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
         ),
         supervisor=SimpleNamespace(paused=False, answers=True, channel=SimpleNamespace(is_open=True)),
         queue=SimpleNamespace(held=lambda chat: False),
+        reader=None,
     )
     family = SimpleNamespace(api=SimpleNamespace(delete_message=None), enqueue_text=None)
     bot = SimpleNamespace(on_module=None, conn=conn, owner=SimpleNamespace(person_id="owner"))

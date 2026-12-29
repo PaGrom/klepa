@@ -3549,7 +3549,7 @@ async def test_channel_a_quick_answer_pressed_during_a_live_turn_goes_behind_it(
 
 
 # ---- channel mode (v3 phase 1b-4): background units are agent-RPC jobs on their own sessions ----
-def channel_readers_stand(stand_args, fake_model, tmp_path, more="", album_quiet=0.3, kept=False):
+def channel_readers_stand(stand_args, fake_model, tmp_path, more="", album_quiet=0.3, kept=False, **options):
     readers = processing_section(processing_config(tmp_path / "readers"))
     assert "album_quiet_seconds = 0.3" in BASE_CONFIG
 
@@ -3558,7 +3558,7 @@ def channel_readers_stand(stand_args, fake_model, tmp_path, more="", album_quiet
         return channel_base(stand_args[2], text)
 
     own, extra = own_server(stand_args[2]), CHANNEL + readers + more
-    return live_stand(*stand_args, model=fake_model, extra=extra, base=base, before_start=own, kept=kept)
+    return live_stand(*stand_args, model=fake_model, extra=extra, base=base, before_start=own, kept=kept, **options)
 
 
 async def test_channel_a_photo_is_read_by_a_job_on_its_own_session(stand_args, fake_model, tmp_path):
@@ -5099,7 +5099,8 @@ async def test_a_members_day_becomes_a_note_the_search_finds(stand_args, fake_mo
 
 async def test_the_rounds_small_steps_run_on_an_agent_of_their_own(stand_args, fake_model, tmp_path, monkeypatch):
     """#638, with the rounds switched on: the when-words and the pick are jobs on the agent `rounds`, which signs in as
-    main does, is shown its own two tools and no other, and begins each run anew. A member's turn is shown neither."""
+    main does, is shown the rounds' tools and no other, and begins each run anew; the look follows. A member's turn is
+    shown none of what is the rounds' alone."""
     monkeypatch.setattr(rounds, "ROUNDS", True)
     monkeypatch.setattr("klepa_core.rounds.when.BEGINS", datetime.min.time())  # the night, without waiting for it
     monkeypatch.setattr("klepa_core.rounds.when.ENDS", datetime.max.time())
@@ -5152,16 +5153,19 @@ async def test_the_rounds_small_steps_run_on_an_agent_of_their_own(stand_args, f
                 "INSERT INTO round(person_id, slot, state, queued_at) VALUES ('member', 'x', 'queued', ?)", (now,)
             )
         picked = "SELECT p.ref, r.state FROM round_pick p JOIN round r ON r.id = p.round_id"
-        await wait_until(lambda: [tuple(r) for r in query(live.cfg, picked)] == [(f"{said}.0", "queued")], timeout=120)
+        await wait_until(lambda: [tuple(r) for r in query(live.cfg, picked)] == [(f"{said}.0", "done")], timeout=180)
         live.telegram.add_text(OWNER, "HELLO-AGAIN")
         await wait_until(lambda: live.sent().count("OK") == 3, timeout=60)
         steps = [r for r in fake_model.requests if "# Klepa keeps" in r.system or "# Klepa looks for" in r.system]
         assert len(steps) >= 2
-        assert set(steps[0].tools) == {f"klepa__{name}" for name in rounds.TOOLS}
+        assert set(steps[0].tools) == {f"klepa__{name}" for name in (*rounds.TOOLS, *rounds.BOX)}
+        [look] = [r for r in fake_model.requests if "# Klepa looks around" in r.system]
+        assert remark in json.dumps(look.messages)  # what was picked lies in its picture
+        assert "trip to Lisbon" in json.dumps(look.messages)
         assert "concert" not in json.dumps(steps[-1].messages)  # nothing of the run before it
         people = [r for r in fake_model.requests if "HELLO-AGAIN" in json.dumps(r.messages)]
         assert people
-        assert not [r for r in people if set(steps[0].tools) & set(r.tools)]
+        assert not [r for r in people if {f"klepa__{name}" for name in rounds.TOOLS} & set(r.tools)]
         runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
         listed = rt.openclaw_json(runtime, layout, "gateway", "call", "sessions.list", "--params", "{}")
         jobs = [s["key"] for s in listed.get("sessions", []) if "klepa-job" in s.get("key", "")]

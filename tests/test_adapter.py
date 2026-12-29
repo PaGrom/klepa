@@ -1658,19 +1658,20 @@ async def test_a_replay_run_on_another_persons_session_is_refused(channel):
     assert (await adapter.send("turn_start", run_id="replay-1", **ids))[1]["outcome"] == "block"
 
 
-def job_message(conn, peer):
+def job_message(conn, peer, number=1):
     """A background unit's message of a reader peer, as the reader issues it."""
     cursor = conn.execute(
         "INSERT INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, created_at) "
-        "VALUES (NULL, 'reading', ?, 1, ?, 1, 0)",
-        (peer, peer),
+        "VALUES (NULL, 'reading', ?, ?, ?, 1, 0)",
+        (peer, number, peer),
     )
     return int(cursor.lastrowid)
 
 
 class KindReader:
-    steps = None
     """A reader whose current unit is `kind`, for `peer`; it keeps the replies it hears."""
+
+    steps = None
 
     def __init__(self, peer, kind):
         self.peer, self.kind, self.replies = peer, kind, []
@@ -2552,6 +2553,76 @@ async def test_who_lacks_an_entry_hears_whom_to_ask_and_gets_no_tool(channel):
     built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
     assert "ask the owner" in built["instruction"]
     assert "klepa__module" not in built["tools_allow"]
+
+
+class LookSteps:
+    """What the adapter asks the rounds' steps (#638), here of three jobs."""
+
+    look = None
+
+    def __init__(self, look, small, clean):
+        self.of_look, self.small, self.of_clean = look, small, clean
+        self.asked, self.says = [], None
+
+    def told(self, message, run_id):
+        from klepa_core.rounds.steps import Told
+
+        told = {self.of_look: Told("look", ["klepa__matters", "web_search"], True),
+                self.small: Told("pick", ["klepa__pick"], False)}  # fmt: skip
+        return told.get(message)
+
+    def search(self, message, run_id, call, query, step):
+        if message != self.of_look:
+            return False
+        self.asked.append((message, run_id, call, query, step))
+        return self.says
+
+
+def told(answer):
+    """An answer of Core's without what every one has."""
+    return {name: value for name, value in answer.items() if name not in ("boot_id", "seq")}
+
+
+async def of_the_rounds(channel):
+    """The adapter with a reader that has steps, and three jobs: a look, a small step and the clean step."""
+    from helpers import reader_of
+
+    adapter_server, adapter, conn, _ = channel
+    peer = reader_of("shared", KEY)
+    adapter_server.reader = reader = KindReader(peer, "look")
+    searching(adapter_server, conn, "member")
+    jobs = [job_message(conn, peer, number) for number in (1, 2, 3)]
+    reader.steps = LookSteps(*jobs)
+    adapter_server.turns.is_round = lambda message: message in jobs[:2]
+    built = []
+    for job in jobs[:2]:
+        adapter_server.turns.preregister(f"job-{job}", adapter.boot_id, job)
+        ids = {"session_key": f"agent:rounds:klepa-job:{job}"}
+        built.append(told((await adapter.send("prompt_built", run_id=f"job-{job}", **ids))[1]))
+    return adapter, conn, reader.steps, jobs, built
+
+
+async def test_a_look_is_told_to_count_its_steps_and_no_other_run_is(channel):
+    *_, (look, small) = await of_the_rounds(channel)
+    assert look == {"ok": True, "instruction": "look", "tools_allow": ["klepa__matters", "web_search"],
+                    "failure": "", "steps": True}  # fmt: skip
+    assert small == {"ok": True, "instruction": "pick", "tools_allow": ["klepa__pick"], "failure": ""}
+
+
+async def test_a_looks_search_is_answered_by_the_rounds_alone(channel):
+    from klepa_core.host.websearch import REASONS
+
+    adapter, conn, steps, (look, small, clean), _ = await of_the_rounds(channel)
+    ask = lambda job, **more: adapter.send(  # noqa: E731
+        "web_search", run_id=f"job-{job}", tool_call_id="call-1", query="tide tables", **more)  # fmt: skip
+    assert told((await ask(look, step=2))[1]) == {"ok": True, "allow": True, "reason": ""}
+    assert steps.asked == [(look, f"job-{look}", "call-1", "tide tables", 2)]
+    steps.says = "choose"
+    assert told((await ask(look))[1]) == {"ok": True, "allow": False, "reason": "choose"}
+    assert steps.asked[-1][-1] is None  # of a plugin that counts nothing
+    assert told((await ask(small, step=1))[1]) == {"ok": True, "allow": False, "reason": REASONS["off"]}
+    assert told((await ask(clean, step=1))[1]) == {"ok": True, "allow": False, "reason": REASONS["off"]}
+    assert logged(conn) == []
 
 
 def either(built):

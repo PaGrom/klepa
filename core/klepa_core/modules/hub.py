@@ -205,7 +205,7 @@ class ModuleHub:
         own = [line for one in self._builtins(person_id) if not one.told_with for line in builtin_lines(one)]
         return modules_part(modules, lines, own)
 
-    def _next(self, module: Installed, name: str, person_id: str, *, own: bool) -> str:
+    def _next(self, module: Installed, name: str, person_id: str, *, own: bool = True) -> str:
         """Core's words before an answer of that tool: the tools that go with it, which no prompt names. `own`: Core's
         own among them, which only a person's turn has."""
         lines = tool_lines(module, more=len(self.store.names(module.id, person_id)) > 1, told_with=name)
@@ -436,10 +436,10 @@ class ModuleHub:
             numbers, checked = self._which(module, name, names, self._checked(tool, shown, args))
             if cls == "query":
                 self._may_leave(checked)
-            if self._left(run_id) <= 0:
-                raise ToolRefused(ENOUGH, reason="module share")
             if gate is not None:
                 gate(cls, checked)
+            if self._left(run_id) <= 0:
+                raise ToolRefused(ENOUGH, reason="module share")
             number = numbers[0]
             mark = self._mark(module, person_id, number, marks)
             if len(numbers) > 1:

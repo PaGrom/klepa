@@ -87,6 +87,8 @@ class Clean(Lane[_Matter]):
         self, look: int, person: str, matter: str, tool: str, schema: Mapping[str, Any] | None
     ) -> list[str]:
         """The questions that passed; none when the step failed, had nothing to ask, or took too long."""
+        if self._stopped(person) is not None:
+            return []
         now = datetime.fromtimestamp(self.pictures.clock(), self.pictures.zone)
         town = f"\nTown: {self.pictures.town}" if self.pictures.town else ""
         text = f"Matter: {matter}\nTool: {tool}{town}\nNow: a {now:%A} in {now:%B}"

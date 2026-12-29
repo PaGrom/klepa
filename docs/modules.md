@@ -367,6 +367,8 @@ For Core alone a result may also name each thing it returned and the address tha
 
 `id` has the form of `items`; `from` may be left out, and counts only as an address of 254 characters at most. The model never sees this list. Core keeps the id, the address and the time for 30 days, and only of a person for whom Klepa [looks around by herself](architecture.md#the-rounds): so she knows what was read already, and how far her last look came. Leave out what your text does not show; what Core had to cut counts as not shown.
 
+In such a look Klepa calls your `read` and `query` tools herself, with no person's message behind it, so say in the manifest what each really is: a `query` tool's arguments go to somebody outside. She may then ask you only with the words Core let through, and in one look at most ten times.
+
 ## Checking it
 
 ```bash

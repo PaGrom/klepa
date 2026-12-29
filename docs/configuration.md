@@ -14,6 +14,7 @@ flowchart LR
         TE["[telegram]"]
         SP["[spaces]"]
         IN["[intake]"]
+        RO["[rounds]"]
         SC["[schedule]"]
         SBK["[service_bot]"]
         HO["[host]"]
@@ -27,6 +28,7 @@ flowchart LR
     ME --> HOSTIDS["who OpenClaw admits,<br>and each member's agent"]
     SP --> SPACES["default space, shared folder's name"]
     IN --> GK
+    RO --> RT["the town a look around may name"]
     IN --> INT["size limit, batch and album windows,<br>poll timeout, private keywords"]
     SC --> SNAP[daily snapshot and line]
     SBK --> SB["service part: a second bot,<br>or the family bot's System tab"]
@@ -106,6 +108,14 @@ Optional (#63). [Architecture](architecture.md#web-search) says what a search ma
 |---|---|---|
 | `people` | `[]` | The `person_id`s of the members who may search the web through Klepa. `klepa web-search on` and `off` write it. Search needs Brave's key too, in `keys/brave.key` (`klepa web-search key`); without it nobody searches. The gateway may then reach `api.search.brave.com:443` besides `egress_allow`. |
 | `month` | `1000` | How many searches the household may make in any 31 days, all people together (#638). A whole number, at least 1. Used up, Klepa says so, and from when she can search again. |
+
+## `[rounds]`
+
+Optional (#638). Klepa's [looking around by herself](architecture.md#the-rounds) is switched off for everybody, and no key here turns it on.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `town` | none | Where the family lives, 40 characters at most. Such a look may name it in a question to the web or to a module, for "is the museum open" finds nothing without a town. Without it she asks without one. |
 
 ## `[schedule]`
 
