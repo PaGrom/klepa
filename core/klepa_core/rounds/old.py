@@ -31,7 +31,7 @@ MOST = 40
 ALWAYS_MOST = 20  # besides, of health and of papers that run out: they take no place from the others
 PAPER_DAYS = 365  # how far ahead the end of one counts
 HEALTH, PAPER = "health", "paper"
-HOME = "home"  # where somebody lives: for `places.py`, and tied to no plan
+PLACE = "place"  # where somebody lives or stays: for `places.py`, and tied to no plan
 AGAIN_DAYS = 30  # before a remark that was told or left beside a plan is laid there again
 _WORD = re.compile(r"\w+")
 

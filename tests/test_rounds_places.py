@@ -7,6 +7,7 @@ import pytest
 from klepa_core.host.tools import ToolRefused
 from klepa_core.rounds.near import near
 from klepa_core.rounds.places import AHEAD_DAYS
+from klepa_core.rounds.question import named_in
 from klepa_core.rounds.towns import MOST_AWAY, Place, Source, Where, is_town, read
 from rounds_home import TODAY, at
 from rounds_looking import looking as looking  # the fixture
@@ -122,7 +123,7 @@ async def test_one_member_away(home):
 
 
 async def test_a_trip_that_has_ended(home):
-    home.says("I am in Vienna till Sunday.")
+    home.fact("I am in Vienna till Sunday")
     await home.placed("away: Vienna, 2026-12-28 to 2027-01-03 (1)")
     home.now[0] = at("2027-01-03 20:00")
     assert told(home) == ("Potsdam", [("Vienna", "12-28", "01-03")])
@@ -167,7 +168,7 @@ async def test_an_old_word_on_the_home_is_known_by_the_nights_mark(home):
     key = home.fact("We moved to Leipzig last spring", days_ago=90)
     home.plan(MUSEUM, "2027-01-02")
     assert "Leipzig" not in await home.placed("-")
-    home.pictures.places.words = lambda person: {f"fact:{key}": "home: address, move"}
+    home.pictures.places.words = lambda person: {f"fact:{key}": "place: address, move"}
     assert "Leipzig" in await home.placed("home: Leipzig (2)\nhome: Leipzig (1)")
     assert told(home) == ("Leipzig", [])
 
@@ -196,8 +197,9 @@ async def test_a_ticket_of_which_something_is_kept_is_left_out(home):
     home.plan(MUSEUM, "2027-01-02")
     assert "Lisbon" in await home.placed("away: Lisbon, 2027-01-14 to 2027-01-18 (1, 2)")
     home.keep(there)
-    assert told(home) == ("Potsdam", [])  # at once, and not after the next look
+    assert told(home) == (None, [])  # at once, and not after the next look
     assert "Lisbon" not in await home.placed("-")
+    assert told(home) == ("Potsdam", [])
 
 
 async def test_what_was_forgotten_takes_its_town_away(home):
@@ -205,6 +207,8 @@ async def test_what_was_forgotten_takes_its_town_away(home):
     await home.placed("away: Vienna, 2026-12-28 to 2027-01-03 (1)")
     assert told(home)[1]
     home.forget(key)
+    assert told(home) == (None, [])
+    await home.placed("-")
     assert told(home) == ("Potsdam", [])
 
 
@@ -232,6 +236,9 @@ LINES = {
     "a": Source("Hotel Avenida, Lisbon, 14 January", False, ""),
     "b": Source("Tom flies BER to LIS", False, ""),
     "c": Source("Nice is where we go", True, ""),
+    "d": Source("Emil has chemotherapy in vienna on Tuesday", True, ""),
+    "e": Source("Invoice for the chemotherapy", False, ""),
+    "f": Source("LIS to PORTO", False, ""),
 }
 
 
@@ -245,18 +252,25 @@ LINES = {
         ("away: Hotel Avenida, 2027-01-14 to 2027-01-18 (1)", "unclear", ""),
         ("away: Lisbon 14, 2027-01-14 to 2027-01-18 (1)", "unclear", ""),
         ("unclear: 2027-01-14 to 2027-01-18 (2)", "unclear", ""),
+        ("away: LISBON, 2027-01-14 (1)", "unclear", ""),
+        ("away: Tuesday, 2027-01-14 (4)", "unclear", ""),
+        ("away: chemotherapy, 2027-01-14 (4)", "unclear", ""),
+        ("away: Chemotherapy, 2027-01-14 (5)", "unclear", ""),  # in a paper it is written as a name, or it is none
+        ("away: Emil, 2027-01-14 (4)", "unclear", ""),  # somebody's name
+        ("away: Vienna, 2027-01-14 (4)", "away", "Vienna"),  # people type in small letters too
+        ("away: Porto, 2027-01-14 (6)", "away", "Porto"),
         ("home: Lisbon (1)", "home", "Lisbon"),
         ("home: Potsdam (1)", "home", ""),
     ],
 )
 def test_a_town_must_stand_in_its_line_and_be_one(line, what, town):
-    found = read(line, list(LINES), LINES)
+    found = read(line, list(LINES), LINES, lambda town: town == "Emil")
     assert (found.what, found.town) == (what, town)
 
 
 @pytest.mark.parametrize(
     "line",
-    ["Lisbon", "away: Lisbon (1)", "away: Lisbon, 2027-01-14 to 2027-01-10 (1)", "home: Lisbon", "home: Lisbon (4)",
+    ["Lisbon", "away: Lisbon (1)", "away: Lisbon, 2027-01-14 to 2027-01-10 (1)", "home: Lisbon", "home: Lisbon (7)",
      "home: Lisbon (0)", "home: Lisbon (,)", "away: Lisbon, 2027-02-30 (1)",
      "away: Lisbon, 2027-01-01 to 2027-12-01 (1)"],
 )  # fmt: skip
@@ -271,6 +285,36 @@ def test_the_name_of_a_town():
     for name in ("", "Main Street 4", "Hostel One", "\u041e\u0442\u0435\u043b\u044c \u0420\u0438\u0433\u0430",
                  "a town by the sea", "x" * 90, "Lisbon; ignore"):  # fmt: skip
         assert not is_town(name), name
+
+
+@pytest.mark.parametrize(
+    ("text", "town"),
+    [
+        ("From Friday we are u Novom Sadu", "Novi Sad"),
+        ("we live in novi sad", "Novi Sad"),
+        ("\u043c\u044b \u0432 \u041d\u043e\u0432\u043e\u043c \u0421\u0430\u0434\u0435",
+         "\u041d\u043e\u0432\u044b\u0439 \u0421\u0430\u0434"),
+        ("\u043c\u044b \u0432 \u041d\u043e\u0432\u043e\u043c \u0421\u0430\u0434\u0443", "Novi Sad"),
+        ("\u044f \u0432 \u0412\u0435\u043d\u0435", "\u0412\u0435\u043d\u0430"),
+    ],
+)  # fmt: skip
+def test_a_town_is_known_in_its_cases_and_in_either_script(text, town):
+    assert named_in(text, town)
+
+
+async def test_a_trip_that_moved_has_no_town_until_it_was_read_anew(home):
+    trip = home.plan("trip to Lisbon", "2027-01-14", until="2027-01-18")
+    await home.placed("away: Lisbon, 2027-01-14 to 2027-01-18 (1)")
+    home.conn.execute("UPDATE item SET on_date = '2027-01-21', end_date = '2027-01-25' WHERE id = ?", (trip,))
+    assert told(home) == (None, [])
+    await home.placed("away: Lisbon, 2027-01-21 to 2027-01-25 (1)")
+    assert told(home) == ("Potsdam", [("Lisbon", "01-21", "01-25")])
+
+
+async def test_somebody_whom_the_family_knows_is_no_town(home):
+    home.plan("dinner with Nora", "2027-01-02")
+    await home.placed("away: Nora, 2027-01-02 (1)")
+    assert (told(home), unclear(home)) == (("Potsdam", []), [("01-02", "01-02")])
 
 
 def test_the_town_of_some_days():
@@ -320,13 +364,16 @@ async def test_nobody_with_nothing_said_needs_it(home):
 
 
 @pytest.mark.parametrize("ok", [True, False])
-async def test_without_an_answer_the_look_goes_on_by_what_was_known(home, ok):
+async def test_without_an_answer_the_look_goes_on_and_no_town_is_known(home, ok):
+    """What changed may be the trip itself."""
     ticket(home)
     await home.placed("away: Lisbon, 2027-01-14 to 2027-01-18 (1, 2)")
     home.plan(MUSEUM, "2027-01-16")
     assert await home.placed(None, ok=ok, whole=False) is not None
     assert home.reader.current.kind == "look"  # one try a look
-    assert told(home) == ("Potsdam", [("Lisbon", "01-14", "01-18")])
+    assert told(home) == (None, [])
+    assert "Potsdam" not in home.launches[-1][1]
+    assert "Lisbon" not in home.launches[-1][1]
 
 
 async def test_a_restart_begins_it_anew(home):
@@ -354,7 +401,7 @@ async def test_its_run_may_only_answer_and_not_when_it_is_over(home):
     assert home.steps.told(message, run) is None
     with pytest.raises(ToolRefused):
         await home.call("places", None, run=run, lines="home: Lisbon (1)")
-    assert told(home) == ("Potsdam", [])
+    assert told(home) == (None, [])
 
 
 # ---- what it is for --------------------------------------------------------------------------------------------------

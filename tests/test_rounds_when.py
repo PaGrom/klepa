@@ -80,6 +80,7 @@ def test_a_remark_gets_its_words_once(night):
     ("said", "kept"),
     [
         ("HEALTH: Emil, school", "health: Emil, school"),
+        ("PLACE: home, address", "place: home, address"),
         ("health - Emil, school", "health: Emil, school"),
         ("Paper: car, road", "paper: car, road"),
         ("PAPER:", "paper:"),  # what it is counts without a word, too

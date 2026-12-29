@@ -5098,10 +5098,9 @@ async def test_a_members_day_becomes_a_note_the_search_finds(stand_args, fake_mo
 
 
 async def test_the_rounds_small_steps_run_on_an_agent_of_their_own(stand_args, fake_model, tmp_path, monkeypatch):
-    """#638, with the rounds switched on: the when-words, the places and the pick are jobs on the agent
-    `rounds`, which signs in as
-    main does, is shown the rounds' tools and no other, and begins each run anew; the look follows. A member's turn is
-    shown none of what is the rounds' alone."""
+    """#638, with the rounds switched on: the when-words, the places and the pick are jobs on the agent `rounds`, which
+    signs in as main does, is shown the rounds' tools and no other, and begins each run anew; the look follows. A
+    member's turn is shown none of what is the rounds' alone."""
     monkeypatch.setattr(rounds, "ROUNDS", True)
     monkeypatch.setattr("klepa_core.rounds.when.BEGINS", datetime.min.time())  # the night, without waiting for it
     monkeypatch.setattr("klepa_core.rounds.when.ENDS", datetime.max.time())

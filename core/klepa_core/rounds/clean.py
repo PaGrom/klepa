@@ -24,7 +24,7 @@ from ..modules.schema import SchemaRefused, check_args
 from ..signing import canonical_json
 from .mark import Marks
 from .picture import Pictures
-from .question import reason
+from .question import reason, refused
 from .store import on_since
 
 SECONDS = 45.0  # the plugin gives a tool up after 55
@@ -82,6 +82,7 @@ class Clean(Lane[_Matter]):
 
         super().__init__(*given, key=clean_key, used=used, has=has, **more)
         self.marks, self.pictures = marks, pictures
+        pictures.places.held = self._held
 
     async def write(
         self, look: int, person: str, key: str, matter: str, tool: str, schema: Mapping[str, Any] | None
@@ -96,6 +97,10 @@ class Clean(Lane[_Matter]):
         ending, said = await self.ask(_Matter(person, text, self.clock() + SECONDS, result, look, schema))
         self.events.log("round_clean", {"ending": ending})
         return list(json.loads(said)) if ending == "ok" else []
+
+    def _held(self, person: str, town: str) -> bool:
+        """The rules of a question hold for a town by itself as well."""
+        return refused(town, self.marks.people(person) or (), self.marks.addresses(person)) is not None
 
     def _town(self, look: int, person: str, key: str) -> str:
         """Where they are on the matter's day. The plumber may come meanwhile: then it is the home town."""

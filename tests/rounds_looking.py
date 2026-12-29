@@ -109,8 +109,15 @@ class Looking(Home):
             (f"job-{message}", peer, peer, self.now[0], message, self.now[0], self.now[0] + 600),
         )
 
-    async def begin(self, person="owner", *, slot=None):
+    def settled(self, person="owner"):
+        """The step that knows where they are has read their lines as they are now, and says what it said before."""
+        places = self.pictures.places
+        places._known[person] = (places._digest(places._sources(person)), places._known.get(person, ("", ()))[1])
+
+    async def begin(self, person="owner", *, slot=None, settled=True):
         """A look of theirs that is on: its picture. Nothing is picked before it."""
+        if settled:
+            self.settled(person)
         self.number_of += 1
         self.conn.execute(
             "INSERT INTO round(person_id, slot, state, near_sha, queued_at) VALUES (?, ?, 'queued', 'none', ?)",

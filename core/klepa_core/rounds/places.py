@@ -4,14 +4,16 @@ A museum's hours are asked for with a town, and which one depends on the day: th
 So before a look a small step reads what this person said lately, their plans, and the lines of papers with a day in
 the next weeks (a ticket, a stay), and answers with towns and days. It runs only when any of that has changed.
 
-Core holds the answer in memory alone, with the lines it rests on, and uses it only while one of them may still be seen
-and names the town. What somebody keeps to themselves is never among the lines: on the days of a trip that this person
-keeps, no town is known. Nobody is asked about it: a find names its town, and a wrong one is corrected in words.
+Core holds the answer in memory alone, and uses it only while these lines are as they were: when one has changed, was
+forgotten or is kept since, no town is known until the step has read them anew. What somebody keeps to themselves is
+never among the lines: on the days of a trip that this person keeps, no town is known. Nobody is asked about it: a find
+names its town, and a wrong one is corrected in words.
 """
 
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import sqlite3
@@ -28,14 +30,14 @@ from ..knowledge import Refused
 from ..set_before import Unsaid
 from ..week import Week
 from .near import Near, near
-from .old import HOME, OLD_DAYS, kind_beside
+from .old import OLD_DAYS, PLACE, kind_beside
 from .own import Own
 from .question import named_in
 from .towns import Place, Source, Where, contradicting, read, same, the_one
 
 SECONDS = 60.0
 AHEAD_DAYS, BACK_DAYS = 60, 30  # of a paper's days: a ticket there may lie behind, and the one back ahead
-MOST_SAID, MOST_PLANS, MOST_PAPERS, MOST_HOMES = 60, 40, 40, 20
+MOST_SAID, MOST_PLANS, MOST_PAPERS, MOST_HOMES = 60, 40, 40, 30
 LINE_CHARS = 200
 DATED = (  # a fact with one whole day
     "f.repeat IS NULL AND (f.field_kind = 'date' OR f.field_kind LIKE 'date:%') "
@@ -59,6 +61,8 @@ class Places:
         self.own, self.days, self.week, self.zone, self.town, self.clock = own, days, week, zone, town, clock
         self.conn: sqlite3.Connection = own.conn
         self.words: Callable[[str], Mapping[str, str]] = lambda person: {}
+        # whether a town may not leave, for this person: a name of somebody, a street; set by the clean step
+        self.held: Callable[[str, str], bool] = lambda person, town: False
         self._known: dict[str, tuple[str, tuple[Place, ...]]] = {}  # by person: of which lines, and what they say
         self._given: dict[int, tuple[str, list[str]]] = {}  # by look: those lines, and their keys in their order
         self._answers: dict[int, tuple[Place, ...]] = {}
@@ -81,23 +85,23 @@ class Places:
         }
 
     def _said(self, person: str, today: date) -> dict[str, Source]:
-        """Their own words of the last days, those that are no note too, and the older ones that speak of a home."""
-        home = {key for key, words in self.words(person).items() if kind_beside(words) == HOME}
+        """Their own words of the last days, those that are no note too, and the older ones that say where somebody is."""
+        places = {key for key, words in self.words(person).items() if kind_beside(words) == PLACE}
         since = today - timedelta(days=OLD_DAYS)
         found = [
             (one.day, f"note:{one.ref}", one.text, "")
             for one in {one.ref: one for one in [*self.days.standing(person), *self.days.unwritten(person)]}.values()
-            if (one.day >= since or f"note:{one.ref}" in home) and not self.own.kept(person, one.text)
+            if (one.day >= since or f"note:{one.ref}" in places) and not self.own.kept(person, one.text)
         ]
         for row in self.own.facts(person):
             day = datetime.fromtimestamp(float(row["created_at"]), self.zone).date()
-            if day < since and f"fact:{row['key']}" not in home:
+            if day < since and f"fact:{row['key']}" not in places:
                 continue
             if (seen := self.own.fact(person, row)) is not None and seen.own:
                 found.append((day, seen.key, seen.text, self._other(person, row["created_by"])))
         found.sort()
-        marked = [one for one in found if one[1] in home][-MOST_HOMES:]
-        lately = [one for one in found if one[1] not in home][-MOST_SAID:]
+        marked = [one for one in found if one[1] in places][-MOST_HOMES:]
+        lately = [one for one in found if one[1] not in places][-MOST_SAID:]
         return {
             key: Source(text, True, f"said {f'by {who} ' if who else ''}on {_day(day)}")
             for day, key, text, who in sorted([*marked, *lately])
@@ -161,30 +165,30 @@ class Places:
 
     # ---- what is known -----------------------------------------------------------------------------------------------
     def where(self, person: str) -> Where:
-        """As the lines that are still there say it. What they said themselves goes before the config, and that before
-        a paper."""
+        """As the step said it of these very lines. When one of them has changed, was forgotten or is kept since, or no
+        step has answered yet, nothing is known: a trip may have moved. What they said themselves goes before the
+        config, and that before a paper."""
         today = self.today()
         plans = near(self.own, self.week, person, today, AHEAD_DAYS)
-        sources, homes, away = self._sources(person, plans), {True: list[str](), False: list[str]()}, list[Place]()
-        unclear = [  # what they keep to themselves: the days alone, and only for them
+        sources, (digest, said) = self._sources(person, plans), self._known.get(person, (None, ()))
+        if digest != self._digest(sources) and (sources or digest is not None):
+            return Where(last=date.min)
+        homes: dict[bool, list[str]] = {True: [], False: []}
+        for one in said:
+            if one.what == "home":
+                homes[any(sources[key].own and named_in(sources[key].text, one.town) for key in one.keys)].append(
+                    one.town
+                )
+        home = the_one(homes[True] or ([self.town] if self.town else homes[False]))
+        away = [one for one in said if one.what == "away" and one.until >= today]
+        away = [one for one in away if home is None or not same(one.town, home)]
+        unclear = [(one.since, one.until) for one in said if one.what == "unclear" and one.until >= today]
+        unclear += contradicting(away)
+        unclear += [  # what they keep to themselves: the days alone, and only for them
             (one.day, one.until)
             for one in plans
             if one.seen.kept and one.how == "" and one.until is not None and one.until > one.day
         ]
-        for one in self._known.get(person, ("", ()))[1]:
-            there = [sources[key] for key in one.keys if key in sources]
-            if not there or one.until < today:
-                continue
-            naming = [source for source in there if named_in(source.text, one.town)]
-            if one.what == "home" and naming:
-                homes[any(source.own for source in naming)].append(one.town)
-            elif one.what == "away" and naming:
-                away.append(one)
-            elif one.what != "home":  # what named the town is gone
-                unclear.append((one.since, one.until))
-        home = the_one(homes[True] or ([self.town] if self.town else homes[False]))
-        away = [one for one in away if home is None or not same(one.town, home)]
-        unclear += contradicting(away)
         ordered = sorted(away, key=lambda one: (one.since, one.until, one.town))
         return Where(home, tuple(ordered), tuple(sorted(set(unclear))), today + timedelta(days=AHEAD_DAYS))
 
@@ -272,7 +276,7 @@ class Places:
         for line in filter(str.strip, lines.splitlines()):
             if not line.strip(" -"):
                 continue
-            place = read(line, keys, sources)
+            place = read(line, keys, sources, functools.partial(self.held, person))
             wrong = wrong or place is None
             found += [] if place is None else [place]
         if wrong and number not in self._refused:
@@ -283,7 +287,7 @@ class Places:
         return {"status": "noted", "places": len(self._answers[number])}
 
     def over(self, number: int, how: str) -> None:
-        """One try a look; without an answer she goes by what was known before."""
+        """One try a look; without an answer no town is known in it."""
         person, answer = self._person(number), self._answers.pop(number, None)
         digest, _ = self._given.pop(number, ("", []))
         self._refused.discard(number)

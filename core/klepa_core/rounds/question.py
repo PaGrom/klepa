@@ -100,14 +100,24 @@ def _names(text: str, people: Collection[str]) -> bool:
                                               for word in others) for one in known)  # fmt: skip
 
 
-def named_in(text: str, name: str) -> bool:
-    """Whether every telling word of a town's name stands in the text, in any case and in either script."""
-    words, there = [word for word in _WORD.findall(name) if len(word) > 1], set(_WORD.findall(text))
-    plain_ones = common_words()  # "Nice" is a town only as it is written
-    return bool(words) and all(
-        word in there or (len(word) > 2 and word.casefold() not in plain_ones and _names(text, [word]))
-        for word in words
-    )
+def named_in(text: str, name: str, *, written: bool = False) -> bool:
+    """Whether a town's name stands in the text, in any case and in either script. An everyday word is a name only where
+    it is written as one ("Nice", "Novi Sad"). `written`: so must every word of it be."""
+    words = [word for word in _WORD.findall(name) if len(word) > 1]
+    names = [word for word in _WORD.findall(text) if word[0].isupper()]
+    if not written and len(words) > 1 and name.casefold() in text.casefold():
+        return True
+
+    def there(word: str) -> bool:
+        if word in names:
+            return True
+        if len(word) < 3 or word.casefold() not in common_words():
+            return len(word) > 2 and _names(" ".join(names) if written else text, [word])
+        forms = {bare(word.casefold()), *heard(word)}
+        others = {form for name in names for form in (bare(name.casefold()), *heard(name))}
+        return any(said_as(form, other) for form in forms for other in others)
+
+    return bool(words) and all(there(word) for word in words)
 
 
 def _long(sound: str) -> bool:
