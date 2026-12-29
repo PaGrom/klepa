@@ -360,8 +360,8 @@ async def test_a_run_goes_by_language_and_ends_after_its_plays(tmp_path, monkeyp
     for limit in (4, None):
         guard = rounds.Guard(plays=limit)
         assert await rounds.run(None, days, "m", guard, kept, told.append, "b", None, say=lambda line: None)
-    assert played == [("en", [("a", 1), ("c", 1)]), ("ru", [("b", 1)]), ("en", [("a", 2)]),
-                      ("en", [("c", 2)]), ("ru", [("b", 2)])]  # fmt: skip
+    first = [("en", [("a", 1), ("c", 1)]), ("ru", [("b", 1)]), ("en", [("a", 2)])]
+    assert played == [*first, ("ru", [("b", 2)]), ("en", [("c", 2)])]
     assert "4 played, 2 to go" in told[0]
 
 

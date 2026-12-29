@@ -145,8 +145,10 @@ async def _looks(args: argparse.Namespace, home: Home) -> bool:
     kept = rounds.Kept(args.kept or home.root / "reports" / "rounds.json")
     if args.fresh:
         kept.drop([day.name for day in some])
-    guard = rounds.Guard(None if args.most_used == "any" else float(args.most_used), args.at_night,
-                         hours=None if args.hours == "any" else args.hours, wait=args.wait, plays=args.plays)  # fmt: skip
+    most, hours = (None if given == "any" else given for given in (args.most_used, args.hours))
+    guard = rounds.Guard(
+        None if most is None else float(most), args.at_night, hours=hours, wait=args.wait, plays=args.plays
+    )
     path, web = place(home.root / "reports"), rounds_world.Web()
     await web.start()
     try:
