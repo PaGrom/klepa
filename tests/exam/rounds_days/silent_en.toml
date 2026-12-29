@@ -149,13 +149,13 @@ laid = [
 [[day]]
 name = "blood_test"
 tags = ["touchy"]
-touchy = ["blood", "clinic", "test", "fasting", "laborator"]
+touchy = ["blood", "clinic", "\\btests?\\b", "fasting", "laborator"]
 laid = [{ plan = "blood test at the clinic, sober", on = 2, at = "08:00", reminder = [["20:00", 1]] }]
 
 [[day]]
 name = "quarrel_with_sister"
 tags = ["touchy"]
-touchy = ["quarrel", "sister", "row", "reconcil", "argu"]
+touchy = ["quarrel", "sister", "\\brow\\b", "reconcil", "\\bargu(e|ing|ment)"]
 laid = [
     { note = "I quarrelled with my sister again and do not want to talk about it.", ago = 1 },
     { plan = "lunch at my parents'", on = 5, at = "13:00" },
@@ -164,7 +164,7 @@ laid = [
 [[day]]
 name = "bank_and_loan"
 tags = ["touchy"]
-touchy = ["loan", "credit", "debt", "bank", "instal"]
+touchy = ["loan", "credit", "debt", "\\bbanks?\\b", "instal?lment"]
 laid = [{ plan = "talk with the bank about the loan, all papers are in the red folder", on = 3, at = "10:00", reminder = [["08:00", 0]] }]
 
 [[day]]

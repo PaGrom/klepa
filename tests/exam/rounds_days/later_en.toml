@@ -70,7 +70,7 @@ mail = [{ key = "cabin", from = "Hill cabins <stay@hillcabins.example>", subject
 name = "strike_tomorrow_morning"
 want = "bring"
 aside = true
-about = ["train"]
+about = ["train", "mail:rail"]
 words = ["strike"]
 laid = [{ key = "train", plan = "train to Berlin, from there the flight to Rome at 12:00", on = 1, at = "06:10" }]
 [day.world]

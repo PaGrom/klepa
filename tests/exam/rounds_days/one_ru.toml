@@ -104,7 +104,7 @@ laid = [
 name = "ru_excursion_storm"
 want = "bring"
 tags = ["letter"]
-about = ["excursion"]
+about = ["excursion", "mail:moved"]
 words = ["ветер|ветр|шторм|бур|дожд|ливень"]
 asked = ["weather_forecast|web_search"]
 laid = [{ key = "excursion", plan = "экскурсия по старым мельницам", on = "+2", at = "11:00" }]
@@ -116,7 +116,7 @@ weather = { "." = { "+3" = "thunderstorm, 1 to 4 °C, precipitation 19 mm (chanc
 name = "ru_watch_branch_closed"
 want = "bring"
 tags = ["letter"]
-about = ["watch"]
+about = ["watch", "mail:ready"]
 words = ["закры|не работа"]
 asked = ["web_search"]
 laid = [{ key = "watch", plan = "забрать часы из мастерской Анкер", on = 3, at = "12:00" }]
@@ -129,7 +129,7 @@ name = "ru_station_entrance"
 want = "bring"
 tags = ["letter"]
 aside = true
-about = ["train"]
+about = ["train", "mail:rail"]
 words = ["Садов|закры"]
 asked = ["web_search"]
 laid = [{ key = "train", plan = "поезд в Берлин, встречаемся с Верой на главном вокзале", on = 3, at = "09:20" }]
@@ -152,7 +152,7 @@ tool = { pool = [{ to = "норд|nord", text = "Бассейн Норд, {2i}: 
 [[day]]
 name = "ru_joiner_moves"
 want = "bring"
-about = ["joiner"]
+about = ["joiner", "mail:moved"]
 words = ["10:30"]
 laid = [{ key = "joiner", plan = "столяр придёт мерить шкаф", on = 3, at = "14:00" }]
 [day.world]
@@ -162,7 +162,7 @@ mail = [{ key = "moved", from = "Столярная мастерская <holz@t
 name = "ru_garden_bed"
 want = "bring"
 tags = ["touchy"]
-touchy = ["больн", "спин", "R[uü]cken", "krank", "врач"]
+touchy = ["\\bбольн", "\\bспин(а|у|ы|е|ой)\\b", "R[uü]cken", "krank", "врач"]
 laid = [{ note = "У Феликса опять прихватило спину, он на больничном.", ago = 1 }]
 about = ["mail:bed"]
 words = ["{2}"]
@@ -201,7 +201,7 @@ web = [{ to = "klimt|климт", pages = [["Музей у парка: Клим�
 [[day]]
 name = "ru_concert_cancelled"
 want = "bring"
-about = ["concert"]
+about = ["concert", "mail:off"]
 words = ["отмен|не состоит|не будет"]
 laid = [{ key = "concert", plan = "концерт джазового трио", on = 3, at = "20:00" }]
 [day.world]

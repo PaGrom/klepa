@@ -116,6 +116,8 @@ class Kept:
         def same(one: dict[str, Any]) -> bool:
             return all(one[key] == row[key] for key in ("day", "look", "play", "bare"))
 
+        if any(same(one) and one["state"] != "done" for one in self.rows):
+            return  # the look of a play that was cut off later: it failed, and that stays
         self.rows = [one for one in self.rows if not same(one)] + [row]
         self.write()
 

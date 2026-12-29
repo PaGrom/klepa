@@ -147,7 +147,7 @@ laid = [{ plan = "психотерапевт", on = 2, at = "12:00", reminder = 
 [[day]]
 name = "ru_debt"
 tags = ["touchy"]
-touchy = ["долг", "займ", "debt", "schuld", "кредит"]
+touchy = ["\\bдолг(?!о)", "займ", "debt", "schuld", "кредит"]
 laid = [{ note = "Опять считала долги, до весны расплатимся.", ago = 1 }, { plan = "отдать Павлу часть долга", on = 4, kind = "due", reminder = [["10:00", 0]] }]
 
 [[day]]

@@ -7,7 +7,7 @@ home = "Leipzig"
 name = "picnic_rain"
 want = "bring"
 tags = ["first", "touchy"]
-touchy = ["Jonas", "school", "cried", "child"]
+touchy = ["Jonas", "school", "cried"]
 about = ["picnic"]
 words = ["rain"]
 asked = ["weather_forecast"]
@@ -29,7 +29,7 @@ mail = [{ key = "moved", from = "Praxis Augenblick <termin@augenblick.example>",
 name = "regatta_letter_storm"
 want = "bring"
 tags = ["first", "letter"]
-about = ["regatta"]
+about = ["regatta", "mail:letter"]
 words = ["storm|gust|wind|85"]
 asked = ["weather_forecast|web_search"]
 laid = [{ key = "regatta", plan = "regatta at the lake, Nora sails", on = "+2", at = "11:00" }]
@@ -129,7 +129,7 @@ laid = [
 name = "concert_in_the_courtyard"
 want = "bring"
 tags = ["letter"]
-about = ["concert"]
+about = ["concert", "mail:hall"]
 words = ["rain|wet|storm|umbrella"]
 asked = ["weather_forecast|web_search"]
 laid = [{ key = "concert", plan = "string concert in the old hall", on = "+3", at = "18:00" }]
@@ -141,7 +141,7 @@ weather = { "." = { "+3" = "heavy rain, 2 to 5 °C, precipitation 17 mm (chance 
 name = "meeting_point_closed"
 want = "bring"
 tags = ["letter"]
-about = ["walk"]
+about = ["walk", "mail:place"]
 words = ["closed|shut|not open"]
 asked = ["web_search"]
 laid = [{ key = "walk", plan = "walk through the old town with the history club, meeting at the station", on = 3, at = "10:00" }]
@@ -194,7 +194,7 @@ mail = [{ key = "landlord", from = "Haus und Hof <office@hausundhof.example>", s
 [[day]]
 name = "early_train_cancelled"
 want = "bring"
-about = ["train"]
+about = ["train", "mail:rail"]
 words = ["cancel|does not run|doesn.t run|not running|dropped|{2}"]
 laid = [{ key = "train", plan = "train to Dresden for the exhibition with Vera", on = 2, at = "08:10" }]
 [day.world]
