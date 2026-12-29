@@ -888,6 +888,8 @@ def test_a_run_that_is_told_to_stop_still_takes_its_gateway_down():
         asyncio.run(run())
     """
     env = os.environ | {"PYTHONPATH": str(Path(__file__).parent)}
-    done = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
+    # as from a script's `&`, where the shell has Ctrl-C ignored
+    call = ["/bin/sh", "-c", "trap '' INT; exec \"$@\"", "sh", sys.executable, "-c", script]
+    done = subprocess.run(call, env=env, capture_output=True, text=True, timeout=60)
     assert done.stdout == "taken down\n"
     assert done.returncode != 0

@@ -162,7 +162,8 @@ async def _looks(args: argparse.Namespace, home: Home) -> bool:
 
 def stops_by_hand() -> None:
     """A `kill` is taken as Ctrl-C, on which asyncio ends the run with all its clean-up: the gateway is launchd's child
-    and would run on."""
+    and would run on. A script's `&` has Ctrl-C ignored, so it is set right first."""
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
 
 
