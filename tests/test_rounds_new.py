@@ -265,7 +265,24 @@ async def test_one_of_two_accounts_is_named(gone):
     assert gone.gone == [("member", "Demo, bob@example.org", "2:demo:2")]
 
 
+def ended(stand, number, state, why=None):
+    stand.conn.execute(
+        "INSERT INTO round(id, person_id, slot, state, why, queued_at) VALUES (?, 'member', ?, ?, ?, 0)",
+        (number, str(number), state, why),
+    )
+
+
+@pytest.mark.parametrize(("state", "why"), [("failed", "no ending"), ("done", "refused")])
+async def test_what_a_look_that_failed_has_seen_is_not_known(ferry, state, why):
+    ferry.boxes["ann"] = notices(1, "11.39")
+    ferry.new.saw("member", "demo", [("11.39", None)], 1)
+    ended(ferry, 1, state, why)
+    await show(ferry, 2)
+    assert ferry.new.known("member", 2, "demo", "11.39") == ""
+
+
 async def test_what_is_known_already_stands_above_it(ferry):
+    ended(ferry, 1, "done")
     ferry.boxes["ann"] = notices(2, "11.40", "11.39", "11.38")
     ferry.new.saw("member", "demo", [("11.40", None)], None)
     ferry.new.saw("member", "demo", [("11.40", None), ("11.39", None)], 1)

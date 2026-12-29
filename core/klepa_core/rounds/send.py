@@ -53,6 +53,7 @@ class Sending:
         self.zone, self.quiet, self.still, self.knowledge = zone, quiet, still, knowledge
         self.events, self.clock = events, clock
         self.hub: ModuleHub | None = None
+        self._failed: set[int] = set()
 
     def send_pending(self) -> int:
         """Sends or drops what waits; how many went out."""
@@ -63,13 +64,16 @@ class Sending:
         return sum(self._safely(row) for row in rows)
 
     def _safely(self, row: sqlite3.Row) -> bool:
-        """One that cannot be sent is dropped: what the rounds stumble over stops nobody's reminders."""
+        """One that cannot be sent is tried once more at the next tick, then dropped: what the rounds stumble over stops
+        nobody's reminders."""
         try:
             return self._one(row)
         except Exception as failed:
             self.events.log("find_failed", {"error": type(failed).__name__})
-            with transaction(self.conn):
-                self._drop(row, "failed")
+            if row["id"] in self._failed:
+                with transaction(self.conn):
+                    self._drop(row, "failed")
+            self._failed.add(row["id"])
             return False
 
     def _one(self, row: sqlite3.Row) -> bool:

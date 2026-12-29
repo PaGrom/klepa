@@ -1810,7 +1810,7 @@ export function pinnedParams(name: string, params: unknown): Record<string, unkn
 
 // #63: OpenClaw's own web search. Core checks each query before it leaves; what it finds is never stored.
 const WEB_SEARCH = "web_search";
-const FOUND_CHARS = 60_000;
+const FOUND_CHARS = 200_000; // far more than the model is given; a cut one would be read as nothing
 const MAX_RESULTS = 5;
 const FRESHNESS = new Set(["day", "week", "month", "year"]);
 const UNCHECKED = "Klepa could not check this search, so it was not made.";
@@ -1862,8 +1862,9 @@ export async function tellFound(
   const found = result.content
     .map((part: unknown) => (isRecord(part) && typeof part.text === "string" ? part.text : ""))
     .join("\n");
+  if (found.length > FOUND_CHARS) return warn("web_found: too long");
   try {
-    await link.send("web_found", { run_id: runId, text: found.slice(0, FOUND_CHARS) });
+    await link.send("web_found", { run_id: runId, text: found });
   } catch (error) {
     warn(`web_found: ${why(error)}`);
   }

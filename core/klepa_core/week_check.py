@@ -204,6 +204,11 @@ def _times(text: str) -> Iterator[tuple[str, bool]]:
         yield f"{hour:02d}:{minute:02d}", bool(half) or hour > 12
 
 
+def times_at(text: str) -> list[tuple[int, int]]:
+    """Where a clock time in figures stands."""
+    return [found.span() for found in _TIME.finditer(text) if times_in(found[0])]
+
+
 def times_in(text: str) -> set[str]:
     return {time for time, _ in _times(text)}
 

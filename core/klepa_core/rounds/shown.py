@@ -6,21 +6,42 @@ alone, as long as the look is on: it holds strangers' words, and those are writt
 
 from __future__ import annotations
 
-import re
+import json
+from collections.abc import Collection
 from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlsplit
 
 OWN, PAPER, WEB = "", "paper", "web"
-_HOST = re.compile(r"https?://(?:[^\s/@\"'<>\\]*@)?([a-z0-9.-]+\.[a-z]{2,})", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
 class Piece:
     source: str  # OWN, PAPER, WEB, or a module's id
     text: str
+    hosts: frozenset[str] = frozenset()  # of WEB: the sites that were found
 
 
-def bare_host(text: str) -> str:
-    return text.strip().lower().rstrip(".").removeprefix("www.")
+def bare_host(address: str) -> str:
+    """The site of an address, or of a bare name; "" when it is none."""
+    address = address.strip().lower()
+    try:
+        host = urlsplit(address if "://" in address else f"//{address}").hostname
+    except ValueError:
+        return ""
+    return (host or "").rstrip(".").removeprefix("www.")
+
+
+def of_search(text: str) -> Piece:
+    """What a search of the web brought: the results alone. Her own question stands around them and proves nothing, and
+    a site that a result only speaks of is not where it is from. What cannot be read as results is none."""
+    try:
+        answer: Any = json.loads(text)
+    except ValueError:
+        answer = None
+    lists = [one for one in answer.values() if isinstance(one, list)] if isinstance(answer, dict) else []
+    urls = [one["url"] for found in lists for one in found if isinstance(one, dict) and isinstance(one.get("url"), str)]
+    return Piece(WEB, json.dumps(lists, ensure_ascii=False), frozenset(map(bare_host, urls)) - {""})
 
 
 class Shown:
@@ -28,27 +49,30 @@ class Shown:
         self._of: dict[int, list[Piece]] = {}
 
     def add(self, look: int, text: str, source: str = OWN) -> None:
-        self._of.setdefault(look, []).append(Piece(source, text))
+        self.put(look, Piece(source, text))
+
+    def put(self, look: int, piece: Piece) -> None:
+        self._of.setdefault(look, []).append(piece)
 
     def ended(self, look: int) -> None:
         self._of.pop(look, None)
 
-    def text(self, look: int, *, outside: bool = True) -> str:
-        """All of it; without `outside` what the family has itself, its papers with it."""
-        own = (OWN, PAPER)
-        return "\n".join(one.text for one in self._of.get(look, ()) if outside or one.source in own)
+    def text(self, look: int, of: Collection[str] | None = None) -> str:
+        """All of it, or what the family has itself, its papers with it, and what is from these sources."""
+        return "\n".join(one.text for one in self._of.get(look, ()) if _is_of(one, of))
 
-    def loose(self, look: int, *, outside: bool = True) -> str:
+    def loose(self, look: int, of: Collection[str] | None = None) -> str:
         """What others wrote, who write an hour in ways of their own."""
-        return "\n".join(
-            one.text for one in self._of.get(look, ()) if one.source == PAPER or (outside and one.source != OWN)
-        )
+        return "\n".join(one.text for one in self._of.get(look, ()) if one.source != OWN and _is_of(one, of))
 
     def outside(self, look: int) -> set[str]:
         """Where something came from: WEB, and modules by id."""
         return {one.source for one in self._of.get(look, ())} - {OWN, PAPER}
 
     def hosts(self, look: int) -> set[str]:
-        """The sites that the searches of this look named."""
-        found = [one.text for one in self._of.get(look, ()) if one.source == WEB]
-        return {bare_host(host) for text in found for host in _HOST.findall(text)}
+        """The sites that the searches of this look found."""
+        return {host for one in self._of.get(look, ()) for host in one.hosts}
+
+
+def _is_of(piece: Piece, of: Collection[str] | None) -> bool:
+    return of is None or piece.source in (OWN, PAPER) or piece.source in of

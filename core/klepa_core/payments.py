@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from datetime import date, timedelta
 from typing import NamedTuple
 
@@ -47,6 +47,13 @@ _DAY = 32  # below it, a number with two decimals and no currency may be a day a
 def written_numbers(text: str) -> dict[str, bool]:
     """Each number of the text, however its digits are grouped, and whether it is written like money there."""
     found: dict[str, bool] = {}
+    for _, _, number, money in numbers_at(text):
+        found[number] = found.get(number, False) or money
+    return found
+
+
+def numbers_at(text: str) -> Iterator[tuple[int, int, str, bool]]:
+    """The same, one by one, each with where it stands."""
     for number in _NUMBER.finditer(text):
         whole = "".join(char for char in number["whole"] if char.isdigit()).lstrip("0") or "0"
         cents = (number["cents"] or "").ljust(2, "0")
@@ -55,8 +62,7 @@ def written_numbers(text: str) -> dict[str, bool]:
             len(number["cents"] or "") == 2 and float(one) >= _DAY and not _PERCENT.match(text, number.end())
         )
         if one != "0":
-            found[one] = found.get(one, False) or money
-    return found
+            yield number.start(), number.end(), one, money
 
 
 def names_money(text: str) -> bool:

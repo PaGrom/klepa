@@ -24,15 +24,15 @@ from . import BOX
 from .again import Again
 from .box import Box, Turn
 from .clean import Clean, canonical, texts, web_line
-from .endings import ENDINGS, REFUSED, SAY_DONE, Endings
+from .endings import ENDINGS, SAY_DONE, Endings
 from .instruction import look_instruction
 from .mark import NOT_NOW, Marks
 from .pick import UNSERVED_SECONDS, Picking
 from .picture import Pictures
 from .shown import OWN as FAMILYS
-from .shown import PAPER, WEB, Shown
+from .shown import PAPER, Shown, of_search
 from .still import Still, of_module
-from .store import without
+from .store import REFUSED, without
 
 if TYPE_CHECKING:
     from ..modules.hub import ModuleHub
@@ -40,23 +40,11 @@ if TYPE_CHECKING:
     from .send import Sending
 
 OWN = ("matters", "recall", "remembered", "search", "get")
-WEB_CHARS = 60_000  # of one search's answer: more than the host gives the model
 LOOK_TOOLS = frozenset({*BOX, "remembered", "ask_outside", *ENDINGS})
 NO_SEARCH = "The web cannot be searched in this look. Go on without it, and guess nothing."
 NO_ENDING = "no ending"  # `round.why` of a run that said nothing
 NO_TOOL = "There is no such tool in this look. {these}"
 NOT_ABOUT = "Nothing can be asked outside about that one: it is not in the family's own words, or somebody keeps it."
-
-
-def results(text: str) -> str:
-    """What was found, without what stands around it: her own question is there too, and proves nothing."""
-    try:
-        answer = json.loads(text)
-    except ValueError:
-        return text
-    if not isinstance(answer, dict):
-        return text
-    return json.dumps([one for one in answer.values() if isinstance(one, list)], ensure_ascii=False)
 
 
 class Look:
@@ -230,7 +218,7 @@ class Look:
     def found(self, turn: Turn, text: str) -> None:
         """What a search of the web brought, as the plugin hands it over before the model reads it."""
         if not self.marks.over(turn.number):
-            self.shown.add(turn.number, results(text[:WEB_CHARS]), WEB)
+            self.shown.put(turn.number, of_search(text))
 
     async def _module(self, turn: Turn, params: Mapping[str, Any]) -> Outside:
         tool, found = str(params["tool"]), {} if self.hub is None else self.hub.for_round(

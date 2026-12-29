@@ -21,7 +21,7 @@ from ..modules.budget import short_name
 from ..modules.hub import ModuleHub
 from ..modules.several import joined
 from .picture import said_day
-from .store import on_since, without
+from .store import REFUSED, on_since, without
 
 STAYS_SECONDS = 3 * 86400
 
@@ -109,11 +109,12 @@ class New:
     def known(self, person: str, number: int, module: str, text: str) -> str:
         """Core's line above what a module returned: which of it is not new to them, or to her."""
         found: dict[str, set[str]] = {"turn": set(), "round": set()}
-        for row in self.conn.execute(
+        for row in self.conn.execute(  # of a look that failed nothing counts as looked at
             "SELECT s.number, s.seen_by FROM module_seen s JOIN module_seen now ON now.person_id = s.person_id "
             "AND now.module_id = s.module_id AND now.number = s.number AND now.round_id = ? "
-            "WHERE s.person_id = ? AND s.module_id = ? AND s.round_id != ?",
-            (number, person, module, number),
+            "LEFT JOIN round r ON r.id = s.round_id WHERE s.person_id = ? AND s.module_id = ? AND s.round_id != ? "
+            "AND (s.seen_by = 'turn' OR (r.state = 'done' AND r.why IS NOT ?))",
+            (number, person, module, number, REFUSED),
         ):
             if str(row["number"]) in text:
                 found[str(row["seen_by"])].add(str(row["number"]))

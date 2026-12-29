@@ -157,7 +157,7 @@ async def test_a_day_of_her_own_question_is_no_proof(museum):
 
 async def test_a_sum_of_her_own_question_is_no_proof(museum):
     await search(museum)
-    assert "sum" in await refused(museum, "A ticket is 77 EUR.", **{"from": "museum.example"})
+    assert "77" in await refused(museum, "A ticket is 77 EUR.", **{"from": "museum.example"})
 
 
 async def test_a_wrong_weekday(museum):
@@ -170,6 +170,37 @@ async def test_a_wrong_weekday(museum):
 async def test_a_source_that_is_not_named_or_not_so(museum, given):
     await search(museum)
     assert "museum.example" in await refused(museum, **given)
+
+
+async def test_a_site_that_a_result_only_speaks_of_is_no_source(museum):
+    page = {"results": [{"url": "https://cheap.example/x", "description": "As https://museum.example says: 12:30"}]}
+    await search(museum, json.dumps(page))
+    said = await refused(museum, "The museum opens only at 12:30.", **{"from": "museum.example"})
+    assert "cheap.example" in said
+
+
+async def test_an_answer_that_is_no_list_of_results_proves_nothing(museum):
+    await search(museum, PAGE[:-20])
+    assert await refused(museum, **{"from": "museum.example"})
+
+
+async def test_a_letter_does_not_answer_for_what_a_site_says(boat):
+    boat.steps.found(boat.message, boat.run, PAGE)
+    text = "The boat of 14 January is off. On 2 January the museum opens at 12:30."
+    assert "from:" in await refused(boat, text, about=("77.352",))
+    assert "from:" in await refused(boat, text, about=("77.352",), **{"from": "demo"})
+
+
+async def test_a_letter_and_a_site_are_named_both(boat):
+    boat.steps.found(boat.message, boat.run, PAGE)
+    text = "The boat of 14 January is off. On 2 January the museum opens at 12:30."
+    await bring(boat, text, about=("77.352",), **{"from": "museum.example"})
+    assert json.loads(finds(boat)[0][4]) == {"module": "demo", "site": "museum.example"}
+
+
+async def test_its_text_is_one_paragraph(museum):
+    await bring(museum, "Nothing is booked yet.\n\nShall we?", sort="missing")
+    assert museum.conn.execute("SELECT text FROM find").fetchone()[0] == "Nothing is booked yet. Shall we?"
 
 
 async def test_without_the_plugins_word_nothing_from_the_web_goes_out(museum):
@@ -239,12 +270,27 @@ async def test_refused_twice_the_look_is_over_and_the_matter_may_come_once_more(
     assert "ended" in await museum.ask("museum Potsdam")
     await museum.end()
     assert (museum.row()["state"], museum.row()["why"]) == ("done", REFUSED)
-    assert "left" not in came(museum).values()
+    assert came(museum) == {f"item:{museum.item_id}": "waiting"}
     await museum.begin()
     for _ in range(2):
         await museum.refused("bring", 2, about=["1"], sort="other", text="Pay 900 EUR.")
     assert museum.row()["why"] == AGAIN_REFUSED
     assert came(museum) == {f"item:{museum.item_id}": "left"}
+
+
+async def test_another_matter_that_is_refused_next_has_its_second_time_too(museum):
+    other = museum.plan("dentist", "2027-01-04")
+    await museum.end()
+    await museum.begin()
+    for one in ("1", "2"):
+        for _ in range(2):
+            await museum.refused("bring", 2, about=[one], sort="other", text="Pay 900 EUR.")
+        assert museum.row()["why"] == REFUSED
+        await museum.end()
+        await museum.begin()
+    assert "left" not in came(museum, museum.round - 1).values()
+    assert "waiting" in came(museum, museum.round - 1).values()
+    assert other
 
 
 async def test_a_run_that_said_nothing_has_failed(museum):

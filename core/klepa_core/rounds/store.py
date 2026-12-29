@@ -10,6 +10,7 @@ from ..db import transaction
 WORDS_SECONDS = 30 * 86400  # a find's own words, the questions asked, the numbers of what was seen
 ROWS_SECONDS = 60 * 86400
 ENDED = "state IN ('done', 'failed', 'skipped')"
+REFUSED = "refused"  # `round.why` of a look whose find Core refused twice
 
 
 def on_since(conn: sqlite3.Connection, person: str) -> float | None:

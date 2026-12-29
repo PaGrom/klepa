@@ -10,7 +10,6 @@ import json
 import sqlite3
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
 
 from ..db import transaction
 from ..events import EventLog
@@ -23,7 +22,7 @@ from .mark import OVER
 from .said import Seen, rests, wrong
 from .shown import WEB, Shown, bare_host
 from .still import MODULE, of_module
-from .store import on_since
+from .store import REFUSED, on_since
 
 if TYPE_CHECKING:
     from ..modules.hub import ModuleHub
@@ -38,7 +37,7 @@ MOST_ALSO = 3
 REFUSALS = 2
 FIRST_DAY_SECONDS = 86400.0
 KEPT_SECONDS = 24 * 3600.0  # a find that could not go out by then is dropped
-REFUSED, AGAIN_REFUSED = "refused", "refused again"  # `round.why`
+AGAIN_REFUSED = "refused again"  # `round.why`
 SAY_DONE = "This look has ended. Answer with the one word: done."
 
 
@@ -84,7 +83,7 @@ class Endings:
             about = self._keys(turn, params["about"], "about", wishes=params["sort"] == ASKED_FOR)
             if not about:
                 raise Unfit("about: name the matter it is about, by its number")
-            text = clean(str(params["text"])).replace("**", "").strip()
+            text = " ".join(clean(str(params["text"])).replace("**", "").split())  # one paragraph: a line is Core's
             self._theirs(turn, about, params["sort"], old, news)
             also = [key for key in self._keys(turn, params.get("also", []), "also") if key not in about]
             if len(also) > MOST_ALSO:
@@ -92,7 +91,7 @@ class Endings:
             hints = () if hub is None else tuple(hub.hints(turn.person))
             if (why := wrong(text, self.seen(turn.number, hints=hints))) is not None:
                 raise Unfit(why)
-            source = self._source(turn, str(params.get("from", "")), about, text, hints)
+            source = self._source(turn, str(params.get("from", "")), about, text)
             until = None
             if params.get("until"):
                 until = moment_of(params["until"], self.pictures.zone, end=True).timestamp()
@@ -135,16 +134,24 @@ class Endings:
         if self._refused[turn.number] < REFUSALS:
             return ToolRefused(f"Not taken. {why}. Mend it once, or leave.", reason="round ending")
         before = self.conn.execute(
-            "SELECT why FROM round WHERE person_id = ? AND id < ? AND state IN ('done', 'failed') "
+            "SELECT id, why FROM round WHERE person_id = ? AND id < ? AND state IN ('done', 'failed') "
             "ORDER BY id DESC LIMIT 1", (turn.person, turn.number),
         ).fetchone()  # fmt: skip
+        again = before is not None and before["why"] in (REFUSED, AGAIN_REFUSED)
+        waited = set[str]()
+        if before is not None and again:
+            waited = {
+                str(row[0])
+                for row in self.conn.execute(
+                    "SELECT key FROM round_matter WHERE round_id = ? AND came = 'waiting'", (before["id"],)
+                )
+            }
+        over = bool(about) and waited.issuperset(about)
         with transaction(self.conn):
-            if before is not None and before["why"] == REFUSED:
-                self._end(turn, "bring", AGAIN_REFUSED)
-                for key in about:
-                    self._came(turn.number, key, "left")
-            else:
-                self._end(turn, "bring", REFUSED, left=False)
+            self._end(turn, "bring", AGAIN_REFUSED if over else REFUSED, left=False)
+            for key in about:
+                self._came(turn.number, key, "left" if key in waited else "waiting")
+            self._leave_picks(turn.number, waited.intersection(about))
         return ToolRefused(f"Not taken. {why}. {SAY_DONE}", reason="round ending")
 
     def _end(self, turn: Turn, ending: str, why: str | None, *, keep: Collection[str] = (), left: bool = True) -> None:
@@ -163,10 +170,14 @@ class Endings:
             "UPDATE round_matter SET came = 'left' WHERE round_id = ? AND came = 'looked' "
             "AND key NOT IN (SELECT value FROM json_each(?))", (turn.number, kept),
         )  # fmt: skip
+        picks = self.conn.execute("SELECT kind || ':' || ref FROM round_pick WHERE round_id = ?", (turn.number,))
+        self._leave_picks(turn.number, {str(row[0]) for row in picks}.difference(keep))
+
+    def _leave_picks(self, look: int, keys: Collection[str]) -> None:
         self.conn.execute(
             "UPDATE round_pick SET state = 'left', at = ? WHERE round_id = ? AND state = 'waiting' "
-            "AND kind || ':' || ref NOT IN (SELECT value FROM json_each(?))",
-            (self.pictures.clock(), turn.number, kept),
+            "AND kind || ':' || ref IN (SELECT value FROM json_each(?))",
+            (self.pictures.clock(), look, json.dumps(sorted(keys))),
         )
 
     def _came(self, look: int, key: str, came: str) -> None:
@@ -178,9 +189,9 @@ class Endings:
         )
 
     # ---- what is checked ---------------------------------------------------------------------------------------------
-    def seen(self, look: int, *, outside: bool = True, hints: tuple[str, ...] = ()) -> Seen:
-        text = self.shown.text(look, outside=outside)
-        return Seen(text, self.shown.loose(look, outside=outside), self.pictures.today(), hints)
+    def seen(self, look: int, of: Collection[str] | None = None, *, hints: tuple[str, ...] = ()) -> Seen:
+        """`of`: the sources it is held against, besides what the family has itself; None: all there were."""
+        return Seen(self.shown.text(look, of), self.shown.loose(look, of), self.pictures.today(), hints)
 
     def _keys(self, turn: Turn, numbers: Sequence[object], what: str, *, wishes: bool = False) -> list[str]:
         """What the numbers stand for: matters of this look, and things a module returned in it. A wish is one only
@@ -212,7 +223,8 @@ class Endings:
         senders = {("sender", sender) for key in about if (sender := self._sender(turn, key)) is not None}
         if ("sort", sort) in muted or muted & ({("matter", key) for key in about} | senders):
             raise Unfit("they asked not to hear of this: leave it")
-        if all(self._told(turn, key, sort) for key in about):
+        told = [key for key in about if self._told(turn, key, sort)]
+        if len(told) == len(about) or any(of_module(key) is not None for key in told):
             raise Unfit("you told them this before, and nothing has changed: leave it")
         since, letters = on_since(self.conn, turn.person), [its for key in about if (its := of_module(key))]
         if since is not None and self.pictures.clock() - since < FIRST_DAY_SECONDS and news is not None:
@@ -242,27 +254,29 @@ class Endings:
         ).fetchone()  # fmt: skip
         return None if row is None else str(row[0])
 
-    def _source(
-        self, turn: Turn, given: str, about: Sequence[str], text: str, hints: tuple[str, ...]
-    ) -> dict[str, Any]:
+    def _source(self, turn: Turn, given: str, about: Sequence[str], text: str) -> dict[str, Any]:
         """Where it comes from, for Core's own line: a site, a module, or nothing when the family has it itself."""
         look, letters = turn.number, [its[0] for key in about if (its := of_module(key))]
         whole, there = given.strip().lower(), self.shown.outside(look)
         hosts, modules = self.shown.hosts(look), there - {WEB}
-        site = bare_host(urlsplit(whole if "://" in whole else f"//{whole}").hostname or "") if whole else ""
-        if site in hosts:
-            source: dict[str, Any] = {"site": site}
-        elif module := next((one for one in modules if whole == one or whole.startswith(f"{one}_")), None):
-            source = {"module": module}
-        elif letters:
-            source = {"module": letters[0]}
-        elif whole in ("", FAMILY) and (not there or (whole and rests(text, self.seen(look, outside=False)))):
-            return {}
+        source: dict[str, Any] = {"module": letters[0]} if letters else {}
+        named = next((one for one in modules if whole == one or whole.startswith(f"{one}_")), None)
+        if whole not in ("", FAMILY) and bare_host(whole) in hosts:
+            source["site"], of = bare_host(whole), {WEB, *letters}
+        elif named is not None:
+            source, of = {"module": letters[0] if letters else named}, {named, *letters}
+        elif whole in ("", FAMILY) and (whole or letters or not there):
+            of = set(letters)
         else:
-            these = ", ".join([*sorted(hosts)[:20], *sorted(modules)])
-            raise Unfit(f"from: name what it rests on: {these}; or {FAMILY}, when nothing in it is from outside")
+            raise Unfit(f"from: name what it rests on: {self._these(hosts, modules)}")
+        if there - of and not rests(text, self.seen(look, of)):  # it was shown, but not by this one
+            raise Unfit(f"from: a day, a time or a number of it is not from there: {self._these(hosts, modules)}")
         self._not_muted(turn.person, source.get("site"))
-        return source | ({"module": letters[0]} if letters else {})
+        return source
+
+    @staticmethod
+    def _these(hosts: Collection[str], modules: Collection[str]) -> str:
+        return f"{', '.join([*sorted(hosts)[:20], *sorted(modules)])}; or {FAMILY}, when nothing in it is from outside"
 
     def _not_muted(self, person: str, site: str | None) -> None:
         muted = "SELECT 1 FROM taste WHERE person_id = ? AND kind = 'sender' AND value = ? AND undone_at IS NULL"

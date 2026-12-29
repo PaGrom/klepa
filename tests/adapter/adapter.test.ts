@@ -1094,11 +1094,12 @@ test("what a look's search found goes to Core before the model reads it (#638)",
       return core.seen.slice(before).map(({ type, run_id, text }) => ({ type, run_id, text }));
     };
     assert.deepEqual(await found("job-1", {}), [{ type: "web_found", run_id: "job-1", text: "Open at 12:30\n" }]);
-    assert.equal(String((await found("job-1", { result: said("x".repeat(70_000)) }))[0]?.text).length, 60_000);
     assert.deepEqual(await found("run-own", {}), []); // a person's own search is nobody's to keep
     assert.deepEqual(await found("job-1", { isError: true }), []);
     assert.deepEqual(await found("job-1", { toolName: "klepa__get" }), []);
     assert.equal(warned.length, 0);
+    assert.deepEqual(await found("job-1", { result: said("x".repeat(200_001)) }), []);
+    assert.equal(warned.pop(), "web_found: too long");
   } finally {
     cleanup();
   }

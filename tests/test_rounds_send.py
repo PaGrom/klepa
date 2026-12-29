@@ -55,6 +55,8 @@ async def test_one_that_cannot_be_sent_stops_nothing(found, monkeypatch):
     await found.end()
     monkeypatch.setattr(found.sending, "line", lambda source: 1 / 0)
     assert found.sending.send_pending() == 0
+    assert state(found)[0] == "waiting"  # it may pass
+    assert found.sending.send_pending() == 0
     assert state(found) == ("dropped", "failed")
     assert sent(found) == []
 

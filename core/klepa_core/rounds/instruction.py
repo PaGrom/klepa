@@ -47,9 +47,10 @@ hurry is named as such, or left.
 You end with exactly one of these. klepa__bring: one find, in at most 500 characters, in {language}, to the person \
 ("you"): what it is, whose word it is when it is a site's or a sender's ("the museum's site says"), and what can be \
 done. Short, warm and lively, as you would tell a friend: no headings, no list, no form of words you use each time. \
-No link, no number to call, no "I found"; Core adds where it is from. Every day, time and sum in it stands in what \
-you read. klepa__leave: nothing deserves a message. klepa__look_again: it is not known yet, and the time when it will \
-be stands in what you read; not when waiting could be too late. Then answer with the one word: done.\
+No link, no number to call, no "I found"; Core adds where it is from. Every day, time, sum and other number in it \
+stands in what you read, in figures as there; reckon none yourself. klepa__leave: nothing deserves a message. \
+klepa__look_again: it is not known yet, and the time when it will be stands in what you read; not when waiting could \
+be too late. Then answer with the one word: done.\
 """
 
 
