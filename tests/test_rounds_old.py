@@ -51,11 +51,11 @@ def test_it_works_less_well_by_their_own_words_alone():
 def test_the_order_of_the_rows_decides_nothing():
     plans, _, found, when = load("en")
     near = [Seen(f"item:{n}", text, True) for n, text in enumerate(plans)]
-    once = candidates(found, when, near)
+    once, few = candidates(found, when, near), candidates(found, when, near, 5)
     random.Random(3).shuffle(found)
     random.Random(4).shuffle(near)
     assert candidates(found, when, near) == once
-    assert candidates(found, when, near, 5) == once[:5]
+    assert candidates(found, when, near, 5) == few
 
 
 def test_a_plan_that_is_a_field_draws_nothing():

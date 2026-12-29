@@ -118,6 +118,11 @@ def _kind_and_words(kept: str) -> tuple[str, str]:
     return (kind, words) if there else ("", kept)
 
 
+def stands_first(one: Remark, when: Mapping[str, str]) -> bool:
+    """It is about somebody's health, or a paper that runs out."""
+    return bool(one.kind_of or _kind_and_words(when.get(one.key, ""))[0])
+
+
 def candidates(
     found: Sequence[Remark],
     when: Mapping[str, str],
@@ -140,7 +145,7 @@ def candidates(
             (math.fsum(math.log(len(found) / often[stem]) for stem in sorted(both)), key) for key, both in free if both
         ]
         score, key = max(fits, default=(-1.0, min((key for key, _ in free), default="")))
-        if key and (one.kind_of or beside[one.key][0]):
+        if key and stands_first(one, when):
             always.append((-score, -one.said_on.toordinal(), one.key, one, key))
         elif fits:
             others.append((-score, 0, one.key, one, key))
