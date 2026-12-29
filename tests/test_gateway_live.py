@@ -5098,7 +5098,8 @@ async def test_a_members_day_becomes_a_note_the_search_finds(stand_args, fake_mo
 
 
 async def test_the_rounds_small_steps_run_on_an_agent_of_their_own(stand_args, fake_model, tmp_path, monkeypatch):
-    """#638, with the rounds switched on: the when-words and the pick are jobs on the agent `rounds`, which signs in as
+    """#638, with the rounds switched on: the when-words, the places and the pick are jobs on the agent
+    `rounds`, which signs in as
     main does, is shown the rounds' tools and no other, and begins each run anew; the look follows. A member's turn is
     shown none of what is the rounds' alone."""
     monkeypatch.setattr(rounds, "ROUNDS", True)
@@ -5115,6 +5116,11 @@ async def test_the_rounds_small_steps_run_on_an_agent_of_their_own(stand_args, f
             if request.tool_results:
                 return fakemodel.Say("done")
             return fakemodel.Call("klepa__pick", {"lines": "1: 1"})
+        if "# Klepa knows where somebody is" in request.system:
+            if request.tool_results:
+                return fakemodel.Say("done")
+            number, day = re.search(r"(\d+)\. \(a plan for \w+ ([\d-]+)\) trip to Lisbon", request.human).groups()
+            return fakemodel.Call("klepa__places", {"lines": f"away: Lisbon, {day} to {day} ({number})"})
         if "# Klepa looks around" in request.system and not request.tool_results:
             return fakemodel.Call("klepa__leave", {"why": "nothing new"})
         return fakemodel.Say("OK")
@@ -5164,6 +5170,7 @@ async def test_the_rounds_small_steps_run_on_an_agent_of_their_own(stand_args, f
         look, after = [r for r in fake_model.requests if "# Klepa looks around" in r.system]
         assert "This look has ended" in after.tool_results[-1]
         assert remark in json.dumps(look.messages)  # what was picked lies in its picture
+        assert "## Away from home\\n- Lisbon: " in json.dumps(look.messages)
         assert "trip to Lisbon" in json.dumps(look.messages)
         assert "concert" not in json.dumps(steps[-1].messages)  # nothing of the run before it
         people = [r for r in fake_model.requests if "HELLO-AGAIN" in json.dumps(r.messages)]
