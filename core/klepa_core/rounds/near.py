@@ -29,7 +29,7 @@ MORE = 1.2  # a bill a fifth above the last one of its sender
 LATELY_DAYS = 14
 HINTS = 8
 _ITEM = re.compile(r"(lp|[pedlfo])(\d+)")
-_EXPIRY = re.compile(r"date:.*(expir|valid until)")
+EXPIRY = re.compile(r"date:.*(expir|valid until)")  # of `fact.field_kind`
 
 
 @dataclass(frozen=True)
@@ -158,7 +158,7 @@ def _expiries(own: Own, person: str, things: Sequence[Near], today: date) -> lis
     found = []
     for row in own.facts(person, "f.field_kind LIKE 'date:%'"):
         name = own.name(row)
-        if name is None or not _EXPIRY.match(str(row["field_kind"])):
+        if name is None or not EXPIRY.match(str(row["field_kind"])):
             continue
         try:
             day = date.fromisoformat(str(row["field_value"]))

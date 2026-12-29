@@ -2,7 +2,8 @@
 
 Everything a person may see of what they and the family once said, however old, is measured against the plans of the
 next weeks: by its own words, and by the words a run wrote beside it on when it would matter. Up to forty go to the
-small step that picks.
+small step that picks. What is about somebody's health, and a paper that runs out, has a place among them whatever words
+the plan uses (#1229): they matter most, and share the fewest words with it.
 """
 
 from __future__ import annotations
@@ -17,15 +18,19 @@ from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from ..daynotes import DayNotes
 from ..locale import common_words, day_glue, little_words, month_words, weekday_words
 from ..originals import stems
-from .near import Near
+from .near import EXPIRY, Near
 from .own import Own, Seen
 
 OLD_DAYS = 7  # what is younger stands in the picture anyway
 MOST = 40
+ALWAYS_MOST = 20  # of the forty, for health and papers that run out: the rest have to have a chance too
+PAPER_DAYS = 365  # how far ahead the end of one counts
+HEALTH, PAPER = "health", "paper"
 AGAIN_DAYS = 30  # before a remark that was told or left beside a plan is laid there again
 _WORD = re.compile(r"\w+")
 
@@ -36,7 +41,8 @@ class Remark:
     ref: str
     text: str
     said_on: date
-    by: str = ""  # the member who said it
+    by: str = ""  # the member who said it; nobody: Core read it in a paper
+    kind_of: str = ""  # HEALTH or PAPER, when Core knows it by itself; else the words beside it may say so
 
     @property
     def key(self) -> str:
@@ -52,8 +58,33 @@ def remarks(own: Own, days: DayNotes, person: str, today: date) -> list[Remark]:
     for row in own.facts(person):
         day = datetime.fromtimestamp(float(row["created_at"]), days.zone).date()
         if day < last and (seen := own.fact(person, row)) is not None and seen.own:
-            found.append(Remark("fact", str(row["key"]), seen.text, day, str(row["created_by"])))
+            ends = PAPER if _ends(row, today) is not None else ""
+            found.append(Remark("fact", str(row["key"]), seen.text, day, str(row["created_by"]), ends))
     return sorted(found, key=lambda one: (one.said_on, one.key))
+
+
+def _ends(row: sqlite3.Row, today: date) -> date | None:
+    """The day on which what this fact is of runs out, when that is within a year."""
+    if not EXPIRY.match(str(row["field_kind"])):
+        return None
+    try:
+        day = date.fromisoformat(str(row["field_value"]))
+    except ValueError:
+        return None
+    return day if today <= day <= today + timedelta(days=PAPER_DAYS) else None
+
+
+def papers(own: Own, person: str, today: date, zone: ZoneInfo) -> list[Remark]:
+    """The papers that run out within a year, as fields: a name Klepa knows and the day. What somebody told of one in
+    their own words is among the `remarks`."""
+    found = []
+    for row in own.facts(person, "f.field_kind LIKE 'date:%'"):
+        day, name = _ends(row, today), own.name(row)
+        seen = None if day is None or name is None else own.fact(person, row)
+        if seen is not None and not seen.own and not seen.kept:
+            said = datetime.fromtimestamp(float(row["created_at"]), zone).date()
+            found.append(Remark("fact", str(row["key"]), f"{name} runs out on {day}", said, kind_of=PAPER))
+    return found
 
 
 # ---- the measure -----------------------------------------------------------------------------------------------------
@@ -75,24 +106,47 @@ def telling(text: str) -> frozenset[str]:
     return frozenset(stem for word in words if not word.isdigit() for stem in stems(word))
 
 
+def named(kind: str, words: str) -> str:
+    """The words beside a remark with the kind it is of, as they are kept; `_kind_and_words` takes them apart."""
+    return f"{kind}: {words}".strip()
+
+
+def _kind_and_words(kept: str) -> tuple[str, str]:
+    kind, there, words = kept.partition(":")  # nothing else in the words has a colon
+    return (kind, words) if there else ("", kept)
+
+
 def candidates(
-    found: Sequence[Remark], when: Mapping[str, str], near: Sequence[Seen], most: int = MOST
+    found: Sequence[Remark],
+    when: Mapping[str, str],
+    near: Sequence[Seen],
+    most: int = MOST,
+    resting: Collection[tuple[str, str]] = frozenset(),
 ) -> list[tuple[Remark, str]]:
     """The remarks that share a word with a plan, each with the plan it fits best; the rarer the word among the remarks,
-    the higher. `when`: the words on when each would matter, by its key."""
-    its = [telling(f"{one.text} {when.get(one.key, '')}") for one in found]
+    the higher. Those on health and on papers that run out need no such word: they have places of their own, the ones
+    that fit by their words first and then the newest. `when`: the words on when each would matter, by its key;
+    `resting`: the pairs of a remark and a plan that are not to come again yet, by their keys."""
+    beside = {one.key: _kind_and_words(when.get(one.key, "")) for one in found}
+    its = [telling(f"{one.text} {beside[one.key][1]}") for one in found]
     often = Counter(stem for words in its for stem in words)
-    plans = [(plan.key, telling(plan.text)) for plan in near if plan.own]
-    scored = []
+    plans = [(plan.key, telling(plan.text) if plan.own else frozenset()) for plan in near if not plan.kept]
+    always, others = [], []
     for one, words in zip(found, its, strict=True):
-        best = max(
-            ((math.fsum(math.log(len(found) / often[stem]) for stem in sorted(words & plan)), key)
-             for key, plan in plans if words & plan),
-            default=None,
-        )  # fmt: skip
-        if best is not None:
-            scored.append((-best[0], one.key, one, best[1]))
-    return [(one, key) for *_, one, key in sorted(scored, key=lambda entry: entry[:2])[:most]]
+        free = [(key, words & plan) for key, plan in plans if (one.key, key) not in resting]
+        fits = [
+            (math.fsum(math.log(len(found) / often[stem]) for stem in sorted(both)), key) for key, both in free if both
+        ]
+        score, key = max(fits, default=(-1.0, min((key for key, _ in free), default="")))
+        if key and (one.kind_of or beside[one.key][0]):
+            always.append((-score, -one.said_on.toordinal(), one.key, one, key))
+        elif fits:
+            others.append((-score, 0, one.key, one, key))
+    always.sort(key=lambda entry: entry[:3])
+    first, rest = always[:ALWAYS_MOST], [entry for entry in always[ALWAYS_MOST:] if entry[0] <= 0]
+    others = sorted([*others, *rest], key=lambda entry: (entry[0], entry[2]))[: max(most - len(first), 0)]
+    chosen = sorted([*first[:most], *others], key=lambda entry: (entry[0], entry[2]))
+    return [(one, key) for *_, one, key in chosen]
 
 
 # ---- what was laid beside a plan before ------------------------------------------------------------------------------
@@ -104,16 +158,18 @@ def plan_sha(plan: Near) -> str:
     return hashlib.sha256(said.encode()).hexdigest()
 
 
+def resting(conn: sqlite3.Connection, person: str, near: Sequence[Near], now: float) -> set[tuple[str, str]]:
+    """The pairs, by their keys, that were told or left in the last weeks, while the plan is as it was."""
+    shas = {plan.seen.key: plan_sha(plan) for plan in near}
+    rows = conn.execute(
+        "SELECT * FROM round_pick WHERE person_id = ? AND state IN ('told', 'left') AND at >= ?",
+        (person, now - AGAIN_DAYS * 86400),
+    )
+    return {(f"{row['kind']}:{row['ref']}", row["plan"]) for row in rows if shas.get(row["plan"]) == row["plan_sha"]}
+
+
 def not_again(
     conn: sqlite3.Connection, person: str, pairs: Collection[tuple[Remark, str]], near: Sequence[Near], now: float
 ) -> list[tuple[Remark, str]]:
-    """Without the pairs that were told or left in the last weeks, while the plan is as it was."""
-    shas = {plan.seen.key: plan_sha(plan) for plan in near}
-    over = {
-        (row["kind"], row["ref"], row["plan"], row["plan_sha"])
-        for row in conn.execute(
-            "SELECT * FROM round_pick WHERE person_id = ? AND state IN ('told', 'left') AND at >= ?",
-            (person, now - AGAIN_DAYS * 86400),
-        )
-    }
-    return [(one, key) for one, key in pairs if (one.kind, one.ref, key, shas.get(key)) not in over]
+    over = resting(conn, person, near, now)
+    return [(one, key) for one, key in pairs if (one.key, key) not in over]

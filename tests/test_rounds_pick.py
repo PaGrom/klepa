@@ -101,6 +101,28 @@ def test_the_when_words_make_a_candidate(table):
     assert "border" not in table.pick.prompt(number)  # they are nobody's words, and are shown to nobody
 
 
+def test_a_paper_that_runs_out_and_an_illness_reach_the_step_whatever_the_plan_says(table):
+    """#1229"""
+    table.plan("book the ferry to Tallinn for May", "2027-01-14")
+    nuts = table.fact("Emil swells up from peanuts", days_ago=60)
+    table.words[f"fact:{nuts}"] = "health: Emil, school"
+    card = table.fact("The card is valid until 2027-06-10", paper=table.paper("card"), about="Card of Vera",
+                      kind="date:expiry", value="2027-06-10")  # fmt: skip
+    number = table.round()
+    assert table.begin() == (number, "owner")
+    text = table.pick.prompt(number)
+    assert "Emil swells up from peanuts" in text
+    assert "health" not in text
+    assert "Card of Vera runs out on 2027-06-10" in text
+    table.pick.note(number, f"1: {table.place(number, 'Card of Vera')}")
+    table.pick.over(number, "ok")
+    assert table.picked(number)[0][0] == "Card of Vera runs out on 2027-06-10"
+    shown = table.pictures.make("owner", old=table.pick.picked(number)).text
+    assert 'o1, for 1: "Card of Vera runs out on 2027-06-10" (from a paper, ' in shown
+    table.keep(card)
+    assert table.picked(number) == []
+
+
 def test_the_same_day_s_second_round_uses_the_first_ones_answer(table):
     trip, _ = lisbon(table)
     first = table.round()

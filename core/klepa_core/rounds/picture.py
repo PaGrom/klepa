@@ -104,7 +104,7 @@ class Pictures:
             _Part("New since the last look", 2, [f"- {line}" for line in news]),
             _Part("Old things that may fit", 4, [
                 f"- {_mark(one.key, 'o')}, for {_mark(plan)}: {self._words(one.text)} "
-                f"({self.names.get(one.by, 'somebody')}, {said_day(one.said_on)})"
+                f"({self.names.get(one.by, 'somebody') if one.by else 'from a paper'}, {said_day(one.said_on)})"
                 for one, plan in old
             ]),
             _Part("Their own words, last seven days", 5, self._notes(person, today)),
