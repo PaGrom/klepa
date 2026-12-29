@@ -129,4 +129,4 @@ bash install.sh --root "$KLEPA_HOME" --build-venv
 ```
 
 The new version gets a venv of its own (`$KLEPA_HOME/venv-<version>`). The `venv` from before stays until the upgrade
-after next. See [the README](../README.md#upgrading).
+after next. See [Upgrading](upgrading.md).

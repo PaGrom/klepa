@@ -21,7 +21,7 @@ cd tests/adapter && npm ci --ignore-scripts && npx tsc -p tsconfig.json && node 
 ```
 
 CI runs the same checks, with tests on macOS and Linux. `uv run pytest` runs the tests on four workers, idle ones
-taking queued tests from busy ones (`-n 4 --dist worksteal`). A debugger needs one process: `uv run pytest -n 0 --pdb`. The live suites need a runtime (see the README): the
+taking queued tests from busy ones (`-n 4 --dist worksteal`). A debugger needs one process: `uv run pytest -n 0 --pdb`. The live suites need a runtime ([below](#the-live-tests)): the
 gateway suite runs on four workers at most and in channel mode only (#442), the readers suite alone (`-n 0`):
 - a change to the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs
   `tests/test_gateway_live.py` before its pull request;
@@ -29,10 +29,21 @@ gateway suite runs on four workers at most and in channel mode only (#442), the 
 - each stage's acceptance runs both, with `tests/test_modules_live.py`, `tests/test_websearch_live.py` and
   `tests/test_exam_live.py` in the gateway suite's call.
 
+### The live tests
+
+The tests against the real gateway run only where `KLEPA_TEST_RUNTIME` names an installed runtime, for example
+`KLEPA_TEST_RUNTIME="$HOME/Library/Application Support/Klepa/openclaw" uv run pytest -n 4 tests/test_gateway_live.py`; `-n 0` runs one at a time. All of them are that file with
+`tests/test_modules_live.py tests/test_websearch_live.py tests/test_exam_live.py` in the same call.
+The tests of the real readers run only where `KLEPA_TEST_PROCESSORS` names a speech model and the programs are
+installed (`uv sync --extra processing`), for example
+`KLEPA_TEST_PROCESSORS=~/.cache/whisper/ggml-large-v3-turbo-q8_0.bin uv run pytest -n 0 tests/test_readers_real.py`.
+The readers suite runs alone (`-n 0`). The tests against the gateway run on four workers at most. The run refuses anything else while either variable is set.
+
 ## How we work
 
 - **Issue first.** One issue, one branch, one pull request. The PR description says `Closes #N`.
 - **Tests first.** Write the failing test, watch it fail, then make it pass. Anything that touches intake, storage or delivery also gets an acceptance test against the fake Telegram (`tests/faketg.py`).
+- **The README stays true.** A change that a family notices updates the README's list of what Klepa does in the same pull request, and says there when it is off by default.
 - **Linear history.** Rebase on `main`; pull requests are merged by fast-forward.
 - **Commits.** Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat`, `fix`, `docs`, `test`, `refactor`, `style`, `build`, `ci`, `chore`). The subject is imperative and at most 72 characters; the body explains why.
 
