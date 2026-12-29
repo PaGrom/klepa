@@ -42,7 +42,7 @@ CHANNEL_ONLY = (
     'set host.mode = "channel": Klepa runs only in channel mode, on its own gateway and its own Bot API server. '
     "An install set up before that: under 0.3.65, "
     f"{GENERIC_COMMAND} setup --instance <name> --from botapi writes it and moves "
-    "the family bot; one made by hand: the by-hand steps in docs/configuration.md (README, Upgrading)"
+    "the family bot; one made by hand: the by-hand steps in docs/configuration.md (docs/upgrading.md)"
 )
 # The provider is Anthropic's API, or a ChatGPT account (OpenClaw's Codex login), through the proxy (installer design,
 # section 2). The gateway's settings keep a model id whole, so an OpenAI id may hold dots.

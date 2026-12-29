@@ -71,6 +71,23 @@ flowchart LR
 - **Watchdog.** A tiny launchd job that can only send a fixed alarm.
 - **Maintenance agent** (stage 7). It works in a strict mode, and Core executes its plan from an allow-list.
 
+### A message's way, in short
+
+1. **Journal first.** OpenClaw reads the family bot, and Core's plugin in it hands every message to Core over a signed local socket. Core writes it to the inbound journal before it answers; a message Core missed waits in a file and is handed over again.
+2. **Filtering.** Only messages from configured family members in a private chat are accepted. Everything else is dropped and logged without its text.
+3. **Storing and reading.** Core takes a message's files, records them in `core.db`, copies them into the documents folder next to an HMAC-signed provenance card (the copy verified by SHA-256), and has them read by sandboxed readers: text, transcripts, page images. Then it starts the turn on them.
+4. **The assistant.** The model answers with Core's instruction and Core's tools only. Every tool call is signed, the model provider never sees Telegram ids, usernames or last names, and all the agent host's other traffic goes through an egress proxy that lets only the model provider through, and Brave Search for the people the owner turned web search on for. A [module](modules.md) has a listener of its own and reaches only the hosts the owner saw on its card.
+5. **Answers.** The plugin lets out only what a turn Core admitted wrote, for that turn's chat, with no live links and no record ids. Core sends reminders, buttons and files itself.
+6. **Supervision.** Core starts the gateway itself, lets it have messages only after a start gate (heartbeat, a hook probe, a model probe), and holds or stops it when it goes quiet or stops matching. The service bot tells the owner, with buttons and no model behind them. It is a second bot, or, if setup was told so, a "System" tab in the owner's chat with the family bot.
+
+### Principles
+
+- **Originals are sacred.** Every file is written once and flushed to stable storage. The code never modifies or deletes an original, with one exception: a voice note's audio goes after 30 days, its transcript kept (`[retention]`).
+- **Core decides, OpenClaw talks.** The agent host reads and answers the family bot only while Core's checks stand. Every message goes to Core first, and nothing the model did not write for that chat gets out.
+- **Private where it matters.** A caption such as "just for me" puts a file, or a whole album, into the sender's personal space.
+- **Nothing leaves by accident.** There is no telemetry. Secrets live in 0600 files and never reach databases, logs or error messages.
+- **Crash-safe.** Every message is journaled before Core answers for it, and one that came while Core was away waits in a file. After a restart Core picks up where it stopped, without duplicates.
+
 How OpenClaw and Core share the bot is under [Host interface](#host-interface), what the model may do under [Core's tools](#cores-tools), and what comes when under [Roadmap](#roadmap).
 
 ## Intake
@@ -1246,7 +1263,7 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
 - **One at a time.** A press while `upgrade.lock` is held starts nothing and says an upgrade is running. A press on
   one offer spends the buttons of every other offer. `service uninstall` boots out the upgrade agent first.
 - **Pressed late.** A press for a version that is installed already starts nothing. A press after 14 days only gets
-  "button expired". A version offered once is not offered again, even after a rollback: the Mac command (README:
+  "button expired". A version offered once is not offered again, even after a rollback: the Mac command (upgrading.md:
   Upgrading) is the way then, or the next release.
 
 At the Mac, that Klepa's own `klepa upgrade (--config C | --instance NAME) [--to X]` does the same. It moves an installed Klepa to
@@ -5926,8 +5943,10 @@ A stage is done when its acceptance scenarios pass on the test stand.
 | 3 | Knowledge. 3a: facts with checked quotes and versions, entities, each person's habits learned from their own words, corrections, conflicts, recall, forget with a button for many, the disclosure log. 3b: the archive read for facts in the background. 3c: the old Klepa's knowledge brought over. `make_private` waits (rare). |
 | 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence, the privacy journal's head shown daily, readings, disk and sleep, and the daily full path in the `test` space (**done**), repair step 1 (**done**), fenced delivery (**closed**: rules kept by one sender, a blocked bot shown; leases wait for a second sender), the signed privacy journal and restore from a snapshot, with the gateway's sessions forgotten after it (**done**) (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
 | 5 | Workflows the family teaches by example, with versions, owner approval and rollback: on a document, a pack on request, a yearly summary, names by a pattern (**done**). Auto-run without a press waits. |
+| v3 | OpenClaw as a service: Telegram through OpenClaw's own channel, every message through Core first (channel mode, the only one since #442). **Done.** |
+| Bills | Bills from documents linked to payments, a morning nudge until paid, one month and one week summary in a few sentences: what matters and what kind of time it is, never a list of reminders. **Done.** |
 | 6 | The move from the old Klepa: its reminders, habits, facts and archive, in one evening, with a way back for a week. **Done.** |
-| Modules | Abilities added without a change to Core ([Modules](#modules)). The hub, the owner's card, needs between modules, linking an account, `weather`, `mail`: **done**. Next: a proactive look twice a day, spreadsheets, a catalog. |
+| Modules | Abilities added without a change to Core ([Modules](#modules)). The hub, the owner's card, needs between modules, linking an account, `weather`, `mail`, and Klepa's own [web search](#web-search) and [links](#links): **done**. Next: a proactive look twice a day, spreadsheets, a catalog. |
 | 7 | Maintenance agent. |
 | 8 | Setup and settings dialog for other families. |
 | 9 | Metrics (Prometheus, Grafana). |

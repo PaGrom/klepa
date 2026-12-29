@@ -252,7 +252,7 @@ def test_half_of_the_workers_take_the_tests_with_a_gateway_of_their_own():
 
 
 def test_the_live_suite_is_dealt_from_both_ends_with_the_repos_own_settings(pytestconfig, monkeypatch):
-    """`pytest -n 4 tests/test_gateway_live.py` as the README has it: pyproject.toml chooses worksteal."""
+    """`pytest -n 4 tests/test_gateway_live.py` as CONTRIBUTING.md has it: pyproject.toml chooses worksteal."""
     words = shlex.split(" ".join(pytestconfig.getini("addopts")))
     dist = words[words.index("--dist") + 1]
     config = Mock()

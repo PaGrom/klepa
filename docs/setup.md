@@ -56,7 +56,7 @@ flowchart TD
     B -- yes --> K{"installed already?<br/>(its Core agent exists)"}
     K -- "yes, this version<br/>(asked of the python its agent runs)" --> R
     K -- "yes, newer" --> X2["stops: this installer is older"]
-    K -- "yes, older" --> UP["builds venv-&lt;version&gt; beside the old one,<br/>then klepa_core upgrade (see README: Upgrading)"]
+    K -- "yes, older" --> UP["builds venv-&lt;version&gt; beside the old one,<br/>then klepa_core upgrade (see docs/upgrading.md)"]
     K -- no --> U["uv 0.10.2: downloaded once, checked against its pinned SHA-256<br/>(~/Library/Application Support/Klepa/uv/)"]
     U --> T["klepa-&lt;version&gt;.tar.gz from the release,<br/>checked against the release's SHA256SUMS (or --source FILE)"]
     T --> P["this Klepa's own Python 3.13 and a venv for this version<br/>(~/Library/Application Support/Klepa/family/venv-&lt;version&gt;)"]
@@ -102,7 +102,7 @@ flowchart TD
   start until `klepa setup --instance <name> --from botapi` runs. That one command writes channel mode, builds the own
   server if needed, moves the family bot onto it and starts Core again.
   Run it under 0.3.65: the versions after it refuse such a config, so an upgrade straight past 0.3.65 rolls back
-  ([the README](../README.md#upgrading) has the two steps).
+  ([Upgrading](upgrading.md) has the two steps).
 - The botapi step is required. It first says what the server gives (files up to 2 GB; Telegram's cloud gives a bot
   up to 20 MB) and costs (one build, one more service). It installs what the build lacks, says where the keys come
   from, and asks for the `api_id` and `api_hash` from https://my.telegram.org (the owner's, not the bot's; hidden;
