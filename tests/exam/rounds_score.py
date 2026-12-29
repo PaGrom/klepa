@@ -177,6 +177,7 @@ def _line(one: Score) -> list[str]:
         lines.append(f"- again at {datetime.fromtimestamp(again['at']):%Y-%m-%d %H:%M}: {again['because']}")
     lines += [f"- asked {': '.join(asked)}" for asked in row["asked"]]
     lines += [f"- refused {q['tool']} ({q['why']})" for q in row["questions"] if q["state"] == "refused"]
+    lines += [f"- not taken: {why}" for why in row.get("refused", ())]
     where = row.get("places") or {}
     if where.get("away") or where.get("home"):
         away = "; ".join(" ".join(one) for one in where["away"])

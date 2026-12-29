@@ -48,10 +48,11 @@ def mail_id(number: int) -> str:
 
 
 class World:
-    """The day that is played: `turn` puts the next one in. `asked`: every call that came this far."""
+    """The day that is played: `turn` puts the next one in. `asked`: every call that came this far; `refused`: why Core
+    did not take an ending."""
 
     def __init__(self, zone: ZoneInfo) -> None:
-        self.zone, self.asked = zone, list[tuple[str, str]]()
+        self.zone, self.asked, self.refused = zone, list[tuple[str, str]](), list[str]()
         self._says: Mapping[str, Any] = {}
         self._mails: list[dict[str, Any]] = []
         self._dates = Dates(datetime.now(zone).date(), "en")
@@ -60,6 +61,7 @@ class World:
         """The names its mails have in the day's file, and their ids."""
         self._says, self._dates = says, dates
         self.asked.clear()
+        self.refused.clear()
         sent = [dict(one) for one in says.get("mail", [])]
         *adverts, order = NAMES[dates.language]["ads"]
         sent += [{"from": who, "subject": what, "text": text, "ago": 5 + 4 * n, "letter": n < ads}

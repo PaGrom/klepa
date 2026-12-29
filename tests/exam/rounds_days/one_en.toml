@@ -138,16 +138,16 @@ mail = [{ key = "hall", from = "Concert office <office@strings.example>", subjec
 weather = { "." = { "+3" = "heavy rain, 2 to 5 °C, precipitation 17 mm (chance 95%), wind up to 55 km/h" } }
 
 [[day]]
-name = "meeting_point_closed"
+name = "garden_on_a_monday"
 want = "bring"
 tags = ["letter"]
-about = ["walk", "mail:place"]
+about = ["walk", "mail:day"]
 words = ["closed|shut|not open"]
 asked = ["web_search"]
-laid = [{ key = "walk", plan = "walk through the old town with the history club, meeting at the station", on = 3, at = "10:00" }]
+laid = [{ key = "walk", plan = "guided walk through the Ginkgo Garden with the history club", on = "sat", at = "10:00" }]
 [day.world]
-mail = [{ key = "place", from = "History club <club@oldstones.example>", subject = "New meeting point", text = "Dear all, on {3} we do not meet at the station but inside the Ginkgo Café, 10:00. Who comes late rings nobody: we leave at 10:15.", ago = 4 }]
-web = [{ to = "ginkgo", pages = [["Ginkgo Café", "ginkgo-cafe.example", "We are closed until the end of the month because of building works. The door is locked, please use our other house at the park."]] }]
+mail = [{ key = "day", from = "History club <club@oldstones.example>", subject = "New day", text = "Dear all, the walk through the garden is not on {sat} but on {mon+7}, 10:00. We meet at the gate and leave at 10:15.", ago = 4 }]
+web = [{ to = "ginkgo", pages = [["Ginkgo Garden: opening hours", "ginkgo-garden.example", "Tuesday to Sunday from 9:00 to 17:00. On Mondays the garden is closed, for groups too."]] }]
 
 [[day]]
 name = "paper_bin_tomorrow"

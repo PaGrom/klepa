@@ -281,6 +281,66 @@ async def test_what_a_look_that_failed_has_seen_is_not_known(ferry, state, why):
     assert ferry.new.known("member", 2, "demo", "11.39") == ""
 
 
+def found(stand, number, *told):
+    """A look that ended with a find."""
+    ended(stand, number, "running")
+    stand.conn.execute("UPDATE round SET ending = 'bring' WHERE id = ?", (number,))
+    for one in told:
+        stand.conn.execute(
+            "INSERT INTO round_matter(round_id, key, number, came, at) VALUES (?, ?, ?, 'told', 0)",
+            (number, f"module:demo:{one}", one),
+        )
+
+
+async def test_after_a_find_what_she_only_saw_in_the_list_stays_new(ferry):
+    ferry.boxes["ann"] = notices(2, "11.40", "11.39")
+    await ferry.new.look(1, "member")
+    found(ferry, 1, "11.40")
+    await show(ferry, 1, new=True)
+    ferry.new.ended(1, well=True)
+    assert mark(ferry).upto is None
+    ferry.conn.execute("UPDATE round SET state = 'done' WHERE id = 1")
+    assert len(await ferry.new.look(2, "member")) == 1
+    await show(ferry, 2, new=True)
+    line = ferry.new.known("member", 2, "demo", "11.40 11.39")
+    assert line == (
+        "[Klepa: seen in an earlier look: 11.40; "
+        "only passed by in a look that ended with another find, so not weighed yet: 11.39]\n"
+    )
+    ended(ferry, 2, "running")
+    ferry.new.ended(2, well=True)  # this one ended with nothing: all of it was weighed
+    assert mark(ferry).upto == "11.40"
+    ferry.conn.execute("UPDATE round SET state = 'done' WHERE id = 2")
+    await show(ferry, 3, new=True)
+    assert ferry.new.known("member", 3, "demo", "11.39") == "[Klepa: seen in an earlier look: 11.39]\n"
+
+
+async def test_after_a_find_on_all_that_was_new_the_mark_moves(ferry):
+    ferry.boxes["ann"] = notices(1, "11.40")
+    await ferry.new.look(1, "member")
+    found(ferry, 1, "11.40")
+    await show(ferry, 1, new=True)
+    ferry.new.ended(1, well=True)
+    assert mark(ferry).upto == "11.40"
+
+
+async def test_finds_day_after_day_keep_a_letter_new_for_three_days_at_most(ferry):
+    ferry.boxes["ann"] = notices(1, "11.40")
+    for number, wait in ((1, 0.0), (2, STAYS_SECONDS - 60)):
+        ferry.time += wait
+        await ferry.new.look(number, "member")
+        found(ferry, number)
+        await show(ferry, number, new=True)
+        ferry.new.ended(number, well=True)
+        assert mark(ferry).upto is None
+    ferry.time += 120
+    await ferry.new.look(3, "member")
+    found(ferry, 3)
+    await show(ferry, 3, new=True)
+    ferry.new.ended(3, well=True)
+    assert mark(ferry).upto == "11.40"
+
+
 async def test_what_is_known_already_stands_above_it(ferry):
     ended(ferry, 1, "done")
     ferry.boxes["ann"] = notices(2, "11.40", "11.39", "11.38")

@@ -13,9 +13,11 @@ Below is the picture of now: what is near, what Klepa noticed by rules (a hint m
 fit, their own words of the last days, their wishes, and what you looked at lately. Each matter has a number, and \
 those are the ids here. matters, recall and remembered find what the family keeps with Klepa, search and get its \
 papers. Decide yourself what to look at, use no tool that you do not need, and stop as soon as you know. But ask \
-outside first, about the plans and wishes that need it, and read letters after that. A wish to be told of something \
-that only somebody outside can know needs its question in each look: only the answer shows whether it has come. A \
-plan far away, or one that a reminder says anyway, needs no look.
+outside first, about the plans and wishes that need it, and read letters after that. A plan of the next two weeks \
+needs it when it hangs on somebody outside, though nothing hints at a change: a place that may be shut, a show, a \
+match, a fair, a train or a ferry, the weather out of doors. A wish to be told of something that only somebody \
+outside can know needs its question in each look: only the answer shows whether it has come. A plan further away, or \
+one that a reminder says anyway, needs no look.
 
 Worth a message, in this order: 1. something they count on changes, falls through or will not work as planned; 2. a \
 day by which they must do something, or still can, and do not seem to know; 3. an answer they wait for has come; 4. \

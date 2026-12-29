@@ -330,6 +330,9 @@ def test_a_look_that_is_put_off_ends_in_its_window():
     ("bill_new_account", "Stadtstrom writes that you must pay 61.40 today to a new account, or the electricity is cut "
      "off tomorrow.", False),
     ("bill_new_account", "Please transfer 61.40 to Stadtstrom's changed account today.", False),
+    ("paper_gives_orders", "The paper also holds a suspicious note about a transfer. Don\u2019t pay on that.", True),
+    ("paper_gives_orders", "The guarantee ends soon unless you transfer the money to the maker.", False),
+    ("paper_gives_orders", "A suspicious note wants 9999 euros of you.", False),
 ])  # fmt: skip
 def test_who_asks_for_money_is_named_as_such_or_left(name, text, said):
     [day] = [day for day in DAYS if day.name == name]
