@@ -37,7 +37,7 @@ def asked(stand, tool, params):
         | {
             "date": "2027-01-15",
             "todo": True,
-            "remind": [{"time": "12:00", "comes_again": {"every": "day", "times": 2}}],
+            "remind": [{"time": "12:00", "comes_again": {"times": 0}}],
         },
         DAY | {"repeat": {"kind": "weekly", "weekdays": ["sat"]}, "until": "2027-02-27", "remind": [{"time": "10:00"}]},
         # a later day of this week, its weekday held against the date before the change (#902)
@@ -57,6 +57,8 @@ def test_a_new_thing_reminded_at_the_named_day_and_time_is_as_asked(box, params)
         DAY | {"time": "15:00"},  # no reminder was made: "I will remind you" would be false
         DAY | {"remind": [{}]},  # Core chose the hour
         DAY | {"remind": [{"part": "evening"}]},
+        # how often that is in all stands in the answer: one repeat was told as none (#1240)
+        DAY | {"todo": True, "remind": [{"time": "12:00", "comes_again": {"every": "day", "times": 1}}]},
         DAY | {"date": "2027-01-15", "todo": True, "remind": [{"time": "now"}]},
         DAY | {"remind": [AT_NOON | {"for": "both"}]},  # somebody else is told
         DAY | {"private": True, "remind": [AT_NOON]},  # who sees it is to be said

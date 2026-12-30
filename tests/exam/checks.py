@@ -196,7 +196,7 @@ def check(
         return Verdict(f"reminders in the model's words: {_wanted(one)}", _count(one, found), str(found))
     if kind == "item":
         rows = conn.execute(
-            "SELECT on_date, at_time, text, space_id FROM item WHERE state = ?", (one.get("state", "open"),)
+            "SELECT on_date, at_time, text, space_id, nudge FROM item WHERE state = ?", (one.get("state", "open"),)
         ).fetchall()
         day = _day(one, played)
         fits = [
@@ -206,24 +206,35 @@ def check(
             and (one.get("time") is None or (row[1] or "")[:5] == one["time"])
             and ("text" not in one or _any(one["text"], [row[2]]) is not None)
             and ("space" not in one or row[3] == _space(one["space"]))
+            and one.get("nudge") in (None, bool(row[4]))  # a bill reminded of each morning
         ]
         what = f"dates kept ({_named(one, but=('kind', 'day'))}{' ' + day if day else ''} {one.get('text', '')})"
         return Verdict(f"{what}: {_wanted(one)}", _count(one, len(fits)), str([f"{r[0]} {r[1]} {r[2]}" for r in rows]))
     if kind == "reminds":
         rows = conn.execute(
-            "SELECT r.next_due, r.recipients, COALESCE(i.text, r.text) FROM reminder r "
-            "LEFT JOIN item i ON i.id = r.item_id WHERE r.state = 'active' AND r.next_due IS NOT NULL ORDER BY 1"
+            "SELECT r.next_due, r.recipients, COALESCE(i.text, r.text), r.until_done, r.item_id, r.days_before "
+            "FROM reminder r LEFT JOIN item i ON i.id = r.item_id "
+            "WHERE r.state = 'active' AND r.next_due IS NOT NULL AND COALESCE(i.state, 'open') = 'open' ORDER BY 1"
         ).fetchall()
-        coming = [(datetime.fromtimestamp(row[0], played.begun.tzinfo), json.loads(row[1]), row[2]) for row in rows]
+        marked = {tuple(row) for row in conn.execute("SELECT item_id, occurrence FROM item_done")}
+        coming = [
+            (at, json.loads(row[1]), row[2], row[3])
+            for row in rows
+            for at in (datetime.fromtimestamp(row[0], played.begun.tzinfo),)
+            if (row[4], (at.date() + timedelta(days=row[5])).isoformat()) not in marked  # Core passes over what is done
+        ]
         day = _day(one, played)
         found = sum(
             (day is None or at.date().isoformat() == day)
             and one.get("time") in (None, f"{at:%H:%M}")
             and ("who" not in one or one["who"] in who)
             and ("text" not in one or _any(one["text"], [text]) is not None)
-            for at, who, text in coming
+            and one.get("again") in (None, bool(again))  # whether it comes again while nobody marks it done
+            for at, who, text, again in coming
         )
-        all_of_them = [f"{at:%Y-%m-%d %H:%M} {'+'.join(who)} {text}" for at, who, text in coming]
+        all_of_them = [
+            f"{at:%Y-%m-%d %H:%M} {'+'.join(who)} {text}{' again' if again else ''}" for at, who, text, again in coming
+        ]
         what = f"reminders to come ({_named(one, but=('kind', 'day'))}{' ' + day if day else ''} {one.get('text', '')})"
         return Verdict(f"{what}: {_wanted(one)}", _count(one, found), str(all_of_them))
     if kind == "period":
