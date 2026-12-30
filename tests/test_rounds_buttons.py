@@ -193,6 +193,18 @@ async def test_a_find_goes_with_the_fact_it_told_of(looking):
     assert looking.conn.execute("SELECT words FROM round_question").fetchone()[0] is None
 
 
+async def test_a_plan_that_was_taken_out_takes_the_find_along_within_the_hour(told):
+    told.forgotten.sweep()
+    told.conn.execute("PRAGMA foreign_keys = OFF")
+    told.conn.execute("DELETE FROM item")
+    told.now[0] += 1800
+    told.forgotten.sweep()
+    assert words_left(told)[0] is not None
+    told.now[0] += 1800
+    told.forgotten.sweep()
+    assert words_left(told) == (None, "")
+
+
 async def test_a_find_that_waits_and_is_forgotten_never_goes_out(looking):
     looking.plan("museum with Emil", "2027-01-02", hour="11:00")
     await looking.begin()
@@ -201,6 +213,7 @@ async def test_a_find_that_waits_and_is_forgotten_never_goes_out(looking):
     looking.forgotten.find("owner", "find:1")
     assert looking.sending.send_pending() == 0
     assert looking.texts("find") == []
+    assert not looking.conn.execute("SELECT 1 FROM round_matter WHERE came = 'told'").fetchall()  # nobody was told
 
 
 async def test_words_they_have_forgotten_are_no_wish_any_more(looking):

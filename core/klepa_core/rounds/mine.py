@@ -64,6 +64,8 @@ class Mine:
         if self.read(attempt.rpartition("@")[0]):
             raise ToolRefused(STRANGERS, reason="rounds stranger")
         if does in ("on", "off"):
+            if does == "on" and self.said(person, chat, row_id) is None:  # a button's words, or somebody else's
+                raise ToolRefused("Only their own written word turns it on: ask them.", reason="rounds word")
             return Said(self._turn(person, on=does == "on"))
         if not value:
             raise ToolRefused(f"{does} needs a value", reason="rounds value")

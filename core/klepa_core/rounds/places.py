@@ -107,6 +107,15 @@ class Places:
             for day, key, text, who in sorted([*marked, *lately])
         }
 
+    def _keeps_home(self, person: str) -> bool:
+        """They said where they live and keep it to themselves: no town to ask with, and nothing to ask them for."""
+        for row in self.own.facts(person, "f.field_kind LIKE 'address%'"):
+            if (seen := self.own.fact(person, row)) is not None and seen.kept:
+                return True
+        places = {key for key, words in self.words(person).items() if kind_beside(words) == PLACE}
+        rows = (row for row in self.own.facts(person) if f"fact:{row['key']}" in places)
+        return any((seen := self.own.fact(person, row)) is not None and seen.kept for row in rows)
+
     def _other(self, person: str, by: object) -> str:
         """Who said it, when it was not they."""
         return "" if by == person or by not in self.own.names else one_line(self.own.names[str(by)], 40)
@@ -190,7 +199,7 @@ class Places:
             if one.seen.kept and one.how == "" and one.until is not None and one.until > one.day
         ]
         ordered = sorted(away, key=lambda one: (one.since, one.until, one.town))
-        nothing = not self.town and not any(one.what == "home" for one in said)
+        nothing = not (self.town or any(one.what == "home" for one in said) or self._keeps_home(person))
         last = today + timedelta(days=AHEAD_DAYS)
         return Where(home, tuple(ordered), tuple(sorted(set(unclear))), last, nothing)
 

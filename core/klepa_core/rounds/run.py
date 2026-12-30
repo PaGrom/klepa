@@ -17,10 +17,14 @@ TICK_SECONDS = 30.0
 async def keep(
     clock: Clock, sending: Sending, people: People, forgetting: Forgotten, wake: Callable[[], None], stop: asyncio.Event
 ) -> None:
-    """`wake`: the reader's, whose units the looks are. A find goes first, for no look begins while one waits."""
+    """`wake`: the reader's, whose units the looks are. A find goes first, for no look begins while one waits. What
+    fails in one part keeps nobody from the others; it is tried again at the next tick."""
     while not stop.is_set():
-        people.tell_restored()
-        forgetting.sweep()
+        for part in (people.tell_restored, forgetting.sweep):
+            try:
+                part()
+            except Exception as failed:
+                sending.events.log("rounds_failed", {"part": part.__name__, "error": type(failed).__name__})
         sending.send_pending()
         if await clock.tick():
             wake()

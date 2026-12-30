@@ -115,6 +115,13 @@ def hub(own):
     return hub
 
 
+async def test_when_it_cannot_be_turned_off_they_can_still_say_so_themselves(rounds, monkeypatch):
+    rounds.desk._own_changed("rounds", "on", "owner")
+    monkeypatch.setattr(rounds.desk.entries["rounds"], "take", lambda person: 1 / 0)
+    rounds.desk._own_changed("rounds", "off", "owner")
+    assert rounds.store.builtin_people("rounds") == ["owner"]
+
+
 async def test_a_sentence_of_the_owners_brings_the_card_and_changes_nothing(own, hub):
     assert "modules_card(" in hub.part("owner")
     for _ in range(2):  # the model tries the same message again: one card

@@ -19,6 +19,7 @@ from .buttons import QUESTION, UNDO_SECONDS
 from .still import Still, of_module
 from .store import clear_sent
 
+SWEEP_SECONDS = 3600.0  # what goes without an entry in that journal: a plan that was taken out
 FIND = "find"  # the first part of the outbox's key, and of the id that forgets one
 
 
@@ -28,15 +29,17 @@ class Forgotten:
     ) -> None:
         self.conn, self.still, self.events, self.clock = conn, still, events, clock
         self._swept: int | None = None  # the last entry of the privacy journal that was looked at
+        self._at = 0.0
 
     def sweep(self) -> None:
-        """At each tick; it reads the finds only when somebody has had something forgotten, or keeps it, since."""
+        """At each tick; it reads the finds only when somebody has had something forgotten, or keeps it, since, and once
+        an hour."""
         now = self.clock()
         self.conn.execute(  # a wish that was ended by a button may come back for a day
             "UPDATE round_interest SET words = '' WHERE words != '' AND ended_at < ?", (now - UNDO_SECONDS,)
         )
         last = int(self.conn.execute("SELECT COALESCE(MAX(seq), 0) FROM privacy_journal").fetchone()[0])
-        if last == self._swept:
+        if last == self._swept and now - self._at < SWEEP_SECONDS:
             return
         finds = self.conn.execute("SELECT * FROM find WHERE text IS NOT NULL").fetchall()
         gone = [row for row in finds if self._gone(row, now)]
@@ -53,7 +56,7 @@ class Forgotten:
                 self.conn.execute("UPDATE round_question SET words = NULL WHERE id = ?", (row["id"],))
             for row in waits:
                 self.conn.execute("UPDATE round_again SET questions = '[]' WHERE id = ?", (row["id"],))
-        self._swept = last
+        self._swept, self._at = last, now
         if gone or asked or waits:
             self.events.log("rounds_forgot", {"finds": len(gone), "questions": len(asked) + len(waits)})
 
@@ -120,6 +123,10 @@ class Forgotten:
             "state = CASE state WHEN 'waiting' THEN 'dropped' ELSE state END WHERE id = ?",
             (row["id"],),
         )
+        if row["state"] == "waiting":  # nobody was told
+            self.conn.execute(
+                "UPDATE round_matter SET came = 'looked' WHERE round_id = ? AND came = 'told'", (row["round_id"],)
+            )
         self.conn.execute("UPDATE round_question SET words = NULL WHERE round_id = ?", (row["round_id"],))
         self.conn.execute(
             "UPDATE round_again SET questions = '[]' WHERE person_id = ? AND about = ?",

@@ -98,6 +98,13 @@ async def test_what_is_known_believed_or_unclear_is_not_asked(looking, town):
     assert not may(looking)
 
 
+async def test_a_home_they_keep_to_themselves_is_not_asked_for(looking):
+    looking.plan("barbecue in the garden", "2027-01-02")
+    looking.fact("Tom lives in Potsdam", "I live in Potsdam", space="personal", kind="address", value="Potsdam")
+    await looking.begin()
+    assert not may(looking)
+
+
 async def test_not_when_the_config_says_it(looking):
     looking.plan("barbecue in the garden", "2027-01-02")
     looking.pictures.places.town = "Potsdam"

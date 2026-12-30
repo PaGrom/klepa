@@ -1127,15 +1127,17 @@ class ModuleDesk:
         return text, [row for one in people for row in self._own_button(entry_id, one)]
 
     def _own_change(self, entry_id: str, does: str, person_id: str) -> str:
-        if does == "off":
+        entry, text = self.entries.get(entry_id), None
+        if does == "off":  # what it does ends first: with the words for it gone alone, nobody could stop it any more
+            text = None if entry is None else entry.turned(does, person_id)
             self.store.take_builtin(entry_id, person_id)
         elif over := self._over([], [person_id], entry_id):
             return self._say("module_full", title=self._say(f"module_{entry_id}_title")) + "\n" + self._over_lines(over)
         else:
             self.store.give_builtin(entry_id, person_id)
         self.events.log(f"module_turned_{does}", {"module": entry_id, "person": person_id})
-        if (entry := self.entries.get(entry_id)) is not None:
-            return entry.turned(does, person_id)
+        if entry is not None:
+            return text or entry.turned(does, person_id)
         return self._say(f"module_{entry_id}_{does}", person=self.names[person_id])
 
     # --- its parts ---

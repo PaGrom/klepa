@@ -1,6 +1,8 @@
 """#638: who has the rounds, what each is told of it, and what they set of it in words."""
 
+import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -8,6 +10,7 @@ from helpers import MEMBER, OWNER
 from klepa_core.host.tools import Caller, ToolRefused, _learn_habit, _remember
 from klepa_core.modules.builtin import ROUNDS
 from klepa_core.rounds import store
+from klepa_core.rounds.run import keep
 from rounds_home import at
 from rounds_looking import looking as looking  # the fixture
 
@@ -155,6 +158,36 @@ async def test_off_and_on_again_by_a_word(has):
     assert "at 11:00 and 18:00" in said
     assert "two messages a day" in said
     assert store.on_since(has.conn, "owner") is not None
+
+
+async def test_only_their_own_written_word_turns_it_on(has):
+    await has.asks("off")
+    has.mine.said = lambda *of: None  # a button's words, or a forwarded message
+    assert "own written word" in await refused(has, "on")
+    assert store.on_since(has.conn, "owner") is None
+
+
+async def test_what_a_look_set_after_it_was_turned_off_does_not_come_later(has):
+    await has.asks("off")
+    has.conn.execute("INSERT INTO round_again(person_id, about, set_by, at, because, questions, state, made_at) "
+                     "VALUES ('owner', 'item:1', 'klepa', 1, 'x', '[\"q\"]', 'waiting', 1)")  # fmt: skip
+    await has.asks("on")
+    assert has.conn.execute("SELECT state, questions FROM round_again").fetchone()[:] == ("dropped", "[]")
+
+
+async def test_what_fails_in_one_part_keeps_nobody_from_the_others(has, monkeypatch):
+    done, stop = [], asyncio.Event()
+
+    async def tick():
+        done.append("clock")
+        stop.set()
+        return False
+
+    monkeypatch.setattr(has.of, "tell_restored", lambda: 1 / 0)
+    monkeypatch.setattr(has.forgotten, "sweep", lambda: 1 / 0)
+    monkeypatch.setattr(has.sending, "send_pending", lambda: done.append("send"))
+    await keep(SimpleNamespace(tick=tick), has.sending, has.of, has.forgotten, lambda: None, stop)
+    assert done == ["send", "clock"]
 
 
 async def test_who_was_not_given_it_cannot_turn_it_on(home):

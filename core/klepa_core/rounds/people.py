@@ -125,6 +125,7 @@ class People:
         """Inside a transaction. False: it was on. What their wishes were stands as it was."""
         if on_since(self.conn, person) is not None:
             return False
+        self._forget_waiting(person)  # a look that was on when they turned it off may have left one
         self._pref(person, "on_since = ?, off_why = NULL, told_at = ?", self.clock(), self.clock())
         self.events.log("rounds_on", {"person": person})
         return True
@@ -140,14 +141,17 @@ class People:
         is sent (`send.py`). False: it was off."""
         was = on_since(self.conn, person) is not None
         self._pref(person, "on_since = NULL, off_why = ?", why)
+        self._forget_waiting(person)
+        if was:
+            self.events.log("rounds_off", {"person": person, "why": why})
+        return was
+
+    def _forget_waiting(self, person: str) -> None:
         self.conn.execute(
             "UPDATE round_again SET state = 'dropped', because = '', questions = '[]' "
             "WHERE person_id = ? AND state = 'waiting'",
             (person,),
         )
-        if was:
-            self.events.log("rounds_off", {"person": person, "why": why})
-        return was
 
     def _pref(self, person: str, what: str, *values: object) -> None:
         self.conn.execute("INSERT OR IGNORE INTO round_pref(person_id) VALUES (?)", (person,))
