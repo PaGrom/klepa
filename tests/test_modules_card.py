@@ -293,7 +293,7 @@ async def test_the_model_hears_what_the_card_offers_to_add(linked, hub, monkeypa
     """Asked for one of them next, she said there is none (#1168)."""
     monkeypatch.setattr(desk_module, "SHIPPED", SHIPPED)
     [line] = builtin_lines(MODULES_CARD)
-    assert "for a new one" in line
+    assert "or a new one" in line
     said = await hub.call("owner", "run", "modules_card", '{"which": "all"}', chat_id=OWNER, row_id=7)
     assert "They can add there: Mail, Weather." in said.text
 
