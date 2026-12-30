@@ -142,7 +142,7 @@ async def test_a_plan_made_of_a_paper_tells_it_too(home):
 async def test_whose_a_paper_is_goes_by_the_rules_of_its_lines(home):
     """What was forgotten, or is kept since, is not said, and what was read with it counts no more."""
     mira, oleg = guests(home, ("Passenger: MIRA TESTOVA", {}), ("Beside her sits OLEG TESTOV", {}))
-    await home.placed("away: Vienna, 2027-01-03 (2)")
+    await home.placed("away: Vienna, 2027-01-03 (1, 2)")
     assert told(home)[1]
     home.forget(mira)
     assert told(home) == (None, [])  # not as it was read
