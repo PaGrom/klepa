@@ -194,7 +194,9 @@ EVERYONE = ("both", "all")
 THEIRS_TO_SAY = ". {who}: not changed in their summaries. Only they can say so, by asking you: tell the person"
 LEFT_OUT_TOO = ". It stays out of the summaries that `summaries` says, as the last one of this name there: tell it"
 OWN_ALONE = ". Only the person's own summaries are meant here: nothing is changed in anybody else's"
-SAME_ONE = ". `also_told`: of the same day and still in these summaries; if it is the same thing, call for it too"
+SAME_ONE = (
+    ". `also_told`: of the same matter and day, and still in these summaries; if it is the same thing, call for it too"
+)
 NOT_IN_THIS_CALL = ". Nothing is changed in the summaries: call with its id for that"
 
 
@@ -549,13 +551,13 @@ def _say_whose_summaries(box: ToolBox, caller: Caller, item: int, params: dict[s
 def _still_told_beside(
     box: ToolBox, caller: Caller, item: sqlite3.Row, people: list[str]
 ) -> list[dict[str, Any]]:  # fmt: skip
-    """Open things of the same day that the summaries it was taken out of still tell: one of them may be the same bill
-    once more, made to carry a reminder. Of the others' only what the caller decides, both the thing and the one
+    """Open things of the same matter and day that the summaries it was taken out of still tell: one of them may be the
+    same bill once more, made to carry a reminder. Of the others' only what the caller decides, the thing and what is
     beside it, so nobody's own choice is told."""
     found = []
     for other in box.conn.execute(
-        "SELECT * FROM item WHERE state = 'open' AND on_date = ? AND id != ? ORDER BY id DESC",
-        (item["on_date"], item["id"]),
+        "SELECT * FROM item WHERE state = 'open' AND matter_id = ? AND on_date = ? AND id != ? ORDER BY id DESC",
+        (item["matter_id"], item["on_date"], item["id"]),
     ).fetchall():
         if not matters.item_visible(box.conn, caller.person_id, other):
             continue

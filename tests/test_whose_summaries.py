@@ -293,6 +293,7 @@ def test_a_second_thing_for_the_same_bill_is_named_until_it_is_out_too(box, told
     twin = says(box, OWNER, "remind me", text="Pay for the net by the 20th", date="2027-01-20", remind=[MINE],
                 matter="m1")["id"]  # fmt: skip
     says(box, OWNER, "another day", text="Pay the rent", date="2027-01-21", remind=[MINE], matter="m1")
+    says(box, OWNER, "another thing", text="Dentist", date="2027-01-20", remind=[ALL], matter=f"m{flat(box[0].conn)}")
     out = {"in_summary": False, "summaries_of": "Member"}
     answer = says(box, OWNER, "not in Member's", id=f"i{bill}", **out)
     assert answer["also_told"] == [{"id": twin, "text": "Pay for the net by the 20th", "to": ["Member"]}]

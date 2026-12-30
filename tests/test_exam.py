@@ -412,11 +412,18 @@ def test_whose_summaries_tell_a_thing():
     conn.executescript(
         "ALTER TABLE item ADD COLUMN in_summary INTEGER DEFAULT 1;"
         "CREATE TABLE item_summary (item_id INTEGER, person_id TEXT, told INTEGER);"
-        "INSERT INTO item(id, state, text) VALUES (1, 'open', 'Pay the internet'), (2, 'done', 'Pay the rent');"
+        "ALTER TABLE matter ADD COLUMN id INTEGER;"
+        "INSERT INTO matter(id, space_id) VALUES (1, 'shared');"
+        "INSERT INTO item(id, matter_id, state, text) VALUES (1, 1, 'open', 'Pay the internet'), "
+        "(2, 1, 'done', 'Pay the rent');"
+        # in no thing, and its reminder is for the first alone: the second one's summaries cannot tell it
+        "INSERT INTO item(id, state, text, created_by) VALUES (3, 'open', 'Pay the net', 'first');"
+        "INSERT INTO reminder(item_id, recipients, state) VALUES (3, '[\"first\"]', 'active');"
         "INSERT INTO item_summary VALUES (1, 'second', 0);"
     )
     assert check({"kind": "in_summaries", "who": "first", "text": ["internet"], "count": 1}, chat, conn).ok
     assert check({"kind": "in_summaries", "who": "second", "count": 0}, chat, conn).ok
+    assert check({"kind": "in_summaries", "who": "first", "count": 2}, chat, conn).ok
     assert not check({"kind": "in_summaries", "who": "first", "count": 0}, chat, conn).ok
 
 
