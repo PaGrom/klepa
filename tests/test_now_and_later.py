@@ -161,13 +161,13 @@ def test_both_in_one_call_beside_what_keeps_its_own_times(box, thing, day, befor
     assert [state for ident, state in items(box) if ident != 1 and state == "open"] == []
 
 
-def test_a_to_do_whose_reminders_are_all_told_once_is_over_with_the_last(box):  # noqa: F811
-    """As before: nothing of it waits for a mark."""
+def test_a_to_do_whose_reminders_are_all_told_once_is_still_to_do_after_the_last(box):  # noqa: F811
+    """#1240: it asks once, and it is over when somebody says so."""
     a_thing(box, SAID, TODAY | {"time": "17:00"})
     box[0].conn.execute("UPDATE reminder SET until_done = 0")
     at(box, 2027, 1, 15, 17, 0)
     sent(box, 0)
-    assert items(box)[0] == (1, "done")
+    assert items(box)[0] == (1, "open")
 
 
 def test_once_more_said_to_come_every_hour(box):  # noqa: F811

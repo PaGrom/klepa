@@ -236,8 +236,8 @@ def _given(value: dict[str, Any]) -> dict[str, Any]:
 
 
 def _comes_again(value: object) -> tuple[str, int | None]:
-    """How a reminder comes again, as the model passed it (#200): every hour or day, times or until done. None: the
-    default, hourly three times."""
+    """How a reminder comes again, as the model passed it (#200): every hour or day, times or until done; 0 times is
+    once (#1240). None: the default, hourly three times."""
     if value is None:
         return "hour", MAX_REPEATS
     if not isinstance(value, dict):
@@ -251,14 +251,35 @@ def _comes_again(value: object) -> tuple[str, int | None]:
     times = None if value.get("until_done") is True else _times(value.get("times"))
     if every not in EVERY:
         raise ToolRefused("comes_again: every is hour or day")
-    if times is not None and (not isinstance(times, int) or isinstance(times, bool) or times < 1):
-        raise ToolRefused("comes_again: times is a number from 1, or none for until done")
+    if times is not None and (not isinstance(times, int) or isinstance(times, bool) or times < 0):
+        raise ToolRefused(
+            "comes_again: times counts the repeats after the first time: 0 is once, until_done: true has no end"
+        )
     return str(every), times
+
+
+def _said_to_repeat(entry: Mapping[str, Any]) -> bool:
+    return bool(entry.get("comes_again")) and _comes_again(entry["comes_again"])[1] != 0
 
 
 def _again_as_given(every: str, times: int | None) -> dict[str, Any]:
     """As `plan` takes it, so that what is shown can be named again: with times null it was read as three."""
     return {"every": every} | ({"until_done": True} if times is None else {"times": times})
+
+
+def _again_shown(until_done: object, every: str, times: int | None, todo: object) -> dict[str, Any] | None:
+    """How a reminder comes again, for a view or an answer. A to-do's that comes once says so: with nothing said it was
+    named again as the default (#1240). What just happens is told once anyway."""
+    if until_done:
+        return _again_as_given(every, times)
+    return {"times": 0} if todo else None
+
+
+def _in_all(times: int | None) -> dict[str, str]:
+    """Beside a number of repeats, how often it comes in all: one repeat was taken for none (#1240)."""
+    if times is None:
+        return {}
+    return {"repeats": f"{times} after the first time, {times + 1} times in all, unless done before"}
 
 
 def _times(value: object) -> Any:
@@ -343,7 +364,7 @@ def _waits(conn: sqlite3.Connection, item: int) -> str | None:
     thing (#255 I1), under any reminder of it that still comes (#825). A one-off moved since is over at its old time
     (#257), and so is one for right now of the day it was on (#824); a repeat's day is still to be done."""
     row = conn.execute(
-        "SELECT f.item_occurrence, MAX(r.until_done AND r.state != 'cancelled' "
+        f"SELECT f.item_occurrence, MAX({matters.ASKS} AND r.state != 'cancelled' "
         "AND (json_extract(r.rule, '$.kind') != 'once' OR json_extract(i.rule, '$.kind') != 'once' "
         "OR f.item_occurrence = COALESCE(i.on_date, f.item_occurrence)) "
         "AND (f.version = r.version OR json_extract(r.rule, '$.kind') != 'once') "
@@ -365,13 +386,13 @@ STILL_COMING = (
 TAKEN_OFF = "its reminders were taken off: nothing of it is to come, so never list it; it is there only to be found"
 
 
-def _as_named(reminders: Reminders, row: sqlite3.Row) -> dict[str, Any]:
+def _as_named(reminders: Reminders, row: sqlite3.Row, todo: object) -> dict[str, Any]:
     """A reminder as an entry of `remind` that would set just it."""
     return {
         "days_before": int(row["days_before"]),
         "time": str(row["at_time"]),
         "for": reminders.names(json.loads(row["recipients"])),
-        "comes_again": _again_as_given(row["again_every"], row["again_times"]) if row["until_done"] else None,
+        "comes_again": _again_shown(row["until_done"], row["again_every"], row["again_times"], todo),
     }
 
 
@@ -407,13 +428,14 @@ def item_view(box: ToolBox, caller: Caller, item: sqlite3.Row) -> dict[str, Any]
             on = reminders.goes_on(int(row["id"]))
             if rule.kind != "once" and Rule.from_json(str(row["rule"])).kind == "once":  # from before it repeated
                 still_coming += [] if on is None else [
-                    {"for": reminders.names(on[1]), "next": reminders.moment(on[0]), "was": _as_named(reminders, row)}
+                    {"for": reminders.names(on[1]), "next": reminders.moment(on[0]),
+                     "was": _as_named(reminders, row, item["todo"])}
                 ]  # fmt: skip
                 continue
             due = None if on is None else on[0]
         else:  # as it is sent: not past the item's end (#586, #588), and one the night holds in the morning (#716)
             due = reminders.to_come(row)
-        shown.append(_as_named(reminders, row) | {"next": None if due is None else reminders.moment(due)})
+        shown.append(_as_named(reminders, row, item["todo"]) | {"next": None if due is None else reminders.moment(due)})
     view: dict[str, Any] = {"id": f"i{item['id']}", "text": _told_text(box, caller, item)}
     if view["text"] == NOT_TOLD:
         view["say"] = NO_WORDS
@@ -1015,9 +1037,9 @@ def _entries(
         refused = _lead_refused(rule, day, lead)
         if refused is not None:
             raise ToolRefused(refused)
-        if not todo and raw.get("comes_again") is not None:
-            raise ToolRefused(NOT_TODO)
         every, times = _comes_again(raw.get("comes_again"))
+        if not todo and raw.get("comes_again") is not None and times != 0:
+            raise ToolRefused(NOT_TODO)
         if caller.filing is not None and "time" in raw:  # bills PR 2a: parts of the day only
             raise ToolRefused("a filing sets reminders by part of the day")
         clock = _clock(raw, reminders, caller) or item_clock or _Clock(DEFAULT_TIME, False)
@@ -1054,14 +1076,14 @@ def _entries(
                 at,
                 exact,
                 first_at,
-                todo,
+                todo and times != 0,
                 every,
-                times,
+                MAX_REPEATS if times == 0 else times,  # told once has no number of its own
                 bool(raw.get("night", False)),
                 chosen=shifted and not now,
                 now=now,
                 said_again=raw.get("comes_again") is not None or not todo,
-                comes_again=bool(raw.get("comes_again")),
+                comes_again=_said_to_repeat(raw),
             )
         )
     return entries
@@ -1460,9 +1482,11 @@ def _add(
         _said_by(box, caller, item)
     if not created.comes:
         return {"status": "ended", "reminder": created.id}
+    todo = not beside and box.conn.execute("SELECT todo FROM item WHERE id = ?", (item,)).fetchone()[0]
     answer = {"status": "set", "reminder": created.id, "when": reminders.moment(created.first),
               "for": reminders.names(entry.recipients),
-              "comes_again": _again_as_given(entry.every, entry.times) if entry.until_done else None}  # fmt: skip
+              "comes_again": _again_shown(entry.until_done, entry.every, entry.times, todo)}  # fmt: skip
+    answer |= _in_all(entry.times) if entry.until_done and entry.comes_again else {}
     if created.first == entry.first_at and rule.kind != "once" and not entry.only_soon:  # today, then the rule's
         then = next_occurrence(rule, entry.start, entry.at, reminders.zone, reminders.zone_now(), entry.days_before)
         answer |= {} if then is None else {"then": reminders.moment(then)}
@@ -1617,7 +1641,10 @@ def _kind(params: dict[str, Any]) -> str | None:
 
 
 NUDGED = "two days before, then every morning until paid"
-NUDGE_REMIND = "this bill is reminded every morning until paid; to change that, say so"
+NUDGE_REMIND = (
+    "this bill is reminded every morning until paid; only if they want that no more: nudge: false with remind, in one "
+    "call"
+)
 
 
 def _bill_check(params: dict[str, Any], rule: Rule, kind: str, nudged: bool) -> None:
@@ -1627,7 +1654,7 @@ def _bill_check(params: dict[str, Any], rule: Rule, kind: str, nudged: bool) -> 
         raise ToolRefused("nudge: a repeating due item only")
     if "period" in params and not repeating_due:
         raise ToolRefused("period: a repeating due item only")
-    if (nudged or params.get("nudge")) and params.get("remind"):
+    if params.get("nudge", nudged) and params.get("remind"):  # its morning line goes with this very call (#1240)
         raise ToolRefused(NUDGE_REMIND)
 
 
@@ -1963,7 +1990,7 @@ def _planned(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                         "item": item_view(box, caller, once_more), "say": SAME_TIME}  # fmt: skip
     if once_more is not None:
         entries = _one_now_each(entries)
-    again = any(raw.get("comes_again") for raw in params.get("remind", [])) if now_only else any(
+    again = any(_said_to_repeat(raw) for raw in params.get("remind", [])) if now_only else any(
         entry.now and entry.comes_again for entry in entries)  # fmt: skip
     told_once = once_more is not None and not again
     if once_more is not None:  # #800: beside the thing, whose reminders stay
@@ -2398,7 +2425,8 @@ def _which_hour(box: ToolBox, caller: Caller, row: sqlite3.Row, there: Sequence[
         at, whom = str(one["at_time"]), json.loads(one["recipients"])
         entry: dict[str, Any] = {"days_before": int(one["days_before"])} if one["days_before"] else {}
         entry |= {"time": at} if one["exact"] or at not in parts else {"part": parts[at]}
-        again = {"comes_again": _again_as_given(one["again_every"], one["again_times"])} if one["until_done"] else {}
+        shown = _again_shown(one["until_done"], one["again_every"], one["again_times"], row["todo"])
+        again = {} if shown is None else {"comes_again": shown}
         if set(whom) == everyone and len(everyone) > 1:
             named.append(entry | {"for": "both"} | again)
         else:
@@ -2474,7 +2502,7 @@ def _days_of(box: ToolBox, item: int) -> dict[str, Any]:
     """The days an item stands on, its repeat, the days its open bills are due, and when each person hears of it next
     and how that comes again."""
     reminders = _reminders(box)
-    row = box.conn.execute("SELECT on_date, end_date, rule FROM item WHERE id = ?", (item,)).fetchone()
+    row = box.conn.execute("SELECT on_date, end_date, rule, todo FROM item WHERE id = ?", (item,)).fetchone()
     if row is None:  # `_change` says so
         return {}
     rule = Rule.from_json(row["rule"]) if row["rule"] else Rule("once")
@@ -2490,8 +2518,8 @@ def _days_of(box: ToolBox, item: int) -> dict[str, Any]:
             continue
         for who in reminders.names(json.loads(reminder["recipients"])):
             days.setdefault(f"reminders of {who}", []).append(str(reminders.moment(moment)["date"]))
-            if reminder["until_done"]:
-                comes = _again_as_given(reminder["again_every"], reminder["again_times"])
+            comes = _again_shown(reminder["until_done"], reminder["again_every"], reminder["again_times"], row["todo"])
+            if comes is not None:
                 days.setdefault(f"{_HOW_AGAIN}{who}", []).append(comes)
     return days
 
@@ -2639,8 +2667,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             only = _nobody_else_reminds([*(entry for _, entry in moves), *alone],
                                         json.loads(reminder["recipients"]), at_its)  # fmt: skip
             if only and "remind" not in params:
+                repeats = todo and bool(reminder["until_done"] or not row["todo"])  # told once, it is so there (#1240)
                 instead = _at_the_things_time(reminders, caller, text, rule, day, item_clock, reminder, only,
-                                              bool(params.get("night", False)), todo, until)  # fmt: skip
+                                              bool(params.get("night", False)), repeats, until)  # fmt: skip
                 alone += instead
                 alone_of += [(reminder, entry) for entry in instead]
             continue
@@ -2990,7 +3019,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             again = {"status": "comes again", "reminder": int(reminder["id"]),
                      "when": reminders.moment(goes_on[0]), "for": reminders.names(goes_on[1])}  # fmt: skip
             offer = int(reminder["id"]) in earlier and wanted is None and new_rule is not None
-            as_it_was = {"say": STILL_TODAY, "was": _as_named(reminders, reminder)}
+            as_it_was = {"say": STILL_TODAY, "was": _as_named(reminders, reminder, todo)}
             answers.append(again | as_it_was if offer else again)
     kept_out: list[str] = []
     if caller.filing is None:  # a filing's change is told by its own notice
@@ -3047,7 +3076,7 @@ def _nobody_else_reminds(
 
 def _at_the_things_time(
     reminders: Reminders, caller: Caller, text: str, rule: Rule, day: date, clock: _Clock | None, was: sqlite3.Row,
-    people: list[str], night: bool, todo: bool, until: date | None,
+    people: list[str], night: bool, again: bool, until: date | None,
 ) -> list[_Entry]:  # fmt: skip
     """A thing only a "now" reminded of, moved: it is reminded of at its new time (#824). One of another day was never
     asked for at the thing's hour, so it stops no move: none for an hour that is past or at night."""
@@ -3056,7 +3085,7 @@ def _at_the_things_time(
         start, at, exact, first_at = _first(reminders, rule, day, 0, asked.at, asked.exact, int(was["item_id"]), own)
         if asked.now and day == reminders.zone_now().date():
             first_at = _right_now(reminders, rule, day, 0)
-        entry = _Entry(0, people, start, at, exact, first_at, todo, str(was["again_every"]), was["again_times"], night,
+        entry = _Entry(0, people, start, at, exact, first_at, again, str(was["again_every"]), was["again_times"], night,
                        allowed=True)  # fmt: skip
         _checked(reminders, caller, text, rule, entry, until)
     except ToolRefused:
@@ -3101,8 +3130,10 @@ def _cadence(
     applies = {"now": "now: the last one comes again", "stopped": "now: it comes no more"}.get(
         meaning, "from its next time"
     )
-    again = None if every == "never" else _again_as_given(every, times)
-    return {"status": "changed", "reminder": int(reminder["id"]), "comes_again": again, "applies": applies}
+    todo = reminders.conn.execute("SELECT todo FROM item WHERE id = ?", (reminder["item_id"],)).fetchone()[0]
+    again = _again_shown(every != "never", every, times, todo)
+    answer = {"status": "changed", "reminder": int(reminder["id"]), "comes_again": again, "applies": applies}
+    return answer | (_in_all(times) if every != "never" else {})
 
 
 def _actor(caller: Caller, reminder: sqlite3.Row) -> str:
@@ -3182,9 +3213,9 @@ COMES_AGAIN: dict[str, Any] = {
         "until_done": {"type": "boolean"},
     },
     "additionalProperties": False,
-    "description": "While not done, a todo comes again: times 3 if left out, or until_done: true. "
-    "Choose by the person's reminding habit and urgency (the oven: hourly; a bill: daily); none fits: ask once with "
-    "offer_answers, then learn_habit the answer",
+    "description": "While not done, a todo comes again: times more (0: once, 3 if left out) or until_done: true. "
+    "Choose by their reminding habit and urgency (the oven: hourly; a bill: daily); none fits: ask once with "
+    "offer_answers, then learn_habit it",
 }
 PART_FIELD: dict[str, Any] = {"type": "string", "enum": ["morning", "day", "evening"]}
 REMIND_ENTRY: dict[str, Any] = {
