@@ -31,23 +31,17 @@ def table(settings, on):
     return ref.table(replace(settings[0], rounds=on), settings[1])
 
 
-def test_it_is_off():
-    assert rounds.ROUNDS is False
-
-
-def test_the_settings_follow_the_switch(cfg, monkeypatch):
-    assert ref.settings_of(cfg).rounds is False
-    monkeypatch.setattr(rounds, "ROUNDS", True)
+def test_the_agent_is_there_whoever_has_the_rounds(cfg):
     assert ref.settings_of(cfg).rounds is True
 
 
-def test_off_there_is_no_agent_and_no_tool_of_theirs(settings):
+def test_without_there_is_no_agent_and_no_tool_of_theirs(settings):
     off = table(settings, False)
     assert ROUNDS_AGENT not in off["agents.entries"]
     assert not [name for name in off["tools.alsoAllow"] if name.removeprefix("klepa__") in rounds.TOOLS]
 
 
-def test_on_their_agent_has_their_tools_alone_and_every_other_agent_what_it_had(settings):
+def test_their_agent_has_their_tools_alone_and_every_other_agent_what_it_had(settings):
     off, on = table(settings, False), table(settings, True)
     entry = on["agents.entries"].pop(ROUNDS_AGENT)
     assert on["agents.entries"] == off["agents.entries"]  # to the byte: who is not of it sees nothing of it

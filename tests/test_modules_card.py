@@ -276,8 +276,7 @@ def hub(linked):
 
 
 async def test_asked_what_modules_there_are_klepa_sends_the_card(linked, hub):
-    assert "modules_card(which: all|links|search)" in hub.part("owner")
-    assert "Only a press changes it." in hub.part("owner")
+    assert "modules_card(which: all|links|rounds|search)" in hub.part("owner")
     assert "modules_card" not in hub.part("member")
     assert "\u2026" not in "".join(builtin_lines(MODULES_CARD))  # the whole sentence reaches the model
     for _ in range(2):  # the model tries the same message again: one card
@@ -311,7 +310,7 @@ async def test_the_model_hears_what_the_card_offers_to_add(linked, hub, monkeypa
     """Asked for one of them next, she said there is none (#1168)."""
     monkeypatch.setattr(desk_module, "SHIPPED", SHIPPED)
     [line] = builtin_lines(MODULES_CARD)
-    assert "for a new one" in line
+    assert "or a new one" in line
     said = await hub.call("owner", "run", "modules_card", '{"which": "all"}', chat_id=OWNER, row_id=7)
     assert "They can add there: Mail, Weather." in said.text
 

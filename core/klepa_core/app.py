@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db, filing, keeping, next_value, periods, restore, retention, rounds, searchsetup, upgrade_job
+from . import botapi, db, filing, keeping, next_value, periods, restore, retention, searchsetup, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
@@ -55,6 +55,7 @@ from .host.jobs import JobLauncher
 from .host.ledger import Ledger
 from .host.limits import LimitWords
 from .host.masks import Masks
+from .host.matter_tools import read_a_stranger
 from .host.messages import OwnMessages
 from .host.peek import ServicePeek
 from .host.peers import Peers
@@ -82,7 +83,7 @@ from .links.desk import forget_old as forget_old_looks
 from .links.reader import LinkReader
 from .modules import keeper, link, mailserver
 from .modules.bills import Bills
-from .modules.builtin import LINKS
+from .modules.builtin import LINKS, ROUNDS
 from .modules.desk import ModuleDesk, forbidden_hosts
 from .modules.hub import ModuleHub
 from .modules.link import Linking
@@ -104,10 +105,13 @@ from .rounds.around import Arounds
 from .rounds.box import Box, known_addresses, known_people
 from .rounds.clean import Clean
 from .rounds.clock import LIMIT_CALL_SECONDS, Clock, Limit
+from .rounds.forget import Forgotten
 from .rounds.look import Look
 from .rounds.mark import Marks
+from .rounds.mine import Mine
 from .rounds.new import New
 from .rounds.own import Own
+from .rounds.people import People as RoundsPeople
 from .rounds.pick import Picking
 from .rounds.picture import Pictures as RoundPictures
 from .rounds.run import keep
@@ -773,6 +777,7 @@ def _modules(
     session: aiohttp.ClientSession | None = None,
     readers: Readers | None = None,
     search: SearchSetup | None = None,
+    rounds_of: RoundsParts | None = None,
 ) -> list[tuple[str, Loop]]:
     """#635: the modules the owner installed, for the people who have them; and the desk where the owner allows one."""
     store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
@@ -790,6 +795,10 @@ def _modules(
     steps = None if host.reader is None else host.reader.steps
     if steps is not None and steps.look is not None:  # #638: a look has the modules its person linked
         steps.look.join(hub, New(conn, hub, hub.zone))
+    if rounds_of is not None:
+        hub.builtins[f"{ROUNDS.id}_mine"] = rounds_of.mine.ask
+        if attachments is not None:
+            attachments.rounds_pressed, attachments.find_pressed = rounds_of.people.pressed, rounds_of.pressed
     if outbox.api is not None and host.adapter.intake is not None:
         hub.linking = Linking(
             store,
@@ -819,6 +828,8 @@ def _modules(
         desk.on_drop, bot.on_module = hub.drop, desk.pressed
         if f"{LINKS.id}_look" in hub.builtins:  # Core reads links here: there is something to give (#1112)
             bot.on_own = desk.own_pressed
+            if rounds_of is not None:
+                desk.entries[ROUNDS.id] = rounds_of.people
         bot.on_modules = desk.list_pressed
         if search is not None:  # #1238: the budget counts who will have it after the restart too
             search.over, desk.searchers = desk.over_with_search, search.wanted
@@ -886,6 +897,22 @@ def _nobody_talks(
     return found is None
 
 
+def _own_words(cfg: Config, conn: sqlite3.Connection, host: HostParts) -> Callable[[str, int, int], str | None]:
+    """What a person surely wrote themselves in the message that a turn answers."""
+    messages = host.tools.messages
+    ids = {member.person_id: member.telegram_id for member in cfg.members}
+
+    def said(person: str, chat_id: int, row_id: int) -> str | None:
+        row = conn.execute(
+            "SELECT message_id FROM host_message WHERE id = ? AND chat_id = ?", (row_id, chat_id)
+        ).fetchone()
+        if row is None or messages is None:
+            return None
+        return messages.text(chat_id, int(row["message_id"]), ids[person], strict=True)
+
+    return said
+
+
 def _papers(
     cfg: Config,
     conn: sqlite3.Connection,
@@ -903,17 +930,7 @@ def _papers(
     whose = Whose(conn, outbox, cfg.locale, people, events)
     whose.bills = Bills(whose, jobs, evidence.incoming_dir, ZoneInfo(cfg.timezone))
     attachments.whose_pressed, gatekeeper.on_kept = whose.pressed, whose.closed
-    messages = host.tools.messages
-    ids = {person: telegram_id for telegram_id, person in people.items()}
-
-    def said(person: str, chat_id: int, row_id: int) -> str | None:
-        row = conn.execute(
-            "SELECT message_id FROM host_message WHERE id = ? AND chat_id = ?", (row_id, chat_id)
-        ).fetchone()
-        if row is None or messages is None:
-            return None
-        return messages.text(chat_id, int(row["message_id"]), ids[person], strict=True)
-
+    said = _own_words(cfg, conn, host)
     if keeper.KEEPS and hub.opener is not None:
         hub.builtins["mail_keep"] = keeper.Keeper(hub, hub.opener, evidence, jobs, whose, said).ask
     return [("mail_papers", whose.run)]
@@ -1257,21 +1274,27 @@ def _voice(
     return voice
 
 
-def _rounds_run(host: HostParts | None) -> bool:
-    """#638: switched off for everybody so far. The steps are the reader's units, over the days' notes."""
-    return rounds.ROUNDS and host is not None and host.reader is not None and host.tools.days is not None
+@dataclass
+class RoundsParts:
+    """What of the rounds the owner's card, a person's turn and their presses need (`_modules`)."""
+
+    people: RoundsPeople
+    mine: Mine
+    pressed: Callable[[sqlite3.Row, str | None], bool]
+    loops: list[tuple[str, Loop]]
 
 
 def _rounds(
     cfg: Config, conn: sqlite3.Connection, host: HostParts | None, week: Week, outbox: Outbox, events: EventLog
-) -> list[tuple[str, Loop]]:
+) -> RoundsParts | None:
     """#638: the steps of the rounds, as units of the reader, and the lane of the one that a look waits for. The first
     loop queues the night's runs, the second the rounds, and sends what they found. The modules join it with the hub
-    (`_modules`)."""
+    (`_modules`). All of it is there for everybody, and does nothing for who has not turned it on; none where nobody
+    reads in the background or keeps the days' notes."""
     from .host.round_tools import ROUND_TOOLS
 
-    assert host is not None
-    assert host.reader is not None
+    if host is None or host.reader is None or host.tools.days is None:
+        return None
     zone, gateway, tools = ZoneInfo(cfg.timezone), _own_gateway(cfg), host.tools
     messages, days = tools.messages, tools.days
     assert messages is not None
@@ -1312,22 +1335,33 @@ def _rounds(
     )
     look = Look(picking, Box(tools, pictures, marks), None, clean, events, searches=adapter.searches,
                 searchers=adapter.searchers, wake=reader.wake.set, quiet=cfg.quiet_hours,
-                language=LANGUAGES.get(cfg.locale.code, "English"))  # fmt: skip
+                language=LANGUAGES.get(cfg.locale.code, "English"),
+                web_title=cfg.locale.text("rounds_search"))  # fmt: skip
     clock = Clock(conn, own.members, zone, cfg.quiet_hours, limit.used, events, again=look.again)
-    look.sending = Sending(conn, outbox, cfg.locale, own.members, zone, cfg.quiet_hours, look.still, tools.knowledge,
-                           events)  # fmt: skip
+    look.sending = Sending(conn, outbox, cfg.locale, own.members, zone, cfg.quiet_hours, look.still,
+                           look.town, tools.knowledge, events)  # fmt: skip
     steps = Steps(picking, words, look)
     reader.steps = tools.steps = steps
     tools.tools |= {tool.name: tool for tool in ROUND_TOOLS}
     host.queue.step_text = steps.text
     adapter.turns.is_round, adapter.turns.is_clean = steps.is_step, steps.is_clean
-    going = functools.partial(keep, clock, look.sending, reader.wake.set)
-    return [
+    people_of = RoundsPeople(
+        conn, outbox, cfg.locale, own.members, own.names,
+        next(one.person_id for one in cfg.members if one.role == "owner"), zone, cfg.quiet_hours,
+        events, sees=look.sees,
+    )  # fmt: skip
+    tools.finds = Forgotten(conn, look.still, events)
+    going = functools.partial(keep, clock, look.sending, people_of, tools.finds, reader.wake.set)
+    mine = Mine(
+        people_of, look, _own_words(cfg, conn, host), functools.partial(read_a_stranger, conn), tools.finds.sweep
+    )
+    loops: list[tuple[str, Loop]] = [
         ("when_words", words.run),
         ("rounds", going),
         ("round_clean", clean.run),
         ("round_clean_sessions", clean.run_cleaning),
     ]
+    return RoundsParts(people_of, mine, look.sending.buttons.pressed, loops)
 
 
 def _file_turns(
@@ -1367,7 +1401,7 @@ def _workspaces(
 ) -> Workspaces:
     """#969: every agent's workspace, looked after while the gateway runs."""
     layout, by_chat = reference.layout_of(cfg), turns.agents.by_chat
-    cores = (MAIN, ROUNDS_AGENT) if rounds.ROUNDS else (MAIN,)
+    cores = (MAIN, ROUNDS_AGENT)
     folders = {agent: reference.agent_workspace(layout, agent) for agent in (*cores, *by_chat.values())}
     people = {by_chat[m.telegram_id]: m.name for m in cfg.members if m.telegram_id in by_chat}
     return Workspaces(conn, turns, folders, people, alerts, events)
@@ -2092,7 +2126,7 @@ async def run_service(
                     host.queue.filing_text = lambda unit: filing.filing_text(
                         conn, unit, names, datetime.now(ZoneInfo(cfg.timezone)).date(), ZoneInfo(cfg.timezone)
                     )
-                rounds_loops = _rounds(cfg, conn, host, week, outbox, events) if _rounds_run(host) else []
+                rounds_of = _rounds(cfg, conn, host, week, outbox, events)
                 voice = None
                 if host is not None and host.reader is not None:
                     voice = _voice(cfg, conn, host, reminders, events)  # 2026-12-18: reminders in the model's words
@@ -2139,7 +2173,7 @@ async def run_service(
                     ("reminders", reminders.run),
                     ("slow_sends", slow.run),
                     *([("reminder_voice", voice.run)] if voice is not None else []),
-                    *rounds_loops,
+                    *([] if rounds_of is None else rounds_of.loops),
                     ("week", week.run),
                     ("filing_notices", notices.run),
                     ("bill_nudges", nudges.run),
@@ -2185,6 +2219,7 @@ async def run_service(
                         session=session,
                         readers=None if processing is None else processing.readers,
                         search=search_setup,
+                        rounds_of=rounds_of,
                     )
                     if processing is not None and attachments is not None and host.tools.modules is not None:
                         side_loops += _papers(

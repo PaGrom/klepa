@@ -8,7 +8,7 @@ import re
 import pytest
 
 from helpers import MEMBER, OWNER, Clock, host_peers, issue_waiting, job_of, record, told
-from klepa_core.buttons import DOUBLE_TAP_SECONDS, button_id
+from klepa_core.buttons import DOUBLE_TAP_SECONDS, button_id, callback_data
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.attachments import Attachments
 from klepa_core.gatekeeper.intake import Classified
@@ -1224,3 +1224,22 @@ async def test_a_press_that_lets_many_lines_go_reaches_the_forgetting(setup):
     confirm(conn, key, 781)
     await attachments.press(dataclasses.replace(press_of(conn, key, 781), person_id="owner"))
     assert (told(conn), seen) == ([], [("forget_many:1", "owner")])
+
+
+async def test_a_press_under_what_she_wrote_first_goes_to_the_rounds(setup):
+    """#638: each kind to its own, on its own message, once."""
+    attachments, _, conn, *_ = setup
+    taken = []
+    attachments.find_pressed = lambda row, person: taken.append((row["action"], person)) or True
+    attachments.rounds_pressed = lambda row, person: taken.append((row["action"], person)) or True
+    for number, action in enumerate(("find:1:useful", "rounds:on:owner")):
+        button, key = f"{number}" * 32, f"find:{number}"
+        markup = {"inline_keyboard": [[{"text": "x", "callback_data": callback_data(button)}]]}
+        attachments.outbox.enqueue_text(key, OWNER, "text", reply_markup=markup)
+        conn.execute(
+            "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, 9e12)",
+            (button, action, OWNER, key),
+        )
+        confirm(conn, key, 700 + number)
+        await attachments.press(press_of(conn, key, 700 + number))
+    assert [action for action, _ in taken] == ["find:1:useful", "rounds:on:owner"]

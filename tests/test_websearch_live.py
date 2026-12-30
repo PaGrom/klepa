@@ -15,7 +15,7 @@ import pytest
 
 import fakemodel
 from helpers import MEMBER, OWNER, query, wait_until
-from klepa_core import config, db, matters, rounds
+from klepa_core import config, db, matters
 from klepa_core.app import run_service
 from klepa_core.host import reference
 from klepa_core.host.websearch import REASONS
@@ -193,11 +193,10 @@ async def test_a_search_goes_only_to_brave_until_its_key_is_removed(stand_args, 
 
 
 async def test_what_a_look_of_the_rounds_may_ask(stand_args, fake_model, key, tmp_path, monkeypatch):  # noqa: F811
-    """#638, with the rounds switched on. The plugin counts the model's steps and signs each call with its own: two
+    """#638. The plugin counts the model's steps and signs each call with its own: two
     searches of one step leave, one of the next does not, and then only what a run of its own wrote, word for word. What
     was found reaches Core before the model: a find with a time that stood nowhere is not taken, and the mended one goes
     to the person with Core's line under it."""
-    monkeypatch.setattr(rounds, "ROUNDS", True)
     monkeypatch.setattr("klepa_core.rounds.clock.TALK_SECONDS", 0.0)
     monkeypatch.setattr("klepa_core.rounds.send.in_quiet_hours", lambda *of: False)
     monkeypatch.setattr("klepa_core.rounds.run.TICK_SECONDS", 1.0)

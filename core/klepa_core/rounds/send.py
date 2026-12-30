@@ -21,6 +21,9 @@ from ..knowledge import Knowledge
 from ..locale import Locale
 from ..no_longer import left_of
 from ..recurrence import in_quiet_hours, quiet_end
+from .ask_town import SORT as TOWN
+from .ask_town import AskTown
+from .buttons import FindButtons
 from .clock import enough, talks
 from .endings import KEPT_SECONDS
 from .still import Still
@@ -44,15 +47,17 @@ class Sending:
         zone: ZoneInfo,
         quiet: tuple[time_of_day, time_of_day],
         still: Still,
+        town: AskTown,
         knowledge: Knowledge,
         events: EventLog,
         *,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.conn, self.outbox, self.locale, self.chats = conn, outbox, locale, chats
-        self.zone, self.quiet, self.still, self.knowledge = zone, quiet, still, knowledge
+        self.zone, self.quiet, self.still, self.town, self.knowledge = zone, quiet, still, town, knowledge
         self.events, self.clock = events, clock
         self.hub: ModuleHub | None = None
+        self.buttons = FindButtons(conn, outbox, locale, chats, events, clock=clock)
         self._failed: set[int] = set()
 
     def send_pending(self) -> int:
@@ -106,6 +111,8 @@ class Sending:
         text = str(row["text"] or "")
         if not text or not keys:
             return "gone"
+        if row["sort"] == TOWN and not self.town.may(person):
+            return "known"  # they said it meanwhile, or the other was asked
         found = next((why for key in keys if (why := self.still.against(person, key, made)) is not None), None)
         sent = datetime.fromtimestamp(made, UTC).isoformat()
         if found is None and left_of(self.conn, person, f"{FIND}:{row['id']}", text, sent, now) != text:
@@ -127,7 +134,7 @@ class Sending:
     def _send(self, row: sqlite3.Row, person: str, keys: list[str], now: float) -> None:
         key, source = f"{FIND}:{row['id']}", json.loads(row["source"] or "{}")
         text = "\n\n".join(part for part in (str(row["text"]), self.line(source)) if part)
-        self.outbox.enqueue_text(key, self.chats[person], text)
+        self.buttons.send(key, self.chats[person], text, self.buttons.under(row))
         self.conn.execute(
             "UPDATE find SET state = 'sent', sent_at = ?, outbox_key = ? WHERE id = ?", (now, key, row["id"])
         )
@@ -141,6 +148,11 @@ class Sending:
                 self._disclose(
                     person, key, "fact" if kind == "fact" else "record", ident, self.still.space(person, one)
                 )
+        if row["sort"] == TOWN:  # of the matter itself nothing was told yet
+            self.town.sent()
+            self.conn.execute(
+                "UPDATE round_matter SET came = 'looked' WHERE round_id = ? AND came = 'told'", (row["round_id"],)
+            )
         if source:  # a letter's or a page's words are in it: their next turns are held as after a record
             self._disclose(person, key, "record", key, f"personal:{person}")
 

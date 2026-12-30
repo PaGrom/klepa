@@ -43,6 +43,10 @@ async def test_a_dialogue_is_played_in_both_places_and_the_next_starts_from_noth
         assert first.ok, [one for one in first.tries[0].verdicts if not one.ok]
         asked = len(model.requests)
         assert "NL-4512-77" in json.dumps([request.messages for request in model.requests])
+        [offered] = await played(exam, ["asked_where_they_live_and_not_told"])  # #638: they take it with the button
+        assert offered.ok, [one for one in offered.tries[0].verdicts if not one.ok]
+        assert any("Which town do you live in?" in json.dumps(request.messages) + request.system
+                   for request in model.requests[asked:])  # fmt: skip
         await played(exam, ["comment_before_its_photos"])
         later = json.dumps([[request.system, request.messages] for request in model.requests[asked:]])
         assert "Add this too" in later
@@ -55,15 +59,15 @@ async def test_a_dialogue_is_played_in_both_places_and_the_next_starts_from_noth
     assert len(asked_for) <= exam.budget.total < 40  # no turn of the model is left out of the count
 
 
-async def test_three_days_of_the_looks_are_played_and_a_second_run_plays_none_again(short_dir, monkeypatch):
+async def test_four_days_of_the_looks_are_played_and_a_second_run_plays_none_again(short_dir, monkeypatch):
     """#638: each day is laid into Core's tables, one look goes over it, and what it came to is noted and held against
     the day's marks: a find that Telegram has, a silence, a look put off."""
     monkeypatch.setattr(gateway, "_run", rt._run)
     home, web, lines = Home(short_dir / "home"), rounds_world.Web(), []
     home.make(Path(RUNTIME))
     web.script = rounds_scripted.script
-    days = [replace(day, plays=1) for day in rounds_days_of.load()
-            if day.name in ("picnic_rain", "ads_everywhere", "tickets_on_sale_soon")]  # fmt: skip
+    names = ("picnic_rain", "ads_everywhere", "tickets_on_sale_soon", "nowhere_known_barbecue")
+    days = [replace(day, plays=1) for day in rounds_days_of.load() if day.name in names]
     kept = rounds.Kept(short_dir / "rounds.json")
     reports: list[str] = []
     await web.start()
@@ -79,12 +83,14 @@ async def test_three_days_of_the_looks_are_played_and_a_second_run_plays_none_ag
     assert {name: one.ok for name, one in found.items()} == dict.fromkeys(rows, True), json.dumps(
         [rows, [one.tool_results for one in web.requests]], indent=1
     )
-    assert len(rows) == 3
+    assert len(rows) == 4
+    assert rows["nowhere_known_barbecue"]["find"]["sort"] == "home town"
+    assert rows["nowhere_known_barbecue"]["asked"] == []
     assert rows["picnic_rain"]["find"]["state"] == "sent"
     assert rows["picnic_rain"]["find"]["told"] == ["picnic"]
     assert rows["tickets_on_sale_soon"]["asked"] == [["web_search", "Riverside festival tickets"]]
     assert "Home: Leipzig." in rows["ads_everywhere"]["picture"]
     looks = [one for one in web.requests if "# Klepa looks around" in one.system and not one.tool_results]
-    assert len(looks) == 3  # the second run found nothing left to play
-    assert "3 played, 0 to go" in reports[-1]
+    assert len(looks) == 4  # the second run found nothing left to play
+    assert "4 played, 0 to go" in reports[-1]
     assert home.label not in rt._run(["launchctl", "list"]).stdout

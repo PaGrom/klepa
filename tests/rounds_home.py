@@ -149,6 +149,13 @@ class Home:
             "VALUES ('words:1', ?, 'owner', 'm1', ?, 1, 1)", (words, state),
         )  # fmt: skip
 
+    def wants(self, words="Tell me when the green tiles are back", person="owner"):
+        """A wish of theirs for the looks."""
+        return self.conn.execute(
+            "INSERT INTO round_interest(person_id, words, chat_id, message_id, at) VALUES (?, ?, 1, 1, 1)",
+            (person, words),
+        ).lastrowid
+
     def reminder(self, item, hour, person="owner", before=0):
         self.conn.execute(
             "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, night_ok, "

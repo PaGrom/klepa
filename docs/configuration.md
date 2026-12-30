@@ -111,11 +111,11 @@ Optional (#63). [Architecture](architecture.md#web-search) says what a search ma
 
 ## `[rounds]`
 
-Optional (#638). Klepa's [looking around by herself](architecture.md#the-rounds) is switched off for everybody, and no key here turns it on.
+Optional (#638). Klepa's [looking around by herself](architecture.md#the-rounds) is off for everybody until the owner gives it to somebody in the service chat (Modules, Writing first), and no key here turns it on.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `town` | none | Where the family lives, 40 characters at most. A look around may name it in a question to the web or to a module, for "is the museum open" finds nothing without a town. It need not be set: Klepa goes by what the family told her or its papers say, and for the days of a trip by the town of the trip. What somebody says of their home goes before this line, and this line before a paper. |
+| `town` | none | Where the family lives, 40 characters at most. A look around may name it in a question to the web or to a module, for "is the museum open" finds nothing without a town. It need not be set: Klepa goes by what the family told her or its papers say, and for the days of a trip by the town of the trip. What somebody says of their home goes before this line, and this line before a paper. When nothing says it, she may ask for it once, for the whole family. |
 
 ## `[schedule]`
 

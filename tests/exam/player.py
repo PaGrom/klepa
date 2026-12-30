@@ -11,6 +11,10 @@ from datetime import datetime
 from typing import Any
 
 from klepa_core.db import transaction
+from klepa_core.events import EventLog
+from klepa_core.gatekeeper.outbox import Outbox
+from klepa_core.modules.desk import leave_request
+from klepa_core.rounds.ask_town import SORT as TOWN
 
 from . import papers
 from .budget import Budget
@@ -32,6 +36,9 @@ OWED = (
     "SELECT COUNT(*) FROM host_message WHERE kind IN ('text', 'attachment') AND answered_at IS NULL "
     "AND cancelled_at IS NULL AND missed_at IS NULL AND joined_to IS NULL"
 )
+
+
+ROUNDS = '\n[reader]\nday_notes = ["first", "second"]\n'  # what the looks need of the config
 
 
 def due_now(conn: sqlite3.Connection, now: datetime) -> bool:
@@ -65,6 +72,8 @@ class Player:
         return datetime.now(self.stand.zone)
 
     async def play(self) -> Played:
+        if self.dialogue.rounds:
+            await self._writes_first()
         begun = self._now()
         for number, step in enumerate(self.dialogue.steps):
             if number and step.after is None:
@@ -104,6 +113,41 @@ class Player:
             self.dialogue.language,
             filings,
         )
+
+    async def _writes_first(self) -> None:
+        """The owner, who is the other one here, offers it, and they take it with the button; then Klepa may have asked
+        them where they live."""
+        leave_request(self.stand.cfg.modules_dir, {"action": "on", "module": "rounds", "person": "first"})
+        await self._until("SELECT 1 FROM outbound WHERE idempotency_key LIKE 'rounds:%' AND state = 'CONFIRMED'")
+        label = re.escape(self.stand.cfg.locale.text("rounds_on_button"))
+        offer, button = self._button(self.stand.ids[0], label, answer=False) or (None, None)
+        assert offer is not None
+        assert button is not None
+        self.stand.telegram.press(self.stand.ids[0], offer.message, button["callback_data"])
+        self.lines.append((time.time(), "first", "all", f"[presses «{button['text']}»]"))
+        await self._until("SELECT 1 FROM round_pref WHERE person_id = 'first' AND on_since IS NOT NULL")
+        if self.dialogue.asked is not None:
+            core = sqlite3.connect(self.stand.cfg.core_db_path, timeout=10, isolation_level=None)
+            with closing(core) as conn:
+                conn.row_factory = sqlite3.Row
+                now = time.time()
+                conn.execute("INSERT INTO round(id, person_id, slot, state, ending, queued_at, ended_at) "
+                             "VALUES (1, 'first', 'x', 'done', 'bring', ?, ?)", (now, now))  # fmt: skip
+                conn.execute(
+                    "INSERT INTO find(id, round_id, person_id, about, sort, text, state, made_at, sent_at) "
+                    "VALUES (1, 1, 'first', 'item:0', ?, ?, 'sent', ?, ?)", (TOWN, self.dialogue.asked, now, now),
+                )  # fmt: skip
+                Outbox(conn, None, EventLog(conn)).enqueue_text("find:1", self.stand.ids[0], self.dialogue.asked)
+        await self._until("SELECT NOT EXISTS (SELECT 1 FROM outbound WHERE state != 'CONFIRMED')")
+
+    async def _until(self, sql: str) -> None:
+        until = time.monotonic() + SETTLED_SECONDS * 2
+        while time.monotonic() < until:
+            with self.stand.core() as conn:
+                if (row := conn.execute(sql).fetchone()) is not None and row[0]:
+                    return
+            await asyncio.sleep(0.3)
+        raise LookupError("Klepa was not set to write first")
 
     async def _filed(self) -> None:
         """Until all papers are read and filed. One that never is, is no reason to wait for ever: the checks tell."""
