@@ -194,6 +194,7 @@ EVERYONE = ("both", "all")
 THEIRS_TO_SAY = ". {who}: not changed in their summaries. Only they can say so, by asking you: tell the person"
 LEFT_OUT_TOO = ". It stays out of the summaries that `summaries` says, as the last one of this name there: tell it"
 OWN_ALONE = ". Only the person's own summaries are meant here: nothing is changed in anybody else's"
+SAME_ONE = ". `also_told`: of the same day and still in these summaries; if it is the same thing, call for it too"
 NOT_IN_THIS_CALL = ". Nothing is changed in the summaries: call with its id for that"
 
 
@@ -530,14 +531,43 @@ def _say_whose_summaries(box: ToolBox, caller: Caller, item: int, params: dict[s
     whose, told = _whose(params), bool(params["in_summary"])
     row = box.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
     decides = made or whose_summaries.on_whom(box.conn, row, _owner(box)) == caller.person_id
+    meant = _summaries_meant(box, caller, params)
     left = whose_summaries.say(
-        box.conn, item, caller.person_id, _summaries_meant(box, caller, params), told, box.clock(),
+        box.conn, item, caller.person_id, meant, told, box.clock(),
         everybody=whose in EVERYONE, decides=decides,
     )  # fmt: skip
-    answer = _told_now(box, caller, row, decides)
+    answer, say = _told_now(box, caller, row, decides), ""
     if left:
-        return answer | {"say": THEIRS_TO_SAY.format(who=", ".join(_reminders(box).names(left)))}
-    return answer if decides else answer | {"say": OWN_ALONE}
+        say = THEIRS_TO_SAY.format(who=", ".join(_reminders(box).names(left)))
+    elif not decides:
+        say = OWN_ALONE
+    if not told and (beside := _still_told_beside(box, caller, row, meant if decides else [caller.person_id])):
+        answer, say = answer | {"also_told": beside}, say + SAME_ONE
+    return answer | ({"say": say} if say else {})
+
+
+def _still_told_beside(
+    box: ToolBox, caller: Caller, item: sqlite3.Row, people: list[str]
+) -> list[dict[str, Any]]:  # fmt: skip
+    """Open things of the same day that the summaries it was taken out of still tell: one of them may be the same bill
+    once more, made to carry a reminder. Of the others' only what the caller decides, both the thing and the one
+    beside it, so nobody's own choice is told."""
+    found = []
+    for other in box.conn.execute(
+        "SELECT * FROM item WHERE state = 'open' AND on_date = ? AND id != ? ORDER BY id DESC",
+        (item["on_date"], item["id"]),
+    ).fetchall():
+        if not matters.item_visible(box.conn, caller.person_id, other):
+            continue
+        decides = whose_summaries.on_whom(box.conn, other, _owner(box)) == caller.person_id
+        tell = [
+            who for who in people
+            if (decides or who == caller.person_id) and not whose_summaries.told_to(box.conn, int(item["id"]), who)
+            and matters.item_visible(box.conn, who, other) and whose_summaries.told_to(box.conn, int(other["id"]), who)
+        ]  # fmt: skip
+        if tell:
+            found.append({"id": f"i{other['id']}", "text": str(other["text"]), "to": _reminders(box).names(tell)})
+    return found[:5]
 
 
 def _whose(params: dict[str, Any]) -> str:

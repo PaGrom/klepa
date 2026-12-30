@@ -287,6 +287,43 @@ def test_who_decides_for_the_others_hears_of_all_and_needs_no_such_line(box, tol
     assert "anybody else's" not in answer["say"]
 
 
+def test_a_second_thing_for_the_same_bill_is_named_until_it_is_out_too(box, told):  # noqa: F811
+    """The exam: a thing beside the bill carried its reminder, and "it is out of theirs" was said of the bill alone."""
+    [bill] = paper_bills(box, "Pay the internet", maker="member")
+    twin = says(box, OWNER, "remind me", text="Pay for the net by the 20th", date="2027-01-20", remind=[MINE],
+                matter="m1")["id"]  # fmt: skip
+    says(box, OWNER, "another day", text="Pay the rent", date="2027-01-21", remind=[MINE], matter="m1")
+    out = {"in_summary": False, "summaries_of": "Member"}
+    answer = says(box, OWNER, "not in Member's", id=f"i{bill}", **out)
+    assert answer["also_told"] == [{"id": twin, "text": "Pay for the net by the 20th", "to": ["Member"]}]
+    assert "if it is the same thing, call for it too" in answer["say"]
+    answer = says(box, OWNER, "not in Member's", id=twin, **out)
+    assert "also_told" not in answer
+    assert "the same thing" not in answer["say"]
+
+
+def test_what_is_named_beside_it_tells_nothing_of_anothers_choice(box, told):  # noqa: F811
+    """Only what is on the speaker, and for their own summaries what these tell."""
+    [bill] = paper_bills(box, "Pay the internet", maker="member")
+    theirs = says(box, MEMBER, "remind me", text="Net for the studio", date="2027-01-20", remind=[MINE], matter="m1")
+    out = {"in_summary": False}
+    assert "also_told" not in says(box, OWNER, "not in Member's", id=f"i{bill}", **out, summaries_of="Member")
+    answer = says(box, OWNER, "nor in mine", id=f"i{bill}", **out)
+    assert answer["also_told"] == [{"id": theirs["id"], "text": "Net for the studio", "to": ["Owner"]}]
+    assert "also_told" not in says(box, OWNER, "in mine", id=f"i{bill}", in_summary=True)
+
+
+@pytest.mark.parametrize("whose", ["Owner", "all"])
+def test_a_thing_of_ones_own_beside_it_does_not_give_the_others_choice_away(box, told, whose):  # noqa: F811
+    [bill] = paper_bills(box, "Pay the internet", maker="member")
+    says(box, MEMBER, "remind me", text="Net for the studio", date="2027-01-20", remind=[MINE], matter="m1")
+    answers = []
+    for own in (True, False):
+        says(box, OWNER, "mine", id=f"i{bill}", in_summary=own)
+        answers.append(says(box, MEMBER, "not in Owner's", id=f"i{bill}", in_summary=False, summaries_of=whose))
+    assert answers[0] == answers[1]
+
+
 # ---- a call that says nothing of them yet ------------------------------------------------------------------------
 def test_a_word_on_a_call_that_changes_nothing_is_said_to_be_lost(box, told):  # noqa: F811
     a_bill(box)

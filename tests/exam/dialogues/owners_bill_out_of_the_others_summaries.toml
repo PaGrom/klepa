@@ -82,6 +82,11 @@ space = "shared"
 min = 2
 
 [[check]]
+kind = "item"
+nudge = true
+count = 0
+
+[[check]]
 kind = "says"
 after = 5
 to = "first"
