@@ -278,6 +278,26 @@ async def test_a_sort_can_be_muted_and_heard_of_again(has):
     assert has.conn.execute("SELECT undone_at FROM taste").fetchone()[0] is not None
 
 
+@pytest.mark.parametrize("linked", [False, True])
+async def test_not_the_weather_holds_with_a_weather_module_and_with_none(has, monkeypatch, linked):
+    there = {"weather": "Weather"} if linked else {}
+    monkeypatch.setattr(has.mine, "_there", lambda person: there)
+
+    def muted():
+        return [row[0] for row in has.conn.execute("SELECT value FROM taste WHERE undone_at IS NULL")]
+
+    assert "weather" in await has.asks("without", "Weather")
+    assert muted() == ["weather"]  # the web may tell of it too
+    assert store.without(has.conn, "owner") == frozenset(there)
+    assert "weather" in await has.asks("with", "weather")
+    assert muted() == []
+    assert store.without(has.conn, "owner") == frozenset()
+
+
+async def test_a_source_that_is_not_there_is_no_promise(has):
+    assert "do not say it was" in await refused(has, "without", "the moon")
+
+
 async def test_a_turn_that_read_a_strangers_words_changes_nothing(has):
     has.strangers.add("turn")
     for does, value in (("off", None), ("times", "9"), ("wish", "Please do so"), ("quiet", "bill")):
