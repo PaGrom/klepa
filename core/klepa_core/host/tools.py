@@ -2417,16 +2417,19 @@ def _comes_without(
 
 
 def _forget_find(box: ToolBox, caller: Caller, item: str, *, undo: bool) -> dict[str, Any]:
-    """What she once wrote to them first: her own copies of it, and nobody else's."""
-    if undo:
-        raise ToolRefused("what you wrote first and forgot does not come back: its words are gone")
+    """What she once wrote to them first goes out of use; nothing of it is erased."""
     if (person := _in_own_chat(box, caller)) is None or box.finds is None:
         raise ToolRefused("only in their own chat with you")
     try:
-        box.finds.find(person, item)
+        if undo:
+            box.finds.back(person, item)
+            return {"status": "restored", "item": item}
+        watched = box.finds.find(person, item)
     except Refused as exc:
         raise ToolRefused(str(exc)) from None
-    say = "you keep its words no more; the message itself stays in the chat until they delete it there"
+    say = "you do not come back to it and use it no more; nothing is deleted, the message stays in the chat"
+    if watched:
+        say += "; the wish it was found for stands: ask whether to go on watching for it"
     return {"status": "hidden", "item": item, "say": say}
 
 

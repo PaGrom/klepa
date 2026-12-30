@@ -20,6 +20,7 @@ from ..host.recent import STARTED
 from ..set_before import Unsaid
 from ..week import Week, WeekItem
 from .own import Own, Seen
+from .store import FORGOTTEN
 
 NEAR_DAYS = 30
 EXPIRY_DAYS = 60
@@ -207,8 +208,9 @@ def lately(conn: sqlite3.Connection, person: str, chat: int, now: float, zone: Z
     found: dict[str, Lately] = {}
     for row in conn.execute(
         "SELECT m.key, m.came, m.at FROM round_matter m JOIN round r ON r.id = m.round_id WHERE r.person_id = ? "
-        "AND m.at >= ? AND m.came IN ('told', 'left', 'waiting') ORDER BY m.at",
-        (person, since),
+        "AND m.at >= ? AND m.came IN ('told', 'left', 'waiting') AND NOT (m.came = 'told' AND EXISTS "
+        "(SELECT 1 FROM find f WHERE f.round_id = m.round_id AND f.why = ?)) ORDER BY m.at",
+        (person, since, FORGOTTEN),
     ):
         found.pop(row["key"], None)
         found[row["key"]] = Lately(str(row["key"]), str(row["came"]), datetime.fromtimestamp(row["at"], zone).date())

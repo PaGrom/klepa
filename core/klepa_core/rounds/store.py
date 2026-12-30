@@ -11,6 +11,7 @@ from ..db import transaction
 WORDS_SECONDS = 30 * 86400  # a find's own words, the questions asked, the numbers of what was seen
 ROWS_SECONDS = 60 * 86400
 ENDED = "state IN ('done', 'failed', 'skipped')"
+FORGOTTEN = "forgotten"  # `why` of a find, or of a question that was put outside, that is out of use; nothing is erased
 REFUSED = "refused"  # `round.why` of a look whose find Core refused twice
 
 
@@ -46,15 +47,12 @@ def without(conn: sqlite3.Connection, person: str) -> frozenset[str]:
     return frozenset() if row is None else frozenset(str(one) for one in json.loads(row["without"]))
 
 
-def clear_sent(conn: sqlite3.Connection, which: str, given: tuple[object, ...] = ()) -> None:
-    """Core's own copies of messages: one that has not left yet never does, and of one that has the words go."""
+def withdraw(conn: sqlite3.Connection, which: str, given: tuple[object, ...] = ()) -> None:
+    """What has not left yet never does; what has stays as it is."""
     conn.execute(
         f"UPDATE outbound SET state = 'FAILED', last_error = 'withdrawn' WHERE ({which}) "
         "AND state IN ('PENDING', 'RETRY_WAIT')",
         given,
-    )
-    conn.execute(
-        f"UPDATE outbound SET payload = json_set(payload, '$.text', '') WHERE ({which}) AND state != 'SENDING'", given
     )
 
 
@@ -90,8 +88,8 @@ def after_restore(conn: sqlite3.Connection, now: float) -> None:
         "AND round_id IN (SELECT round_id FROM find WHERE state = 'waiting')"
     )
     conn.execute("UPDATE find SET state = 'dropped', why = 'restore' WHERE state = 'waiting'")
-    conn.execute("UPDATE find SET text = NULL, do = NULL, also = NULL")
-    clear_sent(conn, "idempotency_key LIKE 'find:%' OR idempotency_key LIKE 'find_no:%'")
+    conn.execute("UPDATE find SET text = NULL, do = NULL, also = NULL, why = COALESCE(why, 'restore')")
+    withdraw(conn, "idempotency_key LIKE 'find:%' OR idempotency_key LIKE 'find_no:%'")
     conn.execute("UPDATE round_question SET words = NULL")
     conn.execute("UPDATE round_again SET state = 'dropped' WHERE state = 'waiting'")
     conn.execute("UPDATE round_again SET because = '', questions = '[]'")

@@ -7,6 +7,7 @@ import pytest
 from helpers import MEMBER, OWNER
 from klepa_core.host.recent import Recent
 from klepa_core.host.tools import Caller, ToolRefused, _forget
+from klepa_core.knowledge import Refused
 from klepa_core.rounds import store
 from rounds_home import ZONE
 from rounds_looking import looking as looking  # the fixture
@@ -130,6 +131,9 @@ async def test_nothing_from_a_letters_sender(looking):
 async def test_a_wish_that_was_met_can_be_let_go_and_taken_up_again(looking):
     looking.wants()
     await find(looking, about=["w1"], sort="asked for", interest="w1", text="The green tiles are back.")
+    assert looking.forgotten.find("owner", "find:1")  # the wish stands, and nothing of it is muted
+    assert tastes(looking) == []
+    assert len(store.wishes(looking.conn, "owner")) == 1
     looking.press("Not for me")
     assert looking.texts("find_no")[0][1] == ["Stop watching for this"]
     looking.press("Stop watching for this")
@@ -143,20 +147,54 @@ async def test_a_wish_that_was_met_can_be_let_go_and_taken_up_again(looking):
 
 
 # ---- forgotten -------------------------------------------------------------------------------------------------------
-def words_left(looking):
-    text, out = looking.conn.execute(
-        "SELECT f.text, json_extract(o.payload, '$.text') FROM find f JOIN outbound o ON o.idempotency_key = "
+def out_of_use(looking):
+    """And nothing of it is erased: neither Core's row nor what was sent."""
+    text, out, why = looking.conn.execute(
+        "SELECT f.text, json_extract(o.payload, '$.text'), f.why FROM find f JOIN outbound o ON o.idempotency_key = "
         "'find:' || f.id").fetchone()  # fmt: skip
-    return text, out
+    assert text
+    assert out.startswith(text)
+    return why == "forgotten"
 
 
-def test_a_find_can_be_forgotten_by_itself(told):
-    told.press("Not for me")
-    told.press("Only this")
+async def test_a_find_can_be_forgotten_by_itself(told):
+    told.press("Useful")
+    told.now[0] += 3600
+    picture = await told.begin()
+    assert "useful" in picture
+    assert "told by you" in picture
+    await told.end()
     told.forgotten.find("owner", "find:1")
-    assert words_left(told) == (None, "")
-    assert tastes(told) != []  # what they set stays
-    assert "museum on Saturday" not in "".join(row[0] for row in told.conn.execute("SELECT payload FROM outbound"))
+    assert out_of_use(told)
+    assert tastes(told) == [("matter", f"item:{told.item_id}")]  # she does not come back to it
+    shown = await told.asks("show")
+    assert "find:1" not in shown
+    assert "an earlier matter" not in shown
+    told.now[0] += 3600
+    picture = await told.begin()
+    assert "useful" not in picture  # no later look is told of it
+    assert "not for them: anything about" in picture
+    assert "told by you" not in picture
+    assert "leave it" in str(await told.refused("bring", 2, about=["1"], sort="missing", text=TEXT))
+
+
+def test_what_was_forgotten_by_itself_can_come_back(told):
+    recent = Recent(told.conn, ZONE, clock=told.clock)
+    told.forgotten.find("owner", "find:1")
+    with pytest.raises(Refused, match="no such find"):
+        told.forgotten.back("member", "find:1")
+    told.forgotten.back("owner", "find:1")
+    assert not out_of_use(told)
+    assert tastes(told) == []
+    assert "find:1" in recent.block(OWNER)
+    with pytest.raises(Refused, match="not forgotten"):
+        told.forgotten.back("owner", "find:1")
+    told.forgotten.find("owner", "find:1")
+    told.conn.execute("PRAGMA foreign_keys = OFF")
+    told.conn.execute("DELETE FROM item")
+    with pytest.raises(Refused, match="is gone"):
+        told.forgotten.back("owner", "find:1")
+    assert out_of_use(told)
 
 
 async def test_the_tool_that_forgets_takes_it_from_who_it_was_written_to(told):
@@ -168,9 +206,10 @@ async def test_the_tool_that_forgets_takes_it_from_who_it_was_written_to(told):
         _forget(told.box, caller("member", MEMBER), {"item": "find:1"})
     done = _forget(told.box, caller("owner", OWNER), {"item": "find:1"})
     assert done["status"] == "hidden"
-    assert words_left(told) == (None, "")
-    with pytest.raises(ToolRefused, match="does not come back"):
-        _forget(told.box, caller("owner", OWNER), {"item": "find:1", "undo": True})
+    assert "nothing is deleted" in done["say"]
+    assert out_of_use(told)
+    assert _forget(told.box, caller("owner", OWNER), {"item": "find:1", "undo": True})["status"] == "restored"
+    assert not out_of_use(told)
 
 
 async def test_a_find_goes_with_the_fact_it_told_of(looking):
@@ -186,11 +225,14 @@ async def test_a_find_goes_with_the_fact_it_told_of(looking):
     assert looking.sending.send_pending() == 1
     looking.arrive()
     looking.forgotten.sweep()
-    assert words_left(looking)[0] is not None
+    assert not out_of_use(looking)
+    assert "lake towels" in await looking.asks("show")
     looking.forget(fact)
     looking.forgotten.sweep()
-    assert words_left(looking) == (None, "")
-    assert looking.conn.execute("SELECT words FROM round_question").fetchone()[0] is None
+    assert out_of_use(looking)
+    assert "lake towels" not in await looking.asks("show")
+    assert tuple(looking.conn.execute("SELECT words, why FROM round_question").fetchone()) == (
+        "lake towels", "forgotten")  # fmt: skip
 
 
 async def test_a_plan_that_was_taken_out_takes_the_find_along_within_the_hour(told):
@@ -199,10 +241,10 @@ async def test_a_plan_that_was_taken_out_takes_the_find_along_within_the_hour(to
     told.conn.execute("DELETE FROM item")
     told.now[0] += 1800
     told.forgotten.sweep()
-    assert words_left(told)[0] is not None
+    assert not out_of_use(told)
     told.now[0] += 1800
     told.forgotten.sweep()
-    assert words_left(told) == (None, "")
+    assert out_of_use(told)
 
 
 async def test_a_find_that_waits_and_is_forgotten_never_goes_out(looking):
@@ -211,6 +253,7 @@ async def test_a_find_that_waits_and_is_forgotten_never_goes_out(looking):
     await looking.call("bring", 2, about=["1"], sort="missing", text=TEXT)
     await looking.end()
     looking.forgotten.find("owner", "find:1")
+    assert len(tastes(looking)) == 1
     assert looking.sending.send_pending() == 0
     assert looking.texts("find") == []
     assert not looking.conn.execute("SELECT 1 FROM round_matter WHERE came = 'told'").fetchall()  # nobody was told

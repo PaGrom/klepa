@@ -22,7 +22,7 @@ from ..recurrence import in_quiet_hours
 from .people import People
 from .picture import said_day
 from .sorts import SORTS
-from .store import given, on_since, wishes, without
+from .store import FORGOTTEN, given, on_since, wishes, without
 
 if TYPE_CHECKING:
     from .look import Look
@@ -178,8 +178,9 @@ class Mine:
             mutes: list[tuple[str, str, int | None]] = [("sort", value.casefold(), None)]
         elif value.casefold() == THIS:
             row = self.conn.execute(
-                "SELECT id, round_id FROM find WHERE person_id = ? AND state = 'sent' ORDER BY sent_at DESC LIMIT 1",
-                (person,),
+                "SELECT id, round_id FROM find WHERE person_id = ? AND state = 'sent' AND why IS NOT ? "
+                "ORDER BY sent_at DESC LIMIT 1",
+                (person, FORGOTTEN),
             ).fetchone()
             keys = [] if row is None else told_keys(self.conn, int(row["round_id"]))
             mutes = [("matter", key, int(row["id"])) for key in keys]
@@ -245,8 +246,8 @@ class Mine:
                 f"{one['tool']} “{one['words']}”"
                 for one in self.conn.execute(
                     "SELECT tool, words FROM round_question WHERE round_id = ? AND state = 'asked' "
-                    "AND words IS NOT NULL ORDER BY id",
-                    (row["id"],),
+                    "AND words IS NOT NULL AND why IS NOT ? ORDER BY id",
+                    (row["id"], FORGOTTEN),
                 )
             ]
             ended = {"bring": "found something", "look_again": "will look again later"}.get(
@@ -291,7 +292,8 @@ class Mine:
         """By day and by what it was about, not by its words: those may rest on a stranger's."""
         since = now - timedelta(days=SENT_DAYS).total_seconds()
         rows = self.conn.execute(
-            "SELECT * FROM find WHERE person_id = ? AND state = 'sent' AND sent_at > ? ORDER BY id", (person, since)
+            "SELECT * FROM find WHERE person_id = ? AND state = 'sent' AND why IS NOT ? AND sent_at > ? ORDER BY id",
+            (person, FORGOTTEN, since),
         ).fetchall()
         return [
             f"find:{row['id']}, {said_day(self._time(row['sent_at']).date())}, {row['sort']}, about "

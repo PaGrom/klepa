@@ -1,6 +1,6 @@
-"""What the rounds hold in words goes with what was forgotten (#638): a find's text, wherever Core keeps it, the
-questions that were put outside, and the wishes. A find can be forgotten by itself too. The settings stay: they hold
-numbers, no words.
+"""A find goes out of use with what was forgotten (#638), and so do the questions that were put outside for it: no turn
+and no look is told of them any more. Nothing is erased, neither here nor in the chat. A find can be forgotten by itself
+too; then she does not come back to what it was about. The settings stay.
 """
 
 from __future__ import annotations
@@ -15,9 +15,11 @@ from ..db import transaction
 from ..events import EventLog
 from ..knowledge import Refused, normalize
 from ..no_longer import left_of
+from .ask_town import SORT as TOWN
 from .buttons import QUESTION, UNDO_SECONDS
+from .mine import mute, told_keys
 from .still import Still, of_module
-from .store import clear_sent
+from .store import FORGOTTEN, withdraw
 
 SWEEP_SECONDS = 3600.0  # what goes without an entry in that journal: a plan that was taken out
 FIND = "find"  # the first part of the outbox's key, and of the id that forgets one
@@ -41,21 +43,21 @@ class Forgotten:
         last = int(self.conn.execute("SELECT COALESCE(MAX(seq), 0) FROM privacy_journal").fetchone()[0])
         if last == self._swept and now - self._at < SWEEP_SECONDS:
             return
-        finds = self.conn.execute("SELECT * FROM find WHERE text IS NOT NULL").fetchall()
+        finds = self.conn.execute("SELECT * FROM find WHERE text IS NOT NULL AND why IS NOT ?", (FORGOTTEN,)).fetchall()
         gone = [row for row in finds if self._gone(row, now)]
         asked = [row for row in self._asked() if self._question_gone(row, now)]
         waits = [
             row
-            for row in self.conn.execute("SELECT * FROM round_again WHERE questions != '[]'").fetchall()
+            for row in self.conn.execute("SELECT * FROM round_again WHERE state = 'waiting'").fetchall()
             if not self._there(str(row["person_id"]), str(row["about"]))
         ]
         with transaction(self.conn):
             for row in gone:
-                self._clear(row)
+                self._out(row)
             for row in asked:
-                self.conn.execute("UPDATE round_question SET words = NULL WHERE id = ?", (row["id"],))
+                self.conn.execute("UPDATE round_question SET why = ? WHERE id = ?", (FORGOTTEN, row["id"]))
             for row in waits:
-                self.conn.execute("UPDATE round_again SET questions = '[]' WHERE id = ?", (row["id"],))
+                self.conn.execute("UPDATE round_again SET state = 'dropped' WHERE id = ?", (row["id"],))
         self._swept, self._at = last, now
         if gone or asked or waits:
             self.events.log("rounds_forgot", {"finds": len(gone), "questions": len(asked) + len(waits)})
@@ -82,7 +84,7 @@ class Forgotten:
     def _asked(self) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT q.*, r.person_id FROM round_question q JOIN round r ON r.id = q.round_id "
-            "WHERE q.words IS NOT NULL AND r.state != 'running'"
+            "WHERE q.words IS NOT NULL AND q.state = 'asked' AND q.why IS NULL AND r.state != 'running'"
         ).fetchall()
 
     def _question_gone(self, row: sqlite3.Row, now: float) -> bool:
@@ -93,15 +95,44 @@ class Forgotten:
         return left_of(self.conn, person, f"{FIND}:", words, at, now) != words
 
     # ---- by itself ---------------------------------------------------------------------------------------------------
-    def find(self, person: str, item: str) -> None:
-        """`find:<id>`, as `show` and the turn's prompt name it."""
+    def find(self, person: str, item: str) -> bool:
+        """`find:<id>`, as `show` and the turn's prompt name it. She does not come back to what it was about. True: it
+        was found for a wish of theirs, which she still watches for."""
+        row = self._theirs(person, item)
+        with transaction(self.conn):
+            keys = [] if row["sort"] == TOWN else told_keys(self.conn, int(row["round_id"]))
+            self._out(row)
+            for key in keys:
+                if not key.startswith("wish:"):
+                    mute(self.conn, person, "matter", key, int(row["id"]), self.clock())
+        self.events.log("find_forgotten", {})
+        wish = "SELECT 1 FROM round_interest WHERE id = ? AND ended_at IS NULL"
+        return self.conn.execute(wish, (row["interest_id"],)).fetchone() is not None
+
+    def back(self, person: str, item: str) -> None:
+        """One that they were sent is of use again, and so is what it was about."""
+        row = self._theirs(person, item)
+        if row["why"] != FORGOTTEN or row["state"] != "sent":
+            raise Refused("it is not forgotten, or it was never sent")
+        with transaction(self.conn):
+            self.conn.execute("UPDATE find SET why = NULL WHERE id = ?", (row["id"],))
+            if self._gone(row, self.clock()):
+                raise Refused("what it was about is gone or forgotten itself: that has to come back first")
+            self.conn.execute(
+                "UPDATE round_question SET why = NULL WHERE round_id = ? AND state = 'asked'", (row["round_id"],)
+            )
+            self.conn.execute(
+                "UPDATE taste SET undone_at = ? WHERE find_id = ? AND kind = 'matter' AND undone_at IS NULL",
+                (self.clock(), row["id"]),
+            )
+        self.events.log("find_back", {})
+
+    def _theirs(self, person: str, item: str) -> sqlite3.Row:
         number = item.partition(":")[2]
         row = self.conn.execute("SELECT * FROM find WHERE id = ? AND person_id = ?", (number, person)).fetchone()
         if row is None:
             raise Refused("there is no such find of theirs")
-        with transaction(self.conn):
-            self._clear(row)
-        self.events.log("find_forgotten", {})
+        return row  # type: ignore[no-any-return]
 
     def words(self, person: str, words: str) -> None:
         """Inside a transaction: what they have forgotten by their own words is no wish any more either."""
@@ -115,22 +146,23 @@ class Forgotten:
                     (self.clock(), row["id"]),
                 )
 
-    def _clear(self, row: sqlite3.Row) -> None:
-        """What it was about stays as a number, so that she does not come with the same again."""
+    def _out(self, row: sqlite3.Row) -> None:
+        """Out of use. What it was about stays noted as told, so that she does not come with the same again."""
+        waits = row["state"] == "waiting"
         self.conn.execute(
-            "UPDATE find SET text = NULL, do = NULL, also = NULL, source = NULL, "
-            "why = CASE state WHEN 'waiting' THEN 'forgotten' ELSE why END, "
-            "state = CASE state WHEN 'waiting' THEN 'dropped' ELSE state END WHERE id = ?",
-            (row["id"],),
+            "UPDATE find SET why = ?, state = ? WHERE id = ?",
+            (FORGOTTEN, "dropped" if waits else row["state"], row["id"]),
         )
-        if row["state"] == "waiting":  # nobody was told
+        if waits:  # nobody was told
             self.conn.execute(
                 "UPDATE round_matter SET came = 'looked' WHERE round_id = ? AND came = 'told'", (row["round_id"],)
             )
-        self.conn.execute("UPDATE round_question SET words = NULL WHERE round_id = ?", (row["round_id"],))
         self.conn.execute(
-            "UPDATE round_again SET questions = '[]' WHERE person_id = ? AND about = ?",
+            "UPDATE round_question SET why = ? WHERE round_id = ? AND state = 'asked'", (FORGOTTEN, row["round_id"])
+        )
+        self.conn.execute(
+            "UPDATE round_again SET state = 'dropped' WHERE person_id = ? AND about = ? AND state = 'waiting'",
             (row["person_id"], row["about"]),
         )
-        clear_sent(self.conn, "idempotency_key = ? OR idempotency_key = ? OR idempotency_key LIKE ?",
-                   (f"{FIND}:{row['id']}", f"{QUESTION}:{row['id']}", f"{QUESTION}:{row['id']}:%"))  # fmt: skip
+        withdraw(self.conn, "idempotency_key = ? OR idempotency_key = ? OR idempotency_key LIKE ?",
+                 (f"{FIND}:{row['id']}", f"{QUESTION}:{row['id']}", f"{QUESTION}:{row['id']}:%"))  # fmt: skip
