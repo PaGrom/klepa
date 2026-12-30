@@ -192,7 +192,8 @@ def _by_id(box: ToolBox, wanted: str) -> str | None:
 
 EVERYONE = ("both", "all")
 THEIRS_TO_SAY = ". {who}: not changed in their summaries. Only they can say so, by asking you: tell the person"
-LEFT_OUT_TOO = ". It stays out of these summaries (leave_it_out) as the last one of this name there: say so"
+LEFT_OUT_TOO = ". It stays out of the summaries that `summaries` says, as the last one of this name there: tell it"
+OWN_ALONE = ". Only the person's own summaries are meant here: nothing is changed in anybody else's"
 NOT_IN_THIS_CALL = ". Nothing is changed in the summaries: call with its id for that"
 
 
@@ -512,7 +513,9 @@ def _say_whose_summaries(box: ToolBox, caller: Caller, item: int, params: dict[s
         everybody=whose in EVERYONE, decides=decides,
     )  # fmt: skip
     answer = _told_now(box, caller, row, decides)
-    return answer | ({"say": THEIRS_TO_SAY.format(who=", ".join(_reminders(box).names(left)))} if left else {})
+    if left:
+        return answer | {"say": THEIRS_TO_SAY.format(who=", ".join(_reminders(box).names(left)))}
+    return answer if decides else answer | {"say": OWN_ALONE}
 
 
 def _whose(params: dict[str, Any]) -> str:
@@ -529,8 +532,12 @@ def _summaries_meant(box: ToolBox, caller: Caller, params: dict[str, Any]) -> li
 
 
 def _told_now(box: ToolBox, caller: Caller, item: sqlite3.Row, decides: bool) -> dict[str, Any]:
-    """Whose summaries tell the thing now: of the others only for who may say it for them."""
-    about = [caller.person_id, *(_others_who_see(box, caller, item) if decides else [])]
+    """Whose summaries tell the thing now: of the others only for who may say it for them. To anybody else no lists:
+    one with the person's name alone reads as if the others were out of it."""
+    if not decides:
+        own = whose_summaries.told_to(box.conn, int(item["id"]), caller.person_id)
+        return {"summaries": {"their_own": "tell it" if own else "leave it out"}}
+    about = [caller.person_id, *_others_who_see(box, caller, item)]
     tell = [who for who in about if whose_summaries.told_to(box.conn, int(item["id"]), who)]
     names = _reminders(box).names
     return {"summaries": {"tell_it": names(tell), "leave_it_out": names([who for who in about if who not in tell])}}
@@ -540,7 +547,8 @@ def _kept_as_before(box: ToolBox, caller: Caller, item: int) -> dict[str, Any]:
     """A new thing of a person's that took over the choice of the one before it: they hear who is left out."""
     row = box.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
     now = _told_now(box, caller, row, whose_summaries.on_whom(box.conn, row, _owner(box)) == caller.person_id)
-    return now | {"say": LEFT_OUT_TOO} if now["summaries"]["leave_it_out"] else {}
+    said = now["summaries"]
+    return now | {"say": LEFT_OUT_TOO} if said.get("leave_it_out") or said.get("their_own") == "leave it out" else {}
 
 
 def _matter_view(box: ToolBox, caller: Caller, matter: sqlite3.Row, items_limit: int | None) -> dict[str, Any]:

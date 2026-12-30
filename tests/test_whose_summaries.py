@@ -122,7 +122,7 @@ def test_who_does_not_have_it_to_do_decides_for_themself_alone(box, told, remind
     answer = says(box, MEMBER, "in nobody's summaries", **OUT, summaries_of="all")
     assert (told(), "Owner: not changed" in answer["say"]) == ({"owner"}, True)
     assert rows(box[0].conn, "SELECT in_summary FROM item") == [(1,)]
-    assert answer["summaries"] == {"tell_it": [], "leave_it_out": ["Member"]}  # no word of what others keep
+    assert answer["summaries"] == {"their_own": "leave it out"}  # no word of what others keep
 
 
 def test_with_no_reminder_it_is_theirs_who_planned_it(box, told):  # noqa: F811
@@ -223,6 +223,23 @@ def test_the_answer_does_not_tell_what_another_chose_for_themself(box, told, ask
         answers.append((answer["say"], answer["summaries"]))
     assert answers[0] == answers[1]
     assert "Owner: not changed" in answers[0][0]
+
+
+@pytest.mark.parametrize(("asks", "own"), [(IN, "tell it"), (OUT, "leave it out")])
+def test_a_word_about_ones_own_does_not_read_as_if_the_others_were_done(box, told, asks, own):  # noqa: F811
+    """ "Only in mine", said by one who decides for nobody else: a list with one name alone read as done (the exam)."""
+    a_bill(box, MINE)
+    answer = says(box, MEMBER, "only in mine", **asks)
+    assert answer["summaries"] == {"their_own": own}
+    assert "Only the person's own summaries are meant here: nothing is changed in anybody else's" in answer["say"]
+    assert "owner" in told()
+
+
+def test_who_decides_for_the_others_hears_of_all_and_needs_no_such_line(box, told):  # noqa: F811
+    a_bill(box, MINE)
+    answer = says(box, OWNER, "in mine", **IN)
+    assert answer["summaries"] == {"tell_it": ["Owner", "Member"], "leave_it_out": []}
+    assert "anybody else's" not in answer["say"]
 
 
 # ---- a call that says nothing of them yet ------------------------------------------------------------------------
