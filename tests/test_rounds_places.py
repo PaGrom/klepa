@@ -117,13 +117,15 @@ async def test_a_paper_tells_whose_it_is_beside_its_lines(home):
         ("Passenger: MIRA TESTOVA", {}),
         ("Passenger: OLEG TESTOV", {"kind": "name:passenger", "value": "OLEG TESTOV"}),
         ("Booking TST4G1", {"kind": "id:booking", "value": "TST4G1"}),
+        ("Infant: EVA TESTOVA", {"kind": "other:infant", "value": "EVA TESTOVA"}),
     )
     home.fact("Renew the parking card by 2027-01-05", paper=home.paper("parking"), kind="date:due", value="2027-01-05",
               external=True)  # fmt: skip
     shown = await home.placed("-")
     assert [line[:2] for line in lines(shown)] == ["1.", "2.", "3."]
     assert beside(shown) == [
-        'Lines 1, 2 are of one paper, which also says: "Passenger: OLEG TESTOV"; "Passenger: MIRA TESTOVA"',
+        'Lines 1, 2 are of one paper, which also says: "Passenger: OLEG TESTOV"; "Passenger: MIRA TESTOVA"; '
+        '"Infant: EVA TESTOVA"',
         "Line 3 is of a paper, which says no more",
     ]
     assert "TST4G1" not in shown

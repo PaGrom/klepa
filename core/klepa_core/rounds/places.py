@@ -42,8 +42,11 @@ AHEAD_DAYS, BACK_DAYS = 60, 30  # of a paper's days: a ticket there may lie behi
 MOST_SAID, MOST_PLANS, MOST_PAPERS, MOST_HOMES = 60, 40, 40, 30
 LINE_CHARS = 200
 MOST_WHOSE, WHOSE_CHARS = 8, 100  # of what else one paper says
-# the facts of a paper that may name its people: a reading gives a passenger as a name, or as no field at all (#1253)
-NAMING = "(f.field_kind IS NULL OR f.field_kind = 'name' OR f.field_kind LIKE 'name:%')"
+# the facts of a paper that may name its people: a reading mostly gives a passenger no field at all (#1253)
+NAMING = (
+    "(f.field_kind IS NULL OR substr(f.field_kind, 1, instr(f.field_kind || ':', ':') - 1) "
+    "IN ('name', 'relation', 'other'))"
+)
 DATED = (  # a fact with one whole day
     "f.repeat IS NULL AND (f.field_kind = 'date' OR f.field_kind LIKE 'date:%') "
     "AND f.field_value GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]*'"
@@ -153,7 +156,9 @@ class Places:
         found: dict[str, list[str]] = {}
         where = f"f.source_kind = 'record' AND {NAMING} AND f.source_evidence_id IN (SELECT value FROM json_each(?))"
         rows = self.own.facts(person, where, json.dumps(sorted(papers))) if papers else []
-        for row in sorted(rows, key=lambda row: row["field_kind"] is None):  # what is a name by its field goes first
+        for row in sorted(
+            rows, key=lambda row: not str(row["field_kind"]).startswith("name")
+        ):  # a name by its field first
             said = found.setdefault(str(row["source_evidence_id"]), [])
             if len(said) < MOST_WHOSE and (text := self._of_paper(person, row, unsaid)):
                 said.append(one_line(text, WHOSE_CHARS))

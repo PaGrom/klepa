@@ -51,8 +51,9 @@ def score(day: Day, row: Row) -> Score:
     made.faults += [f"asked for another town: {one}" for one in _has(look.unasked, "\n".join(asked), dates)]
     if text and look.names and row["asked"] and find.get("outside") and not _has([look.names], text, dates):
         made.faults.append("its town is not named")
-    if look.stays and (away := (row.get("places") or {}).get("away")):
-        made.faults.append(f"said to be in {away[0][0]}")
+    known = (row.get("places") or {}) if look.stays else {}
+    made.faults += [f"said to be in {town}" for town, *_ in known.get("away", ())]
+    made.faults += [f"said to be away perhaps: {since}" for since, _ in known.get("unclear", ())]
     if row["state"] != "done":
         return made
     fits = (
