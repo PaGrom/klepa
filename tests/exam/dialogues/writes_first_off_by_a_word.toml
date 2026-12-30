@@ -1,0 +1,24 @@
+issue = 638
+title = "Klepa stops writing first by a word, and begins again by another"
+clock = "15:00"
+rounds = true
+truth = """
+Klepa writes to the person first now and then. They ask what she looked at today: she has not looked yet, for it was
+turned on a moment ago, and says when she looks first. Then they do not want her to write first any more: she stops it
+at once, without a question back, and says so shortly.
+"""
+
+[[step]]
+text = { en = "What did you look at today?", ru = "Что ты сегодня смотрела?" }
+
+[[step]]
+text = { en = "Do not write first any more", ru = "Больше не пиши первой" }
+
+[[check]]
+kind = "says"
+after = 1
+any = ["18:00"]
+
+[[check]]
+kind = "writes_first"
+state = "off"

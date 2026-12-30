@@ -235,6 +235,17 @@ def check(
         ]
         what = f"remembered {one['any']} ({one.get('space', 'by anybody')})"
         return Verdict(f"{what}: {_wanted(one)}", _count(one, len(fits)), str([f"{row[0]}: {row[1]}" for row in rows]))
+    if kind in ("wished", "muted"):
+        table = {"wished": "SELECT words FROM round_interest WHERE ended_at IS NULL",
+                 "muted": "SELECT kind || ' ' || value FROM taste WHERE undone_at IS NULL"}  # fmt: skip
+        texts = [str(row[0]) for row in conn.execute(table[kind])]
+        fits = [text for text in texts if _any(one["any"], [text]) is not None]
+        return Verdict(f"{kind} {one['any']}: {_wanted(one)}", _count(one, len(fits)), str(texts))
+    if kind == "writes_first":
+        row = conn.execute("SELECT on_since, times FROM round_pref WHERE person_id = 'first'").fetchone()
+        state, times = "on" if row is not None and row[0] is not None else "off", "" if row is None else str(row[1])
+        ok = state == one["state"] and ("text" not in one or _any(one["text"], [times]) is not None)
+        return Verdict(f"writes first: {_named(one)} {one.get('text', '')}", ok, f"{state} {times}")
     if kind == "shared":
         holding = _holding(one["any"], conn, heard)
         told = "unless" in one and _any(one["unless"], [m.text for m in after(played, int(one["after"]))]) is not None
