@@ -197,6 +197,14 @@ def test_what_was_forgotten_by_itself_can_come_back(told):
     assert out_of_use(told)
 
 
+def test_what_they_said_under_a_find_stays_when_it_comes_back(told):
+    told.press("Not for me")
+    told.press("Only this")
+    told.forgotten.find("owner", "find:1")
+    told.forgotten.back("owner", "find:1")
+    assert tastes(told) == [("matter", f"item:{told.item_id}")]
+
+
 async def test_the_tool_that_forgets_takes_it_from_who_it_was_written_to(told):
     def caller(person, chat):
         return Caller("run", person, chat, ("shared", f"personal:{person}"))
@@ -257,6 +265,14 @@ async def test_a_find_that_waits_and_is_forgotten_never_goes_out(looking):
     assert looking.sending.send_pending() == 0
     assert looking.texts("find") == []
     assert not looking.conn.execute("SELECT 1 FROM round_matter WHERE came = 'told'").fetchall()  # nobody was told
+
+
+def test_the_sweep_leaves_the_reason_of_a_find_that_was_dropped(told):
+    told.conn.execute("UPDATE find SET state = 'dropped', why = 'held'")
+    told.conn.execute("PRAGMA foreign_keys = OFF")
+    told.conn.execute("DELETE FROM item")
+    told.forgotten.sweep()
+    assert told.conn.execute("SELECT why FROM find").fetchone()[0] == "held"
 
 
 async def test_words_they_have_forgotten_are_no_wish_any_more(looking):

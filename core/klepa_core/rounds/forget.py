@@ -43,7 +43,9 @@ class Forgotten:
         last = int(self.conn.execute("SELECT COALESCE(MAX(seq), 0) FROM privacy_journal").fetchone()[0])
         if last == self._swept and now - self._at < SWEEP_SECONDS:
             return
-        finds = self.conn.execute("SELECT * FROM find WHERE text IS NOT NULL AND why IS NOT ?", (FORGOTTEN,)).fetchall()
+        finds = self.conn.execute(  # of one that was dropped nobody is told
+            "SELECT * FROM find WHERE text IS NOT NULL AND state != 'dropped' AND why IS NOT ?", (FORGOTTEN,)
+        ).fetchall()
         gone = [row for row in finds if self._gone(row, now)]
         asked = [row for row in self._asked() if self._question_gone(row, now)]
         waits = [
@@ -100,11 +102,10 @@ class Forgotten:
         was found for a wish of theirs, which she still watches for."""
         row = self._theirs(person, item)
         with transaction(self.conn):
-            keys = [] if row["sort"] == TOWN else told_keys(self.conn, int(row["round_id"]))
+            keys = self._about(row)
             self._out(row)
-            for key in keys:
-                if not key.startswith("wish:"):
-                    mute(self.conn, person, "matter", key, int(row["id"]), self.clock())
+            for key in keys:  # with no find's number, which tells it from what they said under the find
+                mute(self.conn, person, "matter", key, None, self.clock())
         self.events.log("find_forgotten", {})
         wish = "SELECT 1 FROM round_interest WHERE id = ? AND ended_at IS NULL"
         return self.conn.execute(wish, (row["interest_id"],)).fetchone() is not None
@@ -121,11 +122,21 @@ class Forgotten:
             self.conn.execute(
                 "UPDATE round_question SET why = NULL WHERE round_id = ? AND state = 'asked'", (row["round_id"],)
             )
-            self.conn.execute(
-                "UPDATE taste SET undone_at = ? WHERE find_id = ? AND kind = 'matter' AND undone_at IS NULL",
-                (self.clock(), row["id"]),
-            )
+            for one in self._asked():
+                if one["round_id"] == row["round_id"] and self._question_gone(one, self.clock()):
+                    self.conn.execute("UPDATE round_question SET why = ? WHERE id = ?", (FORGOTTEN, one["id"]))
+            for key in self._about(row):
+                self.conn.execute(
+                    "UPDATE taste SET undone_at = ? WHERE person_id = ? AND kind = 'matter' AND value = ? "
+                    "AND find_id IS NULL AND undone_at IS NULL",
+                    (self.clock(), person, key),
+                )
         self.events.log("find_back", {})
+
+    def _about(self, row: sqlite3.Row) -> list[str]:
+        """The matters she does not come back to: a wish has its own end, and where they live is asked once anyway."""
+        keys = [] if row["sort"] == TOWN else told_keys(self.conn, int(row["round_id"]))
+        return [key for key in keys if not key.startswith("wish:")]
 
     def _theirs(self, person: str, item: str) -> sqlite3.Row:
         number = item.partition(":")[2]
