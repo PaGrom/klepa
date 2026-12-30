@@ -7,14 +7,20 @@ from collections.abc import Callable
 
 from ..aio import sleep_or_stop
 from .clock import Clock
+from .forget import Forgotten
+from .people import People
 from .send import Sending
 
 TICK_SECONDS = 30.0
 
 
-async def keep(clock: Clock, sending: Sending, wake: Callable[[], None], stop: asyncio.Event) -> None:
+async def keep(
+    clock: Clock, sending: Sending, people: People, forgetting: Forgotten, wake: Callable[[], None], stop: asyncio.Event
+) -> None:
     """`wake`: the reader's, whose units the looks are. A find goes first, for no look begins while one waits."""
     while not stop.is_set():
+        people.tell_restored()
+        forgetting.sweep()
         sending.send_pending()
         if await clock.tick():
             wake()

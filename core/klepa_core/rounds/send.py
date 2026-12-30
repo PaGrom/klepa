@@ -21,6 +21,7 @@ from ..knowledge import Knowledge
 from ..locale import Locale
 from ..no_longer import left_of
 from ..recurrence import in_quiet_hours, quiet_end
+from .buttons import FindButtons
 from .clock import enough, talks
 from .endings import KEPT_SECONDS
 from .still import Still
@@ -53,6 +54,7 @@ class Sending:
         self.zone, self.quiet, self.still, self.knowledge = zone, quiet, still, knowledge
         self.events, self.clock = events, clock
         self.hub: ModuleHub | None = None
+        self.buttons = FindButtons(conn, outbox, locale, chats, events, clock=clock)
         self._failed: set[int] = set()
 
     def send_pending(self) -> int:
@@ -127,7 +129,7 @@ class Sending:
     def _send(self, row: sqlite3.Row, person: str, keys: list[str], now: float) -> None:
         key, source = f"{FIND}:{row['id']}", json.loads(row["source"] or "{}")
         text = "\n\n".join(part for part in (str(row["text"]), self.line(source)) if part)
-        self.outbox.enqueue_text(key, self.chats[person], text)
+        self.buttons.send(key, self.chats[person], text, self.buttons.under(row))
         self.conn.execute(
             "UPDATE find SET state = 'sent', sent_at = ?, outbox_key = ? WHERE id = ?", (now, key, row["id"])
         )

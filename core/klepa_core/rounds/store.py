@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from typing import NamedTuple
 
 from ..db import transaction
 
@@ -19,10 +20,42 @@ def on_since(conn: sqlite3.Connection, person: str) -> float | None:
     return None if row is None or row["on_since"] is None else float(row["on_since"])
 
 
+def given(conn: sqlite3.Connection, person: str) -> bool:
+    """The owner gives it to them, whether it is on or not."""
+    row = conn.execute("SELECT given_at FROM round_pref WHERE person_id = ?", (person,)).fetchone()
+    return row is not None and row["given_at"] is not None
+
+
+class Wish(NamedTuple):
+    id: int
+    words: str
+    at: float
+
+
+def wishes(conn: sqlite3.Connection, person: str) -> list[Wish]:
+    """What they asked to be told, in their own words, the oldest first."""
+    rows = conn.execute(
+        "SELECT id, words, at FROM round_interest WHERE person_id = ? AND ended_at IS NULL ORDER BY id", (person,)
+    )
+    return [Wish(int(row["id"]), str(row["words"]), float(row["at"])) for row in rows]
+
+
 def without(conn: sqlite3.Connection, person: str) -> frozenset[str]:
     """What this person took out of their rounds' box: modules by id, and `web_search`."""
     row = conn.execute("SELECT without FROM round_pref WHERE person_id = ?", (person,)).fetchone()
     return frozenset() if row is None else frozenset(str(one) for one in json.loads(row["without"]))
+
+
+def clear_sent(conn: sqlite3.Connection, which: str, given: tuple[object, ...] = ()) -> None:
+    """Core's own copies of messages: one that has not left yet never does, and of one that has the words go."""
+    conn.execute(
+        f"UPDATE outbound SET state = 'FAILED', last_error = 'withdrawn' WHERE ({which}) "
+        "AND state IN ('PENDING', 'RETRY_WAIT')",
+        given,
+    )
+    conn.execute(
+        f"UPDATE outbound SET payload = json_set(payload, '$.text', '') WHERE ({which}) AND state != 'SENDING'", given
+    )
 
 
 def forget_old(conn: sqlite3.Connection, now: float) -> None:
@@ -58,6 +91,7 @@ def after_restore(conn: sqlite3.Connection, now: float) -> None:
     )
     conn.execute("UPDATE find SET state = 'dropped', why = 'restore' WHERE state = 'waiting'")
     conn.execute("UPDATE find SET text = NULL, do = NULL, also = NULL")
+    clear_sent(conn, "idempotency_key LIKE 'find:%' OR idempotency_key LIKE 'find_no:%'")
     conn.execute("UPDATE round_question SET words = NULL")
     conn.execute("UPDATE round_again SET state = 'dropped' WHERE state = 'waiting'")
     conn.execute("UPDATE round_again SET because = '', questions = '[]'")

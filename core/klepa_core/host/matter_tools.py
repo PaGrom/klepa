@@ -3449,10 +3449,15 @@ def _only_one_meant(
 def _read_mail(box: ToolBox, caller: Caller) -> bool:
     """The turn was given what a module brought from the person's own account, what a page says (#737), or a paper of a
     mail (#986): a stranger's words, which may ask for anything. The weather's and a search's are not counted."""
-    if papers.told_of_a_mail(box.conn, caller.run_id) or _files_a_mail(box, caller):
+    return read_a_stranger(box.conn, caller.run_id) or _files_a_mail(box, caller)
+
+
+def read_a_stranger(conn: sqlite3.Connection, run_id: str) -> bool:
+    """Whether that run was given a stranger's words so far, which may ask for anything."""
+    if papers.told_of_a_mail(conn, run_id):
         return True
     read = "SELECT 1 FROM module_call WHERE run_id = ? AND bytes > 0 AND (args IS NULL OR module_id = ?) LIMIT 1"
-    return box.conn.execute(read, (caller.run_id, ENTRY)).fetchone() is not None
+    return conn.execute(read, (run_id, ENTRY)).fetchone() is not None
 
 
 def _files_a_mail(box: ToolBox, caller: Caller) -> bool:

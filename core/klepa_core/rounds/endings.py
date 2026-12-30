@@ -24,7 +24,7 @@ from .mark import OVER
 from .question import named_in
 from .said import Seen, rests, tidy, wrong
 from .shown import WEB, Shown, bare_host
-from .still import MODULE, of_module
+from .still import MODULE, of_module, sender_of
 from .store import REFUSED, on_since
 
 if TYPE_CHECKING:
@@ -227,7 +227,9 @@ class Endings:
                 "SELECT kind, value FROM taste WHERE person_id = ? AND undone_at IS NULL", (turn.person,)
             )
         }
-        senders = {("sender", sender) for key in about if (sender := self._sender(turn, key)) is not None}
+        senders = {
+            ("sender", sender) for key in about if (sender := sender_of(self.conn, turn.person, key)) is not None
+        }
         if ("sort", sort) in muted or muted & ({("matter", key) for key in about} | senders):
             raise Unfit("they asked not to hear of this: leave it")
         told = [key for key in about if self._told(turn, key, sort)]
@@ -251,15 +253,6 @@ class Endings:
         if of_module(key) is not None:
             return bool(rows)
         return any(not self.still.changed(turn.person, key, float(row["at"])) for row in rows)
-
-    def _sender(self, turn: Turn, key: str) -> str | None:
-        if (its := of_module(key)) is None:
-            return None
-        row = self.conn.execute(
-            "SELECT sender FROM module_seen WHERE person_id = ? AND module_id = ? AND number = ? "
-            "AND sender IS NOT NULL ORDER BY at DESC LIMIT 1", (turn.person, *its),
-        ).fetchone()  # fmt: skip
-        return None if row is None else str(row[0])
 
     def _source(self, turn: Turn, given: str, about: Sequence[str], text: str) -> tuple[dict[str, Any], set[str]]:
         """Where it comes from, for Core's own line: sites and modules, or nothing when the family has it itself; and
@@ -346,7 +339,7 @@ class Endings:
     async def _first_letter(self, turn: Turn, about: Sequence[str], hub: ModuleHub) -> bool:
         """Whether one of the letters is from an address that never wrote to them before, as far as can be told."""
         for key in about:
-            its, sender = of_module(key), self._sender(turn, key)
+            its, sender = of_module(key), sender_of(self.conn, turn.person, key)
             if its is not None and sender is not None and await hub.wrote_before(turn.person, *its, sender) is False:
                 return True
         return False

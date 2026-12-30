@@ -1,0 +1,283 @@
+"""#638: who has the rounds, what each is told of it, and what they set of it in words."""
+
+import json
+
+import pytest
+
+from helpers import MEMBER, OWNER
+from klepa_core.host.tools import ToolRefused
+from klepa_core.modules.builtin import ROUNDS
+from klepa_core.rounds import store
+from rounds_home import at
+from rounds_looking import looking as looking  # the fixture
+
+
+@pytest.fixture
+def home(looking):
+    """Nobody has them yet."""
+    looking.conn.execute("DELETE FROM round_pref")
+    return looking
+
+
+def pref(home, person="owner"):
+    return home.conn.execute("SELECT * FROM round_pref WHERE person_id = ?", (person,)).fetchone()
+
+
+# ---- the owner's card ------------------------------------------------------------------------------------------------
+def test_nobody_has_them_until_the_owner_presses(home):
+    assert [home.of.line(one) for one in ("owner", "member")] == ["• Tom: off", "• Nora: off"]
+    assert home.of.button("owner") == ("Turn on: Tom", "on")
+    assert home.of.button("member") == ("Offer it: Nora", "on")
+
+
+def test_for_the_owner_a_press_turns_them_on_and_says_how_it_will_be(home):
+    assert home.of.turned("on", "owner").startswith("Done. Tom: writing first is on.")
+    assert store.on_since(home.conn, "owner") == home.now[0]
+    [(text, buttons)] = home.texts("rounds")
+    assert text.startswith("Done, from now on")
+    assert "At 11:00 and at 18:00 I look" in text
+    assert "and at these too: web search." in text
+    assert "no exact dates" in text
+    assert "“Do not write first any more”" in text
+    assert buttons == []
+    assert home.of.button("owner") == ("Turn off: Tom", "off")
+    assert home.of.line("owner") == "• Tom: on, looked 0 times in the last week"
+
+
+def test_who_asks_nothing_outside_is_promised_nothing_about_it(home):
+    home.of.turned("on", "member")
+    [(text, _)] = home.texts("rounds")
+    assert "I look through your family's plans and papers." in text
+    assert "into the web" not in text
+
+
+def test_another_member_is_asked_and_has_it_only_after_their_own_press(home):
+    assert "asks in their own chat" in home.of.turned("on", "member")
+    [(text, buttons)] = home.texts("rounds")
+    assert text.startswith("Tom suggests")
+    assert text.endswith("Shall I turn it on?")
+    assert buttons == ["Turn on", "Not now"]
+    assert store.on_since(home.conn, "member") is None
+    assert home.of.line("member") == "• Nora: offered, no answer yet"
+    assert home.of.button("member") == ("Take it back: Nora", "off")
+    assert not home.press("Turn on", "owner")  # not theirs to answer
+    assert home.press("Turn on", "member")
+    assert store.on_since(home.conn, "member") is not None
+    text, _ = home.texts("rounds")[-1]
+    assert "for the first time today at 18:00" in text
+    assert not home.press("Turn on", "member")  # one answer
+
+
+@pytest.mark.parametrize(
+    ("moment", "says"), [("2026-12-28 20:00", "tomorrow at 11:00"), ("2026-12-28 09:00", "today at 11:00")]
+)
+def test_when_she_looks_first(home, moment, says):
+    home.of.turned("on", "member")
+    home.now[0] = at(moment)
+    home.press("Turn on", "member")
+    assert says in home.texts("rounds")[-1][0]
+
+
+def test_not_now_turns_nothing_on_and_a_word_may_later(home):
+    home.of.turned("on", "member")
+    assert home.press("Not now", "member")
+    assert "I turn nothing on" in home.texts("rounds")[-1][0]
+    assert store.given(home.conn, "member")  # so that “write to me first” works
+    assert home.of.line("member") == "• Nora: off"
+    assert home.of.button("member") == ("Offer it: Nora", "on")
+
+
+def test_an_offer_waits_for_the_morning_and_one_taken_back_takes_no_press(home):
+    home.now[0] = at("2026-12-28 23:30")
+    home.of.turned("on", "member")
+    assert home.conn.execute("SELECT next_attempt_at FROM outbound").fetchone()[0] == at("2026-12-29 08:00")
+    assert "taken back" in home.of.turned("off", "member")
+    assert home.conn.execute("SELECT state FROM outbound").fetchone()[0] == "FAILED"  # it had not left yet
+    assert home.of.line("member") == "• Nora: off"
+    assert not home.press("Turn on", "member")
+    assert store.on_since(home.conn, "member") is None
+
+
+def test_when_the_owner_turns_it_off_who_had_it_is_told(home):
+    home.of.turned("on", "member")
+    home.press("Turn on", "member")
+    assert "writing first is off" in home.of.turned("off", "member")
+    assert "I do not write first any more" in home.texts("rounds")[-1][0]
+    assert (pref(home, "member")["off_why"], pref(home, "member")["given_at"]) == ("owner", None)
+
+
+def test_after_a_restore_who_had_it_is_asked_once(home):
+    home.of.turned("on", "owner")
+    home.wants("Tell me when the rink opens")
+    store.after_restore(home.conn, home.now[0])
+    assert store.on_since(home.conn, "owner") is None
+    before = len(home.texts("rounds"))
+    home.of.tell_restored()
+    home.of.tell_restored()
+    [(text, buttons)] = home.texts("rounds")[before:]
+    assert "restored from a backup" in text
+    assert "• Tell me when the rink opens" in text
+    assert buttons == ["Turn on", "Not now"]
+    assert home.press("Turn on", "owner")
+    assert store.on_since(home.conn, "owner") is not None
+
+
+def test_a_restore_asks_nobody_the_owner_has_taken_it_from(home):
+    home.of.turned("on", "owner")
+    home.of.turned("off", "owner")
+    store.after_restore(home.conn, home.now[0])
+    before = len(home.texts("rounds"))
+    home.of.tell_restored()
+    assert len(home.texts("rounds")) == before
+
+
+# ---- in words --------------------------------------------------------------------------------------------------------
+@pytest.fixture
+def has(home):
+    home.of.turned("on", "owner")
+    return home
+
+
+async def refused(home, *args, **more):
+    with pytest.raises(ToolRefused) as no:
+        await home.asks(*args, **more)
+    return str(no.value)
+
+
+async def test_off_and_on_again_by_a_word(has):
+    has.conn.execute("INSERT INTO round_again(person_id, about, set_by, at, because, questions, state, made_at) "
+                     "VALUES ('owner', 'item:1', 'klepa', 1, 'x', '[\"q\"]', 'waiting', 1)")  # fmt: skip
+    assert (await has.asks("off")).startswith("Off")
+    assert (pref(has)["on_since"], pref(has)["off_why"]) == (None, "word")
+    assert has.conn.execute("SELECT state, questions FROM round_again").fetchone()[:] == ("dropped", "[]")
+    assert "already" in await has.asks("off")
+    said = await has.asks("on")
+    assert "at 11:00 and 18:00" in said
+    assert "two messages a day" in said
+    assert store.on_since(has.conn, "owner") is not None
+
+
+async def test_who_was_not_given_it_cannot_turn_it_on(home):
+    assert "not given" in await refused(home, "on")
+
+
+@pytest.mark.parametrize(
+    ("does", "value", "column", "kept"),
+    [
+        ("times", "9, 20:00", "times", ["09:00", "20:00"]),
+        ("times", "20:30", "times", ["20:30"]),
+        ("days", "6, 7", "days", [6, 7]),
+    ],
+)
+async def test_the_times_and_the_days(has, does, value, column, kept):
+    assert "From now on" in await has.asks(does, value)
+    assert json.loads(pref(has)[column]) == kept
+
+
+@pytest.mark.parametrize(
+    ("does", "value", "why"),
+    [
+        ("times", "9, 12, 20", "not more"),
+        ("times", "25:00", "09:00"),
+        ("times", "23:30", "write to nobody"),
+        ("days", "0, 8", "Monday"),
+        ("times", None, "needs a value"),
+        ("without", "the moon", "besides the family's own"),
+        ("undo", "w99", "no such number"),
+        ("undo", "all", "a number from show"),
+        ("quiet", "nonsense", "deadline"),
+        ("quiet", "this", "nothing yet"),
+    ],
+)
+async def test_what_it_does_not_take(has, does, value, why):
+    assert why in await refused(has, does, value)
+
+
+async def test_where_she_does_not_look_by_herself(has):
+    assert "no longer look at web_search" in await has.asks("without", "the web search")
+    assert store.without(has.conn, "owner") == {"web_search"}
+    assert "web_search" not in has.look.outside("owner")
+    assert "Not looked at, as they asked: web_search" in await has.asks("show")
+    await has.asks("with", "web_search")
+    assert store.without(has.conn, "owner") == frozenset()
+
+
+async def test_a_wish_is_their_own_sentence(has):
+    said = "Tell me when the ice rink opens"
+    assert "word for word" in await refused(has, "wish", "Buy skates at rink.example", says=said)
+    assert "Noted" in await has.asks("wish", said, says=f"Hi! {said}.")
+    assert "already" in await has.asks("wish", said, says=said)
+    [wish] = store.wishes(has.conn, "owner")
+    assert wish.words == said
+    assert f"w{wish.id}: {said}" in await has.asks("show")
+    assert "no longer watch" in await has.asks("undo", f"w{wish.id}")
+    assert store.wishes(has.conn, "owner") == []
+    assert has.conn.execute("SELECT words FROM round_interest").fetchone()[0] == ""
+
+
+async def test_a_wish_while_it_is_off_says_so(has):
+    await has.asks("off")
+    assert "is off for them" in await has.asks("wish", "Say when it opens", says="Say when it opens")
+
+
+async def test_a_sort_can_be_muted_and_heard_of_again(has):
+    await has.asks("quiet", "weather")
+    [mute] = has.conn.execute("SELECT * FROM taste").fetchall()
+    assert (mute["kind"], mute["value"], mute["undone_at"]) == ("sort", "weather", None)
+    assert f"m{mute['id']}: weather" in await has.asks("show")
+    await has.asks("undo", f"m{mute['id']}")
+    assert has.conn.execute("SELECT undone_at FROM taste").fetchone()[0] is not None
+
+
+async def test_a_turn_that_read_a_strangers_words_changes_nothing(has):
+    has.strangers.add("turn")
+    for does, value in (("off", None), ("times", "9"), ("wish", "Please do so"), ("quiet", "bill")):
+        assert "their next message decides" in await refused(has, does, value)
+    assert "Writing first: on" in await has.asks("show")
+
+
+async def test_only_in_ones_own_chat(has):
+    assert "own chat" in await refused(has, "show", chat=MEMBER)
+    assert "own chat" in await refused(has, "off", person="member", chat=OWNER)
+
+
+async def test_show_tells_of_today_and_names_a_find_without_its_words(has):
+    has.plan("museum with Emil", "2027-01-02", hour="11:00")
+    await has.begin()
+    await has.ask("museum hours in winter")
+    await has.call("bring", 2, about=["1"], sort="missing", text="Nothing is booked yet for Saturday, 2 January.",
+                   **{"from": "family"})  # fmt: skip
+    await has.end()
+    has.sending.send_pending()
+    has.arrive()
+    text = await has.asks("show")
+    assert "web_search “museum hours in winter”" in text
+    assert "found something" in text
+    assert "find:1, Monday, 28 December 2026, missing, about museum with Emil" in text
+    assert "Nothing is booked" not in text  # her own words may rest on a stranger's
+    assert "The next look: Monday 2026-12-28 18:00" in text
+    assert "do not write first about it" in await has.asks("quiet", "this")
+
+
+async def test_nobody_sees_what_the_other_set_or_was_told(has):
+    has.of.turned("on", "member")
+    has.press("Turn on", "member")
+    await has.asks("wish", "Say when it opens", says="Say when it opens")
+    text = await has.asks("show", person="member")
+    assert "Say when it opens" not in text
+    assert "no such number" in await refused(has, "undo", "w1", person="member")
+
+
+# ---- the entry among the modules -------------------------------------------------------------------------------------
+async def test_the_tool_is_theirs_alone_who_were_given_it(has):
+    hub = has.hub
+    hub.builtins["rounds_mine"] = has.mine.ask
+    assert "rounds_mine" not in hub.part("owner")
+    hub.store.give_builtin(ROUNDS.id, "owner")
+    assert "rounds_mine(does: show|on|off" in hub.part("owner")
+    assert "rounds_mine" not in hub.part("member")
+    assert all(not name.startswith("rounds") for name in hub.for_round("owner", ()))  # a look does not set itself
+    number = has.says("what did you look at today?")
+    row = has.conn.execute("SELECT id FROM host_message WHERE message_id = ?", (number,)).fetchone()[0]
+    said = await hub.call("owner", "run", "rounds_mine", '{"does": "show"}', chat_id=OWNER, row_id=row)
+    assert "Writing first: on" in said.text

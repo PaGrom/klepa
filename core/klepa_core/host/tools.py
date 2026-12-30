@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from ..knowledge import Knowledge
     from ..links.reader import LinkReader
     from ..modules.hub import ModuleHub
+    from ..rounds.forget import Forgotten
     from ..rounds.steps import Steps
     from ..workflow_buttons import WorkflowButtons
     from ..workflows import Workflows
@@ -335,7 +336,8 @@ class ToolBox:
         self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
         self.links: LinkReader | None = None  # #737: the runs that read a page
         self.modules: ModuleHub | None = None  # #635: None where Core runs no modules
-        self.steps: Steps | None = None  # #638: the rounds' small steps; None while they are switched off
+        self.finds: Forgotten | None = None  # #638: what she wrote first, which can be forgotten too
+        self.steps: Steps | None = None  # #638: the rounds' small steps
         self.tools = {tool.name: tool for tool in TOOLS}
 
     @property
@@ -2353,6 +2355,8 @@ def _forget_words(box: ToolBox, caller: Caller, words: str) -> str:
             "what to forget"
         )
     with transaction(box.conn):
+        if box.finds is not None:
+            box.finds.words(caller.person_id, wanted)
         return box.forgetting.open_words(words.strip(), caller.person_id)
 
 
@@ -2400,6 +2404,20 @@ def _comes_without(
     return COMES_WITHOUT.format(things=", ".join(things)) if things else ""
 
 
+def _forget_find(box: ToolBox, caller: Caller, item: str, *, undo: bool) -> dict[str, Any]:
+    """What she once wrote to them first: her own copies of it, and nobody else's."""
+    if undo:
+        raise ToolRefused("what you wrote first and forgot does not come back: its words are gone")
+    if (person := _in_own_chat(box, caller)) is None or box.finds is None:
+        raise ToolRefused("only in their own chat with you")
+    try:
+        box.finds.find(person, item)
+    except Refused as exc:
+        raise ToolRefused(str(exc)) from None
+    say = "you keep its words no more; the message itself stays in the chat until they delete it there"
+    return {"status": "hidden", "item": item, "say": say}
+
+
 def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     undo = params.get("undo", False)
@@ -2410,6 +2428,8 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     kind, _, key = str(params.get("item", "")).partition(":")
     if kind == "keep":  # #1120
         return _open_lost(box, caller, key, undo=undo)
+    if kind == "find" and box.finds is not None:  # #638
+        return _forget_find(box, caller, params["item"], undo=undo)
     kept_back = kind == "fact" and knowledge.keeper(params["item"]) == caller.person_id
     read = knowledge.current if kept_back else knowledge.fact
     fact = read(["shared"], key) if kind == "fact" and not undo else None

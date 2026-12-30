@@ -1,5 +1,5 @@
-"""What the rounds' small steps answer with (#638), and the tools that only a look has. They are no tools of anybody's
-while the rounds are switched off."""
+"""What the rounds' small steps answer with (#638), and the tools that only a look has. Nobody else is shown
+them."""
 
 from __future__ import annotations
 

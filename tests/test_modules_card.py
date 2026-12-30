@@ -276,7 +276,7 @@ def hub(linked):
 
 
 async def test_asked_what_modules_there_are_klepa_sends_the_card(linked, hub):
-    assert "modules_card(which: all|links)" in hub.part("owner")
+    assert "modules_card(which: all|links|rounds)" in hub.part("owner")
     assert "modules_card" not in hub.part("member")
     assert "\u2026" not in "".join(builtin_lines(MODULES_CARD))  # the whole sentence reaches the model
     for _ in range(2):  # the model tries the same message again: one card

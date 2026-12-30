@@ -189,6 +189,11 @@ class Pictures:
                 found.append(f"- {matter}: {came}, {said_day(one.day)}")
         return found
 
+    def label(self, person: str, key: str) -> str | None:
+        """What it is, without a number; None when they may not see it any more."""
+        text = self._still(person, key, self.own.unsaid(person))
+        return None if text is None else _KEY.sub("", text).strip()
+
     def _still(self, person: str, key: str, unsaid: Unsaid) -> str | None:
         """A matter by its number and what it is, when they may still see it."""
         if (its := of_module(key)) is not None:  # its own number, and no word of what it says

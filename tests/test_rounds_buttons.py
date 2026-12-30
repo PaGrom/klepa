@@ -1,0 +1,229 @@
+"""#638: the buttons under a find, what a press of theirs settles, and how a find is forgotten."""
+
+import json
+
+import pytest
+
+from helpers import MEMBER, OWNER
+from klepa_core.host.recent import Recent
+from klepa_core.host.tools import Caller, ToolRefused, _forget
+from klepa_core.rounds import store
+from rounds_home import ZONE
+from rounds_looking import looking as looking  # the fixture
+
+TEXT = "Nothing is booked yet for the museum on Saturday, 2 January."
+
+
+async def find(looking, *, about=("1",), sort="missing", text=TEXT, **more):
+    """A find of theirs that has reached them."""
+    await looking.begin()
+    await looking.call("bring", 2, about=list(about), sort=sort, text=text, **more)
+    await looking.end()
+    assert looking.sending.send_pending() == 1
+    looking.arrive()
+    return looking.conn.execute("SELECT MAX(id) FROM find").fetchone()[0]
+
+
+@pytest.fixture
+async def told(looking):
+    looking.item_id = looking.plan("museum with Emil", "2027-01-02", hour="11:00")
+    looking.find_id = await find(looking, do="put it down")
+    return looking
+
+
+def tastes(looking):
+    rows = looking.conn.execute("SELECT kind, value FROM taste WHERE undone_at IS NULL ORDER BY id")
+    return [tuple(row) for row in rows]
+
+
+def pressed(looking):
+    return looking.conn.execute("SELECT pressed FROM find").fetchone()[0]
+
+
+def last_edit(looking):
+    sql = "SELECT payload FROM outbound WHERE method = 'editMessageText' ORDER BY id DESC LIMIT 1"
+    row = looking.conn.execute(sql).fetchone()
+    payload = json.loads(row[0])
+    lines = (payload.get("reply_markup") or {}).get("inline_keyboard", [])
+    return payload["text"], [button["text"] for line in lines for button in line]
+
+
+# ---- under the find --------------------------------------------------------------------------------------------------
+def test_a_find_has_what_to_do_with_it_and_whether_it_was_of_use(told):
+    assert told.texts("find") == [(TEXT, ["Put this down", "Useful", "Not for me"])]
+    actions = [row[0] for row in told.conn.execute("SELECT action FROM button_action ORDER BY rowid")]
+    assert actions == ["answer:Put this down", "find:1:useful", "find:1:not"]
+
+
+def test_useful_is_kept_and_nothing_is_asked(told):
+    assert not told.press("Useful", "member")
+    assert told.press("Useful")
+    assert pressed(told) == "useful"
+    assert not told.press("Not for me")  # answered
+    assert told.texts("find_no") == []
+    assert tastes(told) == []
+    markup = json.loads(told.conn.execute("SELECT payload FROM outbound ORDER BY id DESC LIMIT 1").fetchone()[0])
+    labels = [button["text"] for line in markup["reply_markup"]["inline_keyboard"] for button in line]
+    assert labels == ["Put this down", "✓ Useful", "Not for me"]
+    used = told.conn.execute("SELECT used_at FROM button_action WHERE action LIKE 'answer:%'").fetchone()[0]
+    assert used is None  # it can still be put down
+
+
+# ---- not for them ----------------------------------------------------------------------------------------------------
+async def test_not_for_me_asks_about_what_and_only_this_mutes_the_matter(told):
+    assert told.press("Not for me")
+    assert pressed(told) == "not for me"
+    [(text, buttons)] = told.texts("find_no")
+    assert text == "Got it. What should I not write first about any more?"
+    assert buttons == ["Only this", "Nothing about what is missing"]
+    assert tastes(told) == []
+    assert told.press("Only this")
+    assert tastes(told) == [("matter", f"item:{told.item_id}")]
+    assert last_edit(told) == ("All right, I will not come back to this.", ["Undo"])
+    await told.begin()
+    assert "not to hear of this" in await told.refused("bring", 2, about=["1"], sort="missing", text=TEXT)
+
+
+def test_it_can_be_undone_for_a_day(told):
+    told.press("Not for me")
+    told.press("Nothing about what is missing")
+    assert tastes(told) == [("sort", "missing")]
+    assert last_edit(told)[0] == "All right, I will not write first about what is missing any more."
+    row = told.conn.execute("SELECT expires_at FROM button_action WHERE action LIKE '%:undo'").fetchone()
+    assert row[0] == told.now[0] + 86400
+    assert told.press("Undo")
+    assert tastes(told) == []
+    assert pressed(told) is None
+    assert last_edit(told) == ("Undone, all is as it was.", [])
+
+
+async def test_a_sort_too_long_for_a_button_is_named_in_the_answer(told, monkeypatch):
+    monkeypatch.setattr("klepa_core.rounds.buttons.LABEL_CHARS", 10)
+    told.press("Not for me")
+    assert told.texts("find_no")[0][1] == ["Only this", "Nothing of the kind"]
+    told.press("Nothing of the kind")
+    assert "about what is missing" in last_edit(told)[0]
+
+
+async def test_nothing_from_a_letters_sender(looking):
+    looking.conn.execute("INSERT INTO round(id, person_id, slot, state, queued_at, ended_at) VALUES "
+                         "(77, 'owner', 'x', 'done', 1, 1)")  # fmt: skip
+    looking.conn.execute("INSERT INTO round_matter(round_id, key, number, came, at) VALUES "
+                         "(77, 'module:post:1:5', '1:5', 'told', 1)")  # fmt: skip
+    looking.conn.execute("INSERT INTO module_seen(person_id, module_id, number, sender, seen_by, round_id, at) VALUES "
+                         "('owner', 'post', '1:5', 'office@school.example', 'round', 77, 1)")  # fmt: skip
+    looking.conn.execute("INSERT INTO find(round_id, person_id, about, sort, text, source, state, made_at) VALUES "
+                         "(77, 'owner', 'module:post:1:5', 'awaited', 'The office wrote.', "
+                         "'{\"sites\": [\"a.example\"], \"modules\": [\"post\"]}', 'waiting', ?)",
+                         (looking.now[0],))  # fmt: skip
+    looking.sending.hub = None
+    looking.sending.still.hub = None
+    assert looking.sending.send_pending() == 1
+    looking.press("Not for me")
+    assert looking.texts("find_no")[0][1] == [
+        "Only this", "Nothing from this sender", "Nothing about answers you wait for"]  # fmt: skip
+    looking.press("Nothing from this sender")
+    assert tastes(looking) == [("sender", "office@school.example")]
+    assert "from office@school.example" in last_edit(looking)[0]
+
+
+async def test_a_wish_that_was_met_can_be_let_go_and_taken_up_again(looking):
+    looking.wants()
+    await find(looking, about=["w1"], sort="asked for", interest="w1", text="The green tiles are back.")
+    looking.press("Not for me")
+    assert looking.texts("find_no")[0][1] == ["Stop watching for this"]
+    looking.press("Stop watching for this")
+    assert store.wishes(looking.conn, "owner") == []
+    looking.press("Undo")
+    assert len(store.wishes(looking.conn, "owner")) == 1
+    looking.conn.execute("UPDATE round_interest SET ended_at = ?", (looking.now[0],))
+    looking.now[0] += 86400 + 60
+    looking.forgotten.sweep()
+    assert looking.conn.execute("SELECT words FROM round_interest").fetchone()[0] == ""
+
+
+# ---- forgotten -------------------------------------------------------------------------------------------------------
+def words_left(looking):
+    text, out = looking.conn.execute(
+        "SELECT f.text, json_extract(o.payload, '$.text') FROM find f JOIN outbound o ON o.idempotency_key = "
+        "'find:' || f.id").fetchone()  # fmt: skip
+    return text, out
+
+
+def test_a_find_can_be_forgotten_by_itself(told):
+    told.press("Not for me")
+    told.press("Only this")
+    told.forgotten.find("owner", "find:1")
+    assert words_left(told) == (None, "")
+    assert tastes(told) != []  # what they set stays
+    assert "museum on Saturday" not in "".join(row[0] for row in told.conn.execute("SELECT payload FROM outbound"))
+
+
+async def test_the_tool_that_forgets_takes_it_from_who_it_was_written_to(told):
+    def caller(person, chat):
+        return Caller("run", person, chat, ("shared", f"personal:{person}"))
+
+    told.box.messages = told.messages
+    with pytest.raises(ToolRefused, match="no such find"):
+        _forget(told.box, caller("member", MEMBER), {"item": "find:1"})
+    done = _forget(told.box, caller("owner", OWNER), {"item": "find:1"})
+    assert done["status"] == "hidden"
+    assert words_left(told) == (None, "")
+    with pytest.raises(ToolRefused, match="does not come back"):
+        _forget(told.box, caller("owner", OWNER), {"item": "find:1", "undo": True})
+
+
+async def test_a_find_goes_with_the_fact_it_told_of(looking):
+    looking.plan("trip to the lake", "2027-01-02")
+    fact = looking.fact("The lake house needs its own towels", "take our own towels to the lake house", days_ago=3)
+    await looking.begin()
+    looking.conn.execute("INSERT INTO round_question(round_id, tool, about, words, state, at) VALUES (?, 'web_search', "
+                         "?, 'lake towels', 'asked', ?)", (looking.round, f"fact:{fact}", looking.now[0]))  # fmt: skip
+    await looking.call("bring", 2, about=["1"], sort="missing", text="The lake house needs towels of your own.")
+    looking.conn.execute("INSERT INTO round_matter(round_id, key, number, came, at) VALUES (?, ?, 'x', 'told', ?)",
+                         (looking.round, f"fact:{fact}", looking.now[0]))  # fmt: skip
+    await looking.end()
+    assert looking.sending.send_pending() == 1
+    looking.arrive()
+    looking.forgotten.sweep()
+    assert words_left(looking)[0] is not None
+    looking.forget(fact)
+    looking.forgotten.sweep()
+    assert words_left(looking) == (None, "")
+    assert looking.conn.execute("SELECT words FROM round_question").fetchone()[0] is None
+
+
+async def test_a_find_that_waits_and_is_forgotten_never_goes_out(looking):
+    looking.plan("museum with Emil", "2027-01-02", hour="11:00")
+    await looking.begin()
+    await looking.call("bring", 2, about=["1"], sort="missing", text=TEXT)
+    await looking.end()
+    looking.forgotten.find("owner", "find:1")
+    assert looking.sending.send_pending() == 0
+    assert looking.texts("find") == []
+
+
+async def test_words_they_have_forgotten_are_no_wish_any_more(looking):
+    looking.wants()
+    looking.forgotten.words("member", "green tiles")
+    assert len(store.wishes(looking.conn, "owner")) == 1
+    looking.forgotten.words("owner", "green tiles")
+    assert store.wishes(looking.conn, "owner") == []
+
+
+def test_nothing_is_read_while_nobody_has_had_anything_forgotten(told, monkeypatch):
+    told.forgotten.sweep()
+    monkeypatch.setattr(told.forgotten, "_gone", lambda row, now: 1 / 0)
+    told.forgotten.sweep()
+
+
+# ---- what their turn is told of it -----------------------------------------------------------------------------------
+def test_their_turn_knows_what_a_find_was_about_and_what_they_pressed(told):
+    recent = Recent(told.conn, ZONE, clock=told.clock)
+    block = recent.block(OWNER)
+    assert f"find:1, about i{told.item_id}: {TEXT}" in block
+    assert "pressed" not in block
+    told.press("Not for me")
+    assert f"find:1, about i{told.item_id}, pressed: not for me: {TEXT}" in recent.block(OWNER)
+    told.forgotten.find("owner", "find:1")
+    assert "find:1" not in recent.block(OWNER)
