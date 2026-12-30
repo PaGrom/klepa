@@ -58,8 +58,7 @@ _SUFFIX = re.compile(r"\.[a-z0-9]{1,8}")
 _RENDER_ERRORS = (ReaderFailed, ReaderMissing, ProcessingStopped, OSError)
 NOTE = (
     "Core sends the person the PDF of these pages after your answer: say it is coming, never that it was sent; say "
-    "which photos you left out as repeats, if any, and which page seems missing, if any; never show the draft's id; "
-    "a PDF over 50 MB is not made: if the person says so, split the pages into two drafts"
+    "which photos you left out as repeats, if any, and which page seems missing, if any"
 )
 
 
