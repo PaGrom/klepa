@@ -1,0 +1,108 @@
+"""Whose week and month summaries tell a thing (#1241). `item.in_summary` holds for everybody; a row of `item_summary`
+is a word about one member, and it counts before that. Only summaries ask here: a question, the thing's papers, its
+reminders and its morning line go on as they are."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections.abc import Collection, Sequence
+
+from . import matters
+from .locale import month_words
+from .recurrence import Rule
+
+# of an item i, for one person (one parameter)
+TOLD = "COALESCE((SELECT s.told FROM item_summary s WHERE s.item_id = i.id AND s.person_id = ?), i.in_summary) = 1"
+
+
+def told_to(conn: sqlite3.Connection, item: int, person: str) -> bool:
+    return bool(conn.execute(f"SELECT {TOLD} FROM item i WHERE i.id = ?", (person, item)).fetchone()[0])
+
+
+def kept_out_by(conn: sqlite3.Connection, item: int, person: str) -> str | None:
+    """Who else took it out of this person's summaries, if somebody did."""
+    row = conn.execute(
+        "SELECT by_person FROM item_summary WHERE item_id = ? AND person_id = ? AND told = 0 "
+        "AND by_person != person_id",
+        (item, person),
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
+def on_whom(conn: sqlite3.Connection, item: sqlite3.Row, owner: str) -> str | None:
+    """The one person the thing is on, who may say it for the others too: the one a bill's morning line asks, else the
+    only one its reminders are for (also those that came already), else who planned it, or for a paper's repeating bill
+    of the family's the owner. Of several, nobody."""
+    if item["nudge"]:
+        return matters.bill_person(item, owner)
+    rows = conn.execute("SELECT recipients FROM reminder WHERE item_id = ? AND state != 'cancelled'", (item["id"],))
+    reminded = {person for row in rows for person in json.loads(row[0])}
+    if reminded:
+        return reminded.pop() if len(reminded) == 1 else None
+    space = str(item["space_id"])
+    if space.startswith("personal:"):
+        return space.removeprefix("personal:")
+    if item["source"] == "person":
+        return str(item["created_by"])
+    repeats = item["rule"] is not None and Rule.from_json(str(item["rule"])).kind != "once"
+    return owner if repeats and item["kind"] == "due" else None
+
+
+def say(
+    conn: sqlite3.Connection, item: int, speaker: str, people: Sequence[str], told: bool, now: float, *,
+    everybody: bool, decides: bool,
+) -> list[str]:  # fmt: skip
+    """A person's word that these people's summaries are to tell the thing or not. Whom it changed nothing for, because
+    only they can say so: a member decides for themself, and that counts before anybody else's word."""
+    own = {
+        str(row["person_id"]): bool(row["told"])
+        for row in conn.execute("SELECT * FROM item_summary WHERE item_id = ? AND by_person = person_id", (item,))
+        if row["person_id"] != speaker
+    }
+    if everybody and decides:  # the others' own words about themselves stay, the speaker's own earlier one does not
+        conn.execute("UPDATE item SET in_summary = ?, updated_at = ? WHERE id = ?", (int(told), now, item))
+        conn.execute(
+            "DELETE FROM item_summary WHERE item_id = ? AND (by_person != person_id OR person_id = ?)", (item, speaker)
+        )
+        return [person for person in people if own.get(person, told) != told]
+    left = []
+    for person in people:
+        if person == speaker or (decides and person not in own):
+            conn.execute(
+                "INSERT INTO item_summary(item_id, person_id, told, by_person, at) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(item_id, person_id) DO UPDATE SET told = excluded.told, by_person = excluded.by_person, "
+                "at = excluded.at",
+                (item, person, int(told), speaker, now),
+            )
+        elif told_to(conn, item, person) != told:
+            left.append(person)
+    return left
+
+
+def _words(text: str, months: Collection[str]) -> list[str]:
+    return [word for word in re.findall(r"[^\W\d_]+", text.casefold()) if word not in months]
+
+
+def as_the_one_before(conn: sqlite3.Connection, item: int) -> None:
+    """A new thing to be paid keeps what was said of the last one of the same name in the same matter ("Internet
+    (December)", "Internet, January"), also when that one is over. Other words take nothing over: rather shown once too
+    often than hidden unasked."""
+    new = conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+    months = month_words().keys()
+    name = _words(str(new["text"]), months)
+    if new["matter_id"] is None or new["kind"] != "due" or not name:
+        return
+    for old in conn.execute(
+        "SELECT * FROM item WHERE matter_id = ? AND kind = 'due' AND space_id = ? AND id < ? ORDER BY id DESC",
+        (new["matter_id"], new["space_id"], item),
+    ).fetchall():
+        if _words(str(old["text"]), months) == name:
+            conn.execute("UPDATE item SET in_summary = ? WHERE id = ?", (old["in_summary"], item))
+            conn.execute(
+                "INSERT INTO item_summary(item_id, person_id, told, by_person, at) "
+                "SELECT ?, person_id, told, by_person, at FROM item_summary WHERE item_id = ?",
+                (item, old["id"]),
+            )
+            return

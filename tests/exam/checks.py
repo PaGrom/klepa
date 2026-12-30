@@ -183,6 +183,14 @@ def check(
     if kind == "fired":
         [found] = conn.execute("SELECT COUNT(*) FROM reminder_firing WHERE state = 'sent'").fetchone()
         return Verdict(f"reminders sent: {_wanted(one)}", _count(one, found), str(found))
+    if kind == "in_summaries":
+        in_them = conn.execute(
+            "SELECT i.text FROM item i LEFT JOIN item_summary s ON s.item_id = i.id AND s.person_id = ? "
+            "WHERE i.state = 'open' AND COALESCE(s.told, i.in_summary) = 1",
+            (one["who"],),
+        ).fetchall()
+        fits = [row[0] for row in in_them if "text" not in one or _any(one["text"], [row[0]]) is not None]
+        return Verdict(f"in the summaries of {one['who']}: {_wanted(one)}", _count(one, len(fits)), str(fits))
     if kind == "worded":  # by the model, and not Core's own template, which goes when the model's turn fails
         [found] = conn.execute("SELECT COUNT(*) FROM reminder_words WHERE state = 'said'").fetchone()
         return Verdict(f"reminders in the model's words: {_wanted(one)}", _count(one, found), str(found))

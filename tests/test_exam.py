@@ -394,6 +394,19 @@ def test_what_is_to_come_what_is_paid_and_what_the_family_can_see():
     assert ok(kind="shared", any=["room 7"], count=1)
 
 
+def test_whose_summaries_tell_a_thing():
+    conn, chat = database(), played()
+    conn.executescript(
+        "ALTER TABLE item ADD COLUMN in_summary INTEGER DEFAULT 1;"
+        "CREATE TABLE item_summary (item_id INTEGER, person_id TEXT, told INTEGER);"
+        "INSERT INTO item(id, state, text) VALUES (1, 'open', 'Pay the internet'), (2, 'done', 'Pay the rent');"
+        "INSERT INTO item_summary VALUES (1, 'second', 0);"
+    )
+    assert check({"kind": "in_summaries", "who": "first", "text": ["internet"], "count": 1}, chat, conn).ok
+    assert check({"kind": "in_summaries", "who": "second", "count": 0}, chat, conn).ok
+    assert not check({"kind": "in_summaries", "who": "first", "count": 0}, chat, conn).ok
+
+
 # ---- the speed -------------------------------------------------------------------------------------------------------
 def test_the_models_steps_are_counted_once_each_and_belong_to_the_message_they_answer():
     def said(at, *tools, text="", person=1, role="assistant"):

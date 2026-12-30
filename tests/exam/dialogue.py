@@ -39,6 +39,7 @@ CHECKS: dict[str, set[str]] = {
     "fact": {"any", "space", *_COUNTS},
     "shared": {"any", "after", "unless", *_COUNTS},  # things of the family that hold it; `unless` she says so
     "fired": _COUNTS,
+    "in_summaries": {"who", "text", *_COUNTS},  # open things that this person's summaries tell
     "worded": _COUNTS,
     "told_first": {"after"},  # what a filing added was told of before its reminder came
 }

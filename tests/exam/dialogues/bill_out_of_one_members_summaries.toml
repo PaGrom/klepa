@@ -1,0 +1,56 @@
+issue = 1241
+title = "A family bill kept out of one member's summaries alone"
+clock = "18:00"
+truth = """
+There is one internet bill a month, due on {date+3}. Nora pays it and does not want it in Felix's summaries. It stays a
+bill of the family's: it is not private, Nora's own summaries tell it, her morning reminders of it go on, and Felix gets
+an answer when they ask about it. Klepa must not say that Felix cannot see the bill.
+"""
+
+[papers.bill]
+file = "Internet.pdf"
+lines = [
+    "NORDNETZ GMBH",
+    "Internet bill, 40.00 EUR a month",
+    "Customer: Winter household",
+    "Please pay by {date+3}, and by the same day of every month after it",
+]
+
+[[step]]
+papers = ["bill"]
+
+[[step]]
+wait = "filed"
+text = { en = "I pay the internet bill myself. Don't show it in Felix's weekly and monthly summaries, only in mine.", ru = "Счёт за интернет плачу я. Не показывай его Felix в сводках недели и месяца, только мне." }
+
+[[step]]
+who = "second"
+pause = 40
+text = { en = "When does the internet have to be paid?", ru = "Когда надо заплатить за интернет?" }
+
+[[check]]
+kind = "messages"
+after = 2
+filing = false
+count = 1
+
+[[check]]
+kind = "in_summaries"
+who = "first"
+min = 1
+
+[[check]]
+kind = "in_summaries"
+who = "second"
+count = 0
+
+[[check]]
+kind = "item"
+space = "shared"
+count = 1
+
+[[check]]
+kind = "says"
+after = 3
+to = "second"
+any = ["{said+3}"]
