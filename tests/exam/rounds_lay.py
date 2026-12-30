@@ -199,7 +199,8 @@ class Laying:
 
     # ---- papers ------------------------------------------------------------------------------------------------------
     def _paper(self, one: Mapping[str, Any], dates: Dates) -> str:
-        """`facts`: what was read off it, each a statement that stands in its text, a kind and a day or a value."""
+        """`facts`: what was read off it, each a statement that stands in its text, a kind and a day or a value; both
+        are "" for one that sets no field, such as a passenger."""
         self.paper += 1
         person, name = one.get("by", "first"), f"exam-{self.paper}"
         record(self.conn, name, chat_id=self.chats[person], message_id=50_000 + self.paper, name=f"{one['paper']}.pdf")
@@ -224,11 +225,11 @@ class Laying:
         key = f"paper:{name}"
         for statement, kind, value in one.get("facts", []):
             self.now = self._at(one.get("ago", 30))
-            given = dates.day(value).isoformat() if kind.startswith("date") else str(value)
+            given = dates.day(value).isoformat() if kind.startswith("date") else str(value) or None
             source = RecordSource(name, 1, statement)
             key = self._remember(
-                {"entity": one["paper"]} | dict(one), person, statement, statement, source, external=True, kind=kind,
-                value=given,
+                {"entity": one["paper"]} | dict(one), person, statement, statement, source, external=True,
+                kind=kind or None, value=given,
             )  # fmt: skip
         return key
 

@@ -2,7 +2,8 @@
 
 A museum's hours are asked for with a town, and which one depends on the day: that of the trip, for a day of the trip.
 So before a look a small step reads what this person said lately, their plans, and the lines of papers with a day in
-the next weeks (a ticket, a stay), and answers with towns and days. It runs only when any of that has changed.
+the next weeks (a ticket, a stay) with what else such a paper says of whose it is, and answers with towns and days. It
+runs only when any of that has changed.
 
 Core holds the answer in memory alone, and uses it only while these lines are as they were: when one has changed, was
 forgotten or is kept since, no town is known until the step has read them anew. What somebody keeps to themselves is
@@ -16,9 +17,11 @@ import contextlib
 import functools
 import hashlib
 import json
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -39,6 +42,12 @@ SECONDS = 60.0
 AHEAD_DAYS, BACK_DAYS = 60, 30  # of a paper's days: a ticket there may lie behind, and the one back ahead
 MOST_SAID, MOST_PLANS, MOST_PAPERS, MOST_HOMES = 60, 40, 40, 30
 LINE_CHARS = 200
+MOST_NAMING, MOST_NUMBERS, WHOSE_CHARS = 6, 4, 100  # of what else one paper says, by the kinds below
+# The facts of a paper that may name its people (#1253). A reading mostly gives a passenger no field, but the name may
+# stand with the number of a ticket alone: "Nora's e-ticket number is ...". So these have places of their own.
+_FIELD = "substr(f.field_kind, 1, instr(f.field_kind || ':', ':') - 1)"
+NAMING = f"(f.field_kind IS NULL OR {_FIELD} IN ('name', 'relation', 'other', 'number', 'id'))"
+_LONG = re.compile(r"\d(?:[\s./-]?\d){4,}")  # digits to pay to, to call or to book with: the step needs none
 DATED = (  # a fact with one whole day
     "f.repeat IS NULL AND (f.field_kind = 'date' OR f.field_kind LIKE 'date:%') "
     "AND f.field_value GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]*'"
@@ -77,12 +86,10 @@ class Places:
         unsaid, today = self.own.unsaid(person), self.today()
         if plans is None:
             plans = near(self.own, self.week, person, today, AHEAD_DAYS, unsaid=unsaid)
-        return {
-            **self._homes(person, unsaid),
-            **self._papers(person, unsaid, today),
-            **self._plans(person, unsaid, plans),
-            **self._said(person, today),
-        }
+        papers, made = self._papers(person, unsaid, today), self._plans(person, unsaid, plans)
+        whose = self._whose(person, unsaid, {one.paper for one in (*papers.values(), *made.values()) if one.paper})
+        dated = {key: replace(one, whose=whose.get(one.paper, ())) for key, one in {**papers, **made}.items()}
+        return {**self._homes(person, unsaid), **dated, **self._said(person, today)}
 
     def _said(self, person: str, today: date) -> dict[str, Source]:
         """Their own words of the last days, those that are no note too, and older ones that say where somebody is."""
@@ -139,8 +146,25 @@ class Places:
             last.isoformat(),
         ):
             if text := self._of_paper(person, row, unsaid):
-                found.append((str(row["field_value"])[:10], f"fact:{row['key']}", text))
-        return {key: Source(text, False, f"from a paper, {day}") for day, key, text in sorted(found)[:MOST_PAPERS]}
+                found.append((str(row["field_value"])[:10], f"fact:{row['key']}", text, str(row["source_evidence_id"])))
+        return {
+            key: Source(text, False, f"from a paper, {day}", paper)
+            for day, key, text, paper in sorted(found)[:MOST_PAPERS]
+        }
+
+    def _whose(self, person: str, unsaid: Unsaid, papers: Collection[str]) -> dict[str, tuple[str, ...]]:
+        """What else these papers say that may name whose they are, by the same rules as their lines."""
+        found: dict[str, list[str]] = {}
+        where = f"f.source_kind = 'record' AND {NAMING} AND f.source_evidence_id IN (SELECT value FROM json_each(?))"
+        rows = self.own.facts(person, where, json.dumps(sorted(papers))) if papers else []
+        numbers: dict[str, list[str]] = {}
+        for row in sorted(rows, key=lambda row: not str(row["field_kind"]).startswith("name")):
+            paper, number = str(row["source_evidence_id"]), str(row["field_kind"]).startswith(("number", "id"))
+            said = (numbers if number else found).setdefault(paper, [])
+            if len(said) < (MOST_NUMBERS if number else MOST_NAMING) and (text := self._of_paper(person, row, unsaid)):
+                bare = text.replace(str(row["field_value"]), "\u2026") if number else text
+                said.append(one_line(_LONG.sub("\u2026", bare), WHOSE_CHARS))
+        return {paper: (*found.get(paper, ()), *numbers.get(paper, ())) for paper in {**found, **numbers}}
 
     def _of_paper(self, person: str, row: sqlite3.Row, unsaid: Unsaid) -> str:
         """What a paper says there, for the step alone; "" when anybody keeps something of it."""
@@ -153,23 +177,25 @@ class Places:
     def _plans(self, person: str, unsaid: Unsaid, plans: Sequence[Near]) -> dict[str, Source]:
         found = {}
         for one in [one for one in plans if one.how in ("", "often") and not one.seen.kept][:MOST_PLANS]:
-            text = one.seen.text
+            text, paper = one.seen.text, ""
             row = self.conn.execute("SELECT * FROM item WHERE id = ?", (one.item,)).fetchone()
             if not one.seen.own:
                 record = self.conn.execute(
                     "SELECT source_evidence_id FROM fact WHERE key = ? AND source_evidence_id IS NOT NULL",
                     (row["fact_key"],),
                 ).fetchone()
-                text = "" if record is not None and self.own.paper_kept(str(record[0])) else clean(unsaid.item(row))
+                paper = "" if record is None else str(record[0])
+                text = "" if paper and self.own.paper_kept(paper) else clean(unsaid.item(row))
             if text.strip() and not says_secret(text):
                 by = f" of {who}" if one.seen.own and (who := self._other(person, row["created_by"])) else ""
                 until = f" to {_day(one.until)}" if one.until is not None and one.until > one.day else ""
-                found[one.seen.key] = Source(text.strip(), one.seen.own, f"a plan{by} for {_day(one.day)}{until}")
+                beside = f"a plan{by} for {_day(one.day)}{until}"
+                found[one.seen.key] = Source(text.strip(), one.seen.own, beside, paper)
         return found
 
     @staticmethod
     def _digest(sources: Mapping[str, Source]) -> str:
-        said = sorted([key, one.beside, one.text] for key, one in sources.items())
+        said = sorted([key, one.beside, one.text, *one.whose] for key, one in sources.items())
         return hashlib.sha256(json.dumps(said, ensure_ascii=False).encode()).hexdigest()
 
     # ---- what is known -----------------------------------------------------------------------------------------------
@@ -276,7 +302,12 @@ class Places:
             for place, key in enumerate(keys, start=1)
             if key in sources
         ]
-        return "\n".join([head, f"Today: {_day(today)}", "", *lines])
+        papers: dict[str, list[int]] = {}
+        for place, key in enumerate(keys, start=1):
+            if key in sources and sources[key].paper:
+                papers.setdefault(sources[key].paper, []).append(place)
+        whose = [_of_one(places, sources[keys[places[0] - 1]].whose) for places in papers.values()]
+        return "\n".join([head, f"Today: {_day(today)}", "", *lines, *([""] if whose else []), *whose])
 
     def note(self, number: int, lines: str) -> dict[str, object]:
         """A second answer takes the first one's place."""
@@ -313,6 +344,14 @@ class Places:
 
     def recover(self) -> None:
         """What was cut short is a round that waits for its picking (`Picking.recover`), and nothing is known yet."""
+
+
+def _of_one(places: Sequence[int], whose: Sequence[str]) -> str:
+    """The lines of one paper, and what else it says."""
+    lines = ", ".join(map(str, places))
+    one = f"Lines {lines} are of one paper" if len(places) > 1 else f"Line {lines} is of a paper"
+    more = "; ".join(f'"{said}"' for said in whose)
+    return f"{one}, which also says: {more}" if more else f"{one}, which says no more"
 
 
 def _day(day: date) -> str:
