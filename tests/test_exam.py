@@ -51,7 +51,8 @@ def database():
         "space_id TEXT DEFAULT 'shared', id INTEGER PRIMARY KEY, matter_id INTEGER, nudge INTEGER DEFAULT 0, "
         "source TEXT DEFAULT 'chat', created_by TEXT DEFAULT 'owner');"
         "CREATE TABLE reminder (id INTEGER PRIMARY KEY, item_id INTEGER, next_due REAL, recipients TEXT, state TEXT, "
-        "text TEXT, until_done INTEGER DEFAULT 1);"
+        "text TEXT, until_done INTEGER DEFAULT 1, days_before INTEGER DEFAULT 0);"
+        "CREATE TABLE item_done (item_id INTEGER, occurrence TEXT);"
         "CREATE TABLE due_period (due_on TEXT, state TEXT);"
         "CREATE TABLE matter (title TEXT, notes TEXT, state TEXT, space_id TEXT);"
         "CREATE TABLE fact (space_id TEXT, statement TEXT, field_value TEXT, status TEXT, superseded_by INTEGER);"
@@ -366,7 +367,7 @@ def test_what_is_to_come_what_is_paid_and_what_the_family_can_see():
     put = "INSERT INTO item(on_date, state, text, space_id, id, matter_id, created_by) VALUES ('2026-05-05', 'open', "
     conn.execute(f"{put}'Visit, room 7', 'shared', 1, 1, 'first')")
     conn.execute(f"{put}'Room 7, a gift', 'personal:first', 2, NULL, 'first')")
-    conn.execute("INSERT INTO reminder VALUES (1, 1, ?, '[\"first\"]', 'active', 'x', 0)", (at,))
+    conn.execute("INSERT INTO reminder VALUES (1, 1, ?, '[\"first\"]', 'active', 'x', 0, 1)", (at,))
     conn.execute("INSERT INTO due_period VALUES ('2026-05-07', 'done'), ('2026-06-07', 'open')")
     conn.execute("INSERT INTO fact VALUES ('shared', 'Room 7', NULL, 'hidden', NULL)")
     conn.execute("INSERT INTO fact VALUES ('personal:first', 'Room 7', NULL, 'confirmed', NULL)")
@@ -390,6 +391,14 @@ def test_what_is_to_come_what_is_paid_and_what_the_family_can_see():
     assert not ok(kind="shared", any=["room 7"], count=0)
     assert ok(kind="shared", any=["room 7"], count=0, after=1, unless=["appointment still"])
     assert not ok(kind="shared", any=["room 7"], count=0, after=1, unless=["the letter still"])
+    conn.execute(
+        "INSERT INTO item_done VALUES (1, '2026-05-06')"
+    )  # its day is done, so what is set for it goes nowhere
+    assert ok(kind="reminds", count=0)
+    conn.execute("DELETE FROM item_done")
+    conn.execute("UPDATE item SET state = 'done' WHERE id = 1")
+    assert ok(kind="reminds", count=0)
+    conn.execute("UPDATE item SET state = 'open' WHERE id = 1")
     conn.execute("UPDATE item SET matter_id = NULL WHERE id = 1")  # a loose one is its maker's, and whom it reminds
     assert ok(kind="shared", any=["room 7"], count=0)
     conn.execute('UPDATE reminder SET recipients = \'["first", "second"]\'')

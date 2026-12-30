@@ -204,11 +204,16 @@ def check(
         return Verdict(f"{what}: {_wanted(one)}", _count(one, len(fits)), str([f"{r[0]} {r[1]} {r[2]}" for r in rows]))
     if kind == "reminds":
         rows = conn.execute(
-            "SELECT r.next_due, r.recipients, COALESCE(i.text, r.text), r.until_done FROM reminder r "
-            "LEFT JOIN item i ON i.id = r.item_id WHERE r.state = 'active' AND r.next_due IS NOT NULL ORDER BY 1"
+            "SELECT r.next_due, r.recipients, COALESCE(i.text, r.text), r.until_done, r.item_id, r.days_before "
+            "FROM reminder r LEFT JOIN item i ON i.id = r.item_id "
+            "WHERE r.state = 'active' AND r.next_due IS NOT NULL AND COALESCE(i.state, 'open') = 'open' ORDER BY 1"
         ).fetchall()
+        marked = {tuple(row) for row in conn.execute("SELECT item_id, occurrence FROM item_done")}
         coming = [
-            (datetime.fromtimestamp(row[0], played.begun.tzinfo), json.loads(row[1]), row[2], row[3]) for row in rows
+            (at, json.loads(row[1]), row[2], row[3])
+            for row in rows
+            for at in (datetime.fromtimestamp(row[0], played.begun.tzinfo),)
+            if (row[4], (at.date() + timedelta(days=row[5])).isoformat()) not in marked  # Core passes over what is done
         ]
         day = _day(one, played)
         found = sum(
