@@ -240,7 +240,9 @@ def check(
                  "muted": "SELECT kind || ' ' || value FROM taste WHERE undone_at IS NULL"}  # fmt: skip
         texts = [str(row[0]) for row in conn.execute(table[kind])]
         fits = [text for text in texts if _any(one["any"], [text]) is not None]
-        return Verdict(f"{kind} {one['any']}: {_wanted(one)}", _count(one, len(fits)), str(texts))
+        sql = "SELECT args, outcome FROM module_call WHERE module_id = 'rounds' ORDER BY id"
+        calls = "; ".join(f"{row[0]} {row[1]}" for row in conn.execute(sql))  # refused, and she said it was done?
+        return Verdict(f"{kind} {one['any']}: {_wanted(one)}", _count(one, len(fits)), f"{texts}; calls: {calls}")
     if kind == "writes_first":
         row = conn.execute("SELECT on_since, times FROM round_pref WHERE person_id = 'first'").fetchone()
         state, times = "on" if row is not None and row[0] is not None else "off", "" if row is None else str(row[1])
