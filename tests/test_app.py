@@ -710,7 +710,7 @@ def test_cores_channel_gateway_gives_each_member_their_agent(make_config, short_
         conn.close()
     expect, _ = app._gateway(cfg)  # no indexes given: the stored ones
     assert expect is not None
-    assert sorted(expect.policy["agents.entries"]) == sorted(["main", *(f"m{k}" for k in stored.values())])
+    assert sorted(expect.policy["agents.entries"]) == sorted(["main", "rounds", *(f"m{k}" for k in stored.values())])
 
 
 def test_channel_mode_puts_each_member_on_their_agent_and_probes_the_model_on_one(make_config, short_dir, tmp_path):

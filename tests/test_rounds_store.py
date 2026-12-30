@@ -149,6 +149,7 @@ def test_a_restore_turns_the_mode_off_and_nothing_of_before_goes_out(core_db):
     ]  # fmt: skip
     # nothing of what may have been forgotten after the snapshot
     assert {tuple(row) for row in conn.execute("SELECT text, do, also FROM find")} == {(None, None, None)}
+    assert {row[0] for row in conn.execute("SELECT why FROM find")} == {"restore"}  # no turn is told of them
     assert {row[0] for row in conn.execute("SELECT words FROM round_question")} == {None}
     assert tuple(conn.execute("SELECT state, because, questions FROM round_again").fetchone()) == ("dropped", "", "[]")
     assert conn.execute("SELECT COUNT(*) FROM when_words").fetchone()[0] == 0

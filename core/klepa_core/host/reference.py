@@ -399,7 +399,7 @@ def settings_of(cfg: Config, *, indexes: Mapping[str, int] | None = None) -> Hos
         memory_assets=memoryassets.ready(cfg.host.runtime_dir),
         search_agents=tuple(standins.agent_id(indexes[person]) for person in cfg.searchers if person in indexes),
         brave_key_path=cfg.brave_key_path,
-        rounds=rounds.ROUNDS,
+        rounds=True,
     )
 
 

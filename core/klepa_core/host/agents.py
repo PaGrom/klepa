@@ -14,7 +14,7 @@ from ..config import Member
 from .standins import agent_id
 
 MAIN = "main"
-ROUNDS_AGENT = "rounds"  # in the config only while the rounds are switched on (rounds.ROUNDS)
+ROUNDS_AGENT = "rounds"  # the looks of the rounds, and nobody's talk (#638)
 CORES = frozenset({MAIN, ROUNDS_AGENT})  # no person's turn ever runs on these
 
 

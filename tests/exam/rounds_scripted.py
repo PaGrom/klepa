@@ -11,6 +11,7 @@ import fakemodel
 RAIN = re.compile(r"(\d{4}-\d\d-\d\d): heavy rain")
 SALE = re.compile(r"tell it here on (\d+) (\w+) at (\d\d:\d\d)")
 NUMBER = re.compile(r"^(\d+)\. .*outdoors", re.MULTILINE)
+GRILL = re.compile(r"^(\d+)\. .*barbecue", re.MULTILINE)
 HOME = re.compile(r"^(\d+)\. .*have lived in (\w+)", re.MULTILINE)
 WISH = re.compile(r"(w\d+), asked for")
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
@@ -35,6 +36,12 @@ def _look(request: fakemodel.Request) -> fakemodel.Say | fakemodel.Call:
         return fakemodel.Call(
             "klepa__bring", {"about": [number[1]], "sort": "changed", "from": "weather", "text": text}
         )
+    if "# Klepa looks around" in request.system and "barbecue" in whole:
+        number = GRILL.search(whole)
+        if seen or number is None or "klepa__ask_town" not in request.system:
+            return fakemodel.Say("done")
+        text = "You want to grill outside: which town do you live in? Then I will look at the weather there."
+        return fakemodel.Call("klepa__ask_town", {"about": number[1], "text": text})
     if (wish := WISH.search(whole)) is not None:
         if not seen:
             return fakemodel.Call("web_search", {"query": "Riverside festival tickets"})

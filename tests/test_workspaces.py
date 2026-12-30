@@ -373,6 +373,7 @@ def test_every_agent_of_the_installation_is_looked_after(core_db, tmp_path):
     made = _workspaces(cfg, conn, turns, Alerts(), None)
     host = layout_of(cfg).workspace.parent
     assert made.folders == {
-        "main": layout_of(cfg).workspace, "m1": host / "workspace-m1", "m2": host / "workspace-m2"
+        "main": layout_of(cfg).workspace, "m1": host / "workspace-m1", "m2": host / "workspace-m2",
+        "rounds": host / "workspace-rounds",
     }  # fmt: skip
     assert made.people == {"m1": first.name, "m2": second.name}

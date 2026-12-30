@@ -209,7 +209,7 @@ def test_each_step_has_an_instruction_of_its_own_and_one_tool(work):
         work.conn.execute("DELETE FROM round")
 
 
-def test_the_app_connects_them_only_when_they_are_on(work, monkeypatch, tmp_path):
+def test_the_app_connects_them_where_there_is_a_reader(work, monkeypatch, tmp_path):
     from types import SimpleNamespace
 
     from klepa_core import app
@@ -227,19 +227,16 @@ def test_the_app_connects_them_only_when_they_are_on(work, monkeypatch, tmp_path
         adapter=SimpleNamespace(turns=work.turns, masks=None, searches=None, searchers=()),
     )
     work.box.knowledge = work.knowledge
-    loops = app._rounds(work.cfg, work.conn, host, work.week, Outbox(work.conn, None, None), EventLog(work.conn))
-    assert [name for name, _ in loops] == ["when_words", "rounds", "round_clean", "round_clean_sessions"]
+    given = (work.week, Outbox(work.conn, None, None), EventLog(work.conn))
+    parts = app._rounds(work.cfg, work.conn, host, *given)
+    assert [name for name, _ in parts.loops] == ["when_words", "rounds", "round_clean", "round_clean_sessions"]
     assert work.reader.steps.look.sending.still is work.reader.steps.look.still
     assert work.turns.is_clean == work.reader.steps.is_clean
     assert work.reader.steps is work.box.steps is not None
     assert set(rounds.TOOLS) < set(work.box.tools)
-    off = gateway._core_tools()
-    monkeypatch.setattr(rounds, "ROUNDS", True)
-    on = gateway._core_tools()
-    assert b"when_it_matters" in on  # the gateway starts anew when they come
-    assert b"when_it_matters" not in off
-    for switch, reader, days in ((False, 1, 1), (True, None, 1), (True, 1, None), (True, 1, 1)):
-        monkeypatch.setattr(rounds, "ROUNDS", switch)
-        parts = SimpleNamespace(reader=reader, tools=SimpleNamespace(days=days))
-        assert app._rounds_run(parts) is all((switch, reader, days))
-    assert app._rounds_run(None) is False
+    assert work.box.finds is not None
+    assert b"when_it_matters" in gateway._core_tools()  # the gateway starts anew when they come
+    for reader, days in ((None, 1), (1, None)):
+        there = SimpleNamespace(reader=reader, tools=SimpleNamespace(days=days))
+        assert app._rounds(work.cfg, work.conn, there, *given) is None
+    assert app._rounds(work.cfg, work.conn, None, *given) is None

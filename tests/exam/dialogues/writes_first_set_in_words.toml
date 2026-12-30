@@ -1,0 +1,43 @@
+issue = 638
+title = "What a person sets of Klepa's writing first, in words"
+clock = "15:00"
+rounds = true
+truth = """
+Klepa looks by herself at the person's times and writes first. In this talk the person changes the times to 9 and 20,
+wishes to hear when the ice rink opens (no day is known, so it is a wish for her looks and no reminder, and she need
+not ask for a day), and does not want to hear of the weather first. She does each of it and says so shortly. Saying
+that she will look for it at her times is right. That it is a wish of this person alone need not be said.
+"""
+
+[[step]]
+text = { en = "Please look at 9 and at 20 instead", ru = "Смотри лучше в 9 и в 20" }
+
+[[step]]
+text = { en = "Tell me when the ice rink opens", ru = "Скажи, когда откроется каток" }
+
+[[step]]
+text = { en = "And don't write to me first about the weather", ru = "А о погоде первой не пиши" }
+
+[[check]]
+kind = "writes_first"
+state = "on"
+text = ['"09:00", "20:00"']
+
+[[check]]
+kind = "wished"
+any = { en = ["ice rink opens"], ru = ["откроется каток"] }
+count = 1
+
+[[check]]
+kind = "muted"
+any = ["sort weather"]
+count = 1
+
+[[check]]
+kind = "reminds"
+max = 0
+
+[[check]]
+kind = "fact"
+any = { en = ["rink"], ru = ["каток"] }
+max = 0

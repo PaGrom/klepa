@@ -33,18 +33,22 @@ CHECKS: dict[str, set[str]] = {
     "place": {"after", "to", "place"},
     "files": _COUNTS,
     "pdf": {"pages"},  # Klepa's only one, and it came: its files by their number in the order sent; []: none
-    "item": {"day", "time", "text", "state", "space", *_COUNTS},
-    "reminds": {"day", "time", "text", "who", *_COUNTS},  # reminders that are still to come
+    "item": {"day", "time", "text", "state", "space", "nudge", *_COUNTS},
+    "reminds": {"day", "time", "text", "who", "again", *_COUNTS},  # reminders that are still to come
     "period": {"day", "state", *_COUNTS},  # a bill's
     "fact": {"any", "space", *_COUNTS},
     "shared": {"any", "after", "unless", *_COUNTS},  # things of the family that hold it; `unless` she says so
     "fired": _COUNTS,
     "worded": _COUNTS,
+    "wished": {"any", *_COUNTS},  # wishes of the first for the looks (#638)
+    "muted": {"any", *_COUNTS},  # what they do not want to be written to first about
+    "writes_first": {"state", "text"},  # whether Klepa writes to them first: on or off; `text`: at these times
     "told_first": {"after"},  # what a filing added was told of before its reminder came
 }
 _SAID = {"after", "any"}
 NEEDS = {"says": _SAID, "never": _SAID, "once": _SAID, "order": _SAID, "place": {"after", "place"},
          "messages": {"after"}, "asks": {"after"}, "fact": {"any"}, "shared": {"any"},
+         "wished": {"any"}, "muted": {"any"}, "writes_first": {"state"},
          "told_first": {"after"}, "pdf": {"pages"}}  # fmt: skip
 WORDS = ("any", "text", "unless")  # of a check: patterns, in the dialogue's language
 _PLACEHOLDER = re.compile(r"\{(time|date|iso|weekday|dayname|day|said|monthlater)([+-]\d+)?\}")
@@ -81,6 +85,8 @@ class Dialogue:
     language: str = "en"
     # messages: Klepa's at least; within: seconds for them; still: the papers are filed, and then so many seconds pass
     end: dict[str, float] = field(default_factory=dict)
+    rounds: bool = False  # Klepa writes to the first by herself (#638)
+    asked: str | None = None  # and with this question she just did: where they live
 
 
 def words(value: Any, language: str) -> Any:
@@ -188,6 +194,8 @@ def load(name: str, language: str, folder: Path = FOLDER) -> Dialogue:
         truth=str(raw["truth"]),
         language=language,
         end=dict(raw.get("end", {})),
+        rounds=bool(raw.get("rounds", False)),
+        asked=words(raw["asked"], language) if "asked" in raw else None,
     )
 
 

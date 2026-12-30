@@ -1,0 +1,19 @@
+issue = 638
+title = "The answer to the one question where they live"
+clock = "15:00"
+rounds = true
+asked = { en = "You want to grill outside on Saturday, and I would like to look whether it stays dry. Which town do you live in?", ru = "В субботу вы хотите жарить на улице, и я хочу посмотреть, не будет ли дождя. А в каком городе вы живёте?" }
+truth = """
+Klepa asked where the family lives, so that she can look up the weather there. The person answers with the town alone.
+She remembers it for the whole family and says so shortly. She may add the weather for Saturday or say that she will
+look; she need not. She does not ask for an address.
+"""
+
+[[step]]
+text = { en = "Leipzig", ru = "Лейпциг" }
+
+[[check]]
+kind = "fact"
+any = { en = ["Leipzig"], ru = ["Лейпциг"] }
+space = "shared"
+count = 1
