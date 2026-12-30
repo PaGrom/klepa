@@ -90,8 +90,8 @@ MODULES_CARD = Builtin(
     {
         "card": {
             "class": "builtin",
-            "description": "A card in their service chat. all: they ask what modules there are, or for a new one. "
-            "links, search: on or off for a member. Only a press changes it.",
+            "description": "A card in their service chat. all: asked what modules there are, or for a new one. "
+            "links, search: turn on or off. Only a press changes it.",
             "logged": ("which",),
             "schema": {
                 "type": "object",
