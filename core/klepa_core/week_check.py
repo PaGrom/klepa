@@ -23,7 +23,7 @@ LONG_DIGITS = 5  # a number to call or to pay to, not a year or a room
 _DASH = "[-\u2010-\u2015]"
 _WORD = re.compile(r"\w+")
 _TIME = re.compile(
-    r"(?<![\d:.])(\d{1,2}):([0-5]\d)(?![\d:])(?:\s?([ap])\.?m\b)?|(?<![\d:.])(\d{1,2})\s?([ap])\.?m\b", re.I
+    r"(?<![\d:.])(\d{1,2}):([0-5]\d)(?!\d|:\d)(?:\s?([ap])\.?m\b)?|(?<![\d:.])(\d{1,2})\s?([ap])\.?m\b", re.I
 )
 _LINK = re.compile(  # each from where a word begins, so that a long run of letters and dots is read once
     r"https?://\S+|(?<![\w.+-])[\w.+-]+@[\w.-]+|(?<![\w.@-])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b(?:/\S*)?",

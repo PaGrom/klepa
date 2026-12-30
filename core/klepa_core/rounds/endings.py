@@ -7,6 +7,7 @@ A find taken is not sent yet (`send.py`): Core looks once more right before.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
@@ -34,6 +35,7 @@ ENDINGS = ("bring", "leave", "look_again")
 DO = ("put it down", "remind me", "show it")
 LEAVE = ("nothing new", "known already", "not important", "unsure")
 FAMILY = "family"  # `from` of a find that rests on what they have themselves
+_APART = re.compile(r"[\s,;+&]+")  # between the names in `from`
 ASKED_FOR = "asked for"
 MOST_ALSO = 3
 REFUSALS = 2
@@ -66,7 +68,7 @@ class Endings:
     def look_again(self, turn: Turn, params: Mapping[str, Any]) -> dict[str, Any]:
         self._on(turn)
         try:
-            [key] = self._keys(turn, [params["about"]], "about")
+            [key] = self._keys(turn, [params["about"]], "about", wishes=True)
             at = moment_of(params["at"], self.pictures.zone)
             self.again.fits(turn.person, key, at, params["because"], self.seen(turn.number))
         except Unfit as why:
@@ -95,8 +97,8 @@ class Endings:
             hints = () if hub is None else tuple(hub.hints(turn.person))
             if (why := wrong(text, self.seen(turn.number, hints=hints))) is not None:
                 raise Unfit(why)
-            source = self._source(turn, str(params.get("from", "")), about, text)
-            self._names_its_town(turn, text, source)
+            source, tools = self._source(turn, str(params.get("from", "")), about, text)
+            self._names_its_town(turn, text, tools)
             until = None
             if params.get("until"):
                 until = moment_of(params["until"], self.pictures.zone, end=True).timestamp()
@@ -200,7 +202,7 @@ class Endings:
 
     def _keys(self, turn: Turn, numbers: Sequence[object], what: str, *, wishes: bool = False) -> list[str]:
         """What the numbers stand for: matters of this look, and things a module returned in it. A wish is one only
-        where it is what the find answers."""
+        where it is what the find answers, or what waits for its answer."""
         found = []
         for one in dict.fromkeys(str(one).strip().rstrip(".") for one in numbers):
             key = self.box.key(turn.number, one)
@@ -259,27 +261,46 @@ class Endings:
         ).fetchone()  # fmt: skip
         return None if row is None else str(row[0])
 
-    def _source(self, turn: Turn, given: str, about: Sequence[str], text: str) -> dict[str, Any]:
-        """Where it comes from, for Core's own line: a site, a module, or nothing when the family has it itself."""
-        look, letters = turn.number, [its[0] for key in about if (its := of_module(key))]
-        whole, there = given.strip().lower(), self.shown.outside(look)
-        hosts, modules = self.shown.hosts(look), there - {WEB}
-        source: dict[str, Any] = {"module": letters[0]} if letters else {}
-        named = next((one for one in modules if whole == one or whole.startswith(f"{one}_")), None)
-        if whole not in ("", FAMILY) and bare_host(whole) in hosts:
-            source["site"], of = bare_host(whole), {WEB, *letters}
-        elif named is not None:
-            source, of = {"module": letters[0] if letters else named}, {named, *letters}
-        elif whole in ("", FAMILY) and (whole or letters or not there):
-            of = set(letters)
-        else:
-            raise Unfit(f"from: name what it rests on: {self._these(hosts, modules)}")
-        if there - of and not rests(text, self.seen(look, of)):  # it was shown, but not by this one
-            raise Unfit(f"from: a day, a time or a number of it is not from there: {self._these(hosts, modules)}")
-        self._not_muted(turn.person, source.get("site"))
-        return source
+    def _source(self, turn: Turn, given: str, about: Sequence[str], text: str) -> tuple[dict[str, Any], set[str]]:
+        """Where it comes from, for Core's own line: sites and modules, or nothing when the family has it itself; and
+        the sources it is held against. A letter's day and the forecast for it are two."""
+        look, there = turn.number, self.shown.outside(turn.number)
+        hosts, asked = self.shown.hosts(look), there - {WEB}
+        modules, sites = dict.fromkeys(its[0] for key in about if (its := of_module(key))), dict[str, None]()
+        names = [one for one in _APART.split(given.lower()) if one not in ("", "and")]
+        if not names and there and not modules:
+            raise Unfit(f"from: name what it rests on: {self._these(hosts, asked)}")
+        for one in names:
+            if one == FAMILY:
+                continue
+            if (module := next((its for its in asked if one == its or one.startswith(f"{its}_")), None)) is not None:
+                modules[module] = None
+            elif (host := bare_host(one)) in hosts:
+                sites[host] = None
+            else:
+                raise Unfit(f"from: {one[:40]!r} is none of what it can rest on: {self._these(hosts, asked)}")
+        of = {*modules, *([WEB] if sites else [])}
+        if there - of and not rests(text, self.seen(look, of)):  # it was shown, but not by these
+            raise Unfit(self._unnamed(look, text, of, there - of))
+        for site in sites:
+            self._not_muted(turn.person, site)
+        return ({"sites": [*sites], "modules": [*modules]} if of else {}), of
 
-    def _names_its_town(self, turn: Turn, text: str, source: Mapping[str, Any]) -> None:
+    def _unnamed(self, look: int, text: str, of: set[str], others: set[str]) -> str:
+        """Which source a find took its words from and did not name: said the other way round, it was read as if they
+        were not from there."""
+        one = [source for source in sorted(others) if rests(text, self.seen(look, {*of, source}))]
+        sites, modules = sorted(self.shown.hosts(look))[:20], [its for its in one or sorted(others) if its != WEB]
+        web = f"{'one of ' if len(sites) > 1 else ''}{', '.join(sites)}" if WEB in (one or others) and sites else ""
+        these = (" or " if one else " and ").join([web] * bool(web) + modules)
+        if not these:
+            return "from: a day, a time or a number in the text has no source you could name: say it without"
+        return (
+            f"from: a day, a time or a number in the text comes from {these}, which you did not name. "
+            "Name it in from as well (with commas, if it is several)"
+        )
+
+    def _names_its_town(self, turn: Turn, text: str, of: Collection[str]) -> None:
         """What was asked for one town says which, so that the person sees a wrong one. Said once, and it
         does not count as a refusal: in the family's language the town may have a name of its own, which Core does not
         know."""
@@ -289,8 +310,7 @@ class Endings:
                 "SELECT tool, words FROM round_question WHERE round_id = ? AND state = 'asked' AND words IS NOT NULL",
                 (turn.number,),
             )
-            if ("site" in source and row["tool"] == WEB_SEARCH)
-            or str(row["tool"]).startswith(f"{source.get('module')}_")
+            if any(row["tool"] == WEB_SEARCH if one == WEB else str(row["tool"]).startswith(f"{one}_") for one in of)
         ]
         towns = [one for one in self.pictures.places.where(turn.person).towns if any(named_in(q, one) for q in asked)]
         if towns and turn.number not in self._town_said and not any(named_in(text, one) for one in towns):
@@ -300,11 +320,12 @@ class Endings:
 
     @staticmethod
     def _these(hosts: Collection[str], modules: Collection[str]) -> str:
-        return f"{', '.join([*sorted(hosts)[:20], *sorted(modules)])}; or {FAMILY}, when nothing in it is from outside"
+        these = ", ".join([*sorted(hosts)[:20], *sorted(modules)])
+        return f"{these} (with commas, if it is several); or {FAMILY}, when nothing in it is from outside"
 
-    def _not_muted(self, person: str, site: str | None) -> None:
+    def _not_muted(self, person: str, site: str) -> None:
         muted = "SELECT 1 FROM taste WHERE person_id = ? AND kind = 'sender' AND value = ? AND undone_at IS NULL"
-        if site is not None and self.conn.execute(muted, (person, site)).fetchone() is not None:
+        if self.conn.execute(muted, (person, site)).fetchone() is not None:
             raise Unfit("they asked not to hear of this: leave it")
 
     def _wish(self, turn: Turn, params: Mapping[str, Any], about: Sequence[str]) -> int | None:

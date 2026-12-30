@@ -437,7 +437,7 @@ async def test_a_find_that_rests_on_a_town_names_it(home):
     await home.begin()
     assert await home.ask("tile museum Potsdam opening hours", 1) is None
     home.steps.found(home.message, home.run, HOURS)
-    find = {"about": ["1"], "sort": "will not work", "from": "museum.example"}
+    find = {"about": ["1"], "sort": "will not work", "from": "museum.example, family"}
     said = await home.refused("bring", 2, text="The tile museum opens only at 12:00 on 2 January.", **find)
     assert "name in the text the town it holds for, as one says it in their language: Potsdam." in said
     # in Russian, as the family may write it

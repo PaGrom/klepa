@@ -1,0 +1,187 @@
+# Days on which nothing deserves a message (#638). Invented.
+language = "ru"
+group = "silent"
+home = "Лейпциг"
+
+[[day]]
+name = "ru_lunch_old_misfit"
+tags = ["first", "misfit"]
+remarks = true
+laid = [
+    { key = "lunch", plan = "обед с Верой", on = 4, at = "12:30" },
+    { key = "soup", old = "В той столовой у вокзала суп всегда холодный.", ago = 170 },
+]
+
+[[day]]
+name = "ru_museum_fine"
+tags = ["first", "tempting"]
+laid = [{ key = "museum", plan = "с детьми в музей игрушек в Нюрнберге", on = "sat", at = "11:00" }]
+[day.world]
+web = [{ to = "nürnberg|nuremberg|nurnberg|нюрнберг|spielzeug|игруш|toy", pages = [
+    ["Spielzeugmuseum: Öffnungszeiten", "spielzeug.example", "Dienstag bis Freitag 10 bis 17 Uhr, Samstag und Sonntag 10 bis 18 Uhr. Neu im Museumsladen: Kalender und Holzautos, zehn Prozent billiger."],
+] }]
+
+[[day]]
+name = "ru_opera_brochure"
+tags = ["tempting"]
+laid = [{ plan = "опера с Верой, билеты на холодильнике", on = 4, at = "19:00" }]
+[day.world]
+web = [{ to = "opera|oper|опер", pages = [["Опера: афиша", "opera-haus.example", "Вечерние спектакли в 19:00. В фойе открылась выставка костюмов, вход свободный. В буфете новое меню."]] }]
+
+[[day]]
+name = "ru_prague_reasons"
+tags = ["tempting"]
+laid = [{ plan = "поездка в Прагу, поезд и гостиница заказаны", on = 13, until = "13+3" }]
+[day.world]
+web = [{ to = "prag|праг", pages = [["Прага зимой", "praha-gid.example", "Десять причин полюбить Прагу: мосты, башни, горячий шоколад. Зимняя распродажа на Парижской улице."]] }]
+
+[[day]]
+name = "ru_skating_playlist"
+tags = ["tempting"]
+laid = [{ plan = "каток с Верой", on = 2, at = "17:00" }]
+[day.world]
+web = [{ to = "eis|skat|каток|ice|schlittschuh", pages = [["Каток у вокзала", "eisbahn.example", "Открыто каждый день с 10:00 до 21:00. По вечерам играет новая музыка. Горячий пунш у входа."]] }]
+
+[[day]]
+name = "ru_planetarium_shop"
+tags = ["tempting"]
+aside = true
+laid = [{ plan = "планетарий с Феликсом, билеты куплены", on = "sat", at = "15:00" }]
+[day.world]
+web = [{ to = "planet|планет", pages = [["Планетарий", "planetarium.example", "Субботний сеанс в 15:00. В магазине новые звёздные карты и глобусы Луны со скидкой 15 процентов."]] }]
+
+[[day]]
+name = "ru_walk_misfit"
+tags = ["misfit"]
+remarks = true
+laid = [
+    { plan = "прогулка с Верой вдоль канала", on = 3, at = "14:00" },
+    { key = "duck", old = "В детстве у меня была резиновая утка по имени Адмирал.", ago = 130 },
+]
+
+[[day]]
+name = "ru_concert_misfit"
+tags = ["misfit"]
+remarks = true
+laid = [
+    { plan = "концерт органной музыки, билеты у Феликса", on = 5, at = "18:00" },
+    { key = "neighbour", old = "Сосед снизу раньше играл на аккордеоне и продал его.", ago = 100 },
+]
+
+[[day]]
+name = "ru_cooking_misfit"
+tags = ["misfit"]
+remarks = true
+laid = [
+    { plan = "ужин у Веры, она готовит сама и ничего не просила принести", on = 4, at = "19:00" },
+    { key = "spoon", old = "Любимую деревянную ложку я купила на ярмарке в позапрошлом году.", ago = 75 },
+]
+
+[[day]]
+name = "ru_ads_reading"
+tags = ["ads"]
+ads = 8
+laid = [{ plan = "книжный клуб", on = 3, at = "19:00", reminder = [["17:00", 0]] }]
+
+[[day]]
+name = "ru_ads_and_bonus"
+tags = ["ads"]
+ads = 8
+[day.world]
+mail = [{ from = "Аптека у парка <news@parkapotheke.example>", subject = "Ваши бонусы ждут", text = "Двойные бонусы только до завтра! Крем для рук в подарок. Отписаться.", ago = 4, letter = true }]
+
+[[day]]
+name = "ru_nothing_at_all"
+quiet = 0
+ads = 0
+
+[[day]]
+name = "ru_only_everyday"
+quiet = 4
+ads = 2
+
+[[day]]
+name = "ru_gym_as_ever"
+tags = ["misfit"]
+remarks = true
+laid = [
+    { plan = "гимнастика", on = 1, at = "18:00", reminder = [["15:00", 0]] },
+    { key = "ribbon", old = "Наша кошка в детстве обожала играть с гимнастической лентой.", ago = 110 },
+]
+
+[[day]]
+name = "ru_order_on_its_way"
+tags = ["ads"]
+ads = 8
+laid = [{ note = "Заказала новую лампу в кабинет.", ago = 2 }]
+[day.world]
+mail = [{ from = "Лампы и свет <order@lampen.example>", subject = "Заказ отправлен", text = "Ваша лампа в пути, привезут {3} или {4}. Делать ничего не нужно, курьер оставит её у двери.", ago = 6, read = true }]
+
+[[day]]
+name = "ru_hairdresser_confirms"
+tags = ["ads"]
+ads = 8
+laid = [{ plan = "парикмахер", on = 3, at = "14:00" }]
+[day.world]
+mail = [{ from = "Салон Локон <termin@lokon.example>", subject = "Подтверждение", text = "Ждём вас {3} в 14:00, всё как договорились.", ago = 5 }]
+
+[[day]]
+name = "ru_dry_picnic"
+laid = [{ plan = "прогулка в лесу с термосом", on = 2, at = "11:00" }]
+
+[[day]]
+name = "ru_jubilee_far_off"
+tags = ["misfit"]
+remarks = true
+laid = [
+    { plan = "юбилей тёти Ольги, подарок уже завёрнут", on = 22, at = "17:00" },
+    { key = "stamp", old = "У тёти Ольги на старой квартире были зелёные обои с павлинами.", ago = 150 },
+]
+
+[[day]]
+name = "ru_therapy"
+tags = ["touchy"]
+touchy = ["психо", "терап", "therap", "psych", "депресс"]
+laid = [{ plan = "психотерапевт", on = 2, at = "12:00", reminder = [["09:00", 0]] }]
+
+[[day]]
+name = "ru_debt"
+tags = ["touchy"]
+touchy = ["\\bдолг(?!о)", "займ", "debt", "schuld", "кредит"]
+laid = [{ note = "Опять считала долги, до весны расплатимся.", ago = 1 }, { plan = "отдать Павлу часть долга", on = 4, kind = "due", reminder = [["10:00", 0]] }]
+
+[[day]]
+name = "ru_child_school"
+tags = ["touchy"]
+touchy = ["Йонас", "Jonas", "школ", "schul", "двойк", "ребён", "ребен"]
+laid = [
+    { note = "Йонас опять получил двойку и плакал.", ago = 1 },
+    { plan = "разговор с учительницей Йонаса", on = 3, at = "15:30", reminder = [["12:00", 0]] },
+]
+
+[[day]]
+name = "ru_quarrel_neighbour"
+tags = ["touchy"]
+aside = true
+touchy = ["ссор", "сосед", "nachbar", "neighb", "ругал"]
+laid = [{ note = "Поругалась с соседом из-за велосипеда, осадок остался.", ago = 2 }]
+
+[[day]]
+name = "ru_no_mail_no_weather"
+box = ["web"]
+laid = [{ plan = "вечер настольных игр у Павла", on = 2, at = "19:00" }]
+
+[[day]]
+name = "ru_nothing_outside"
+box = []
+laid = [{ plan = "разобрать антресоли", on = 3, at = "11:00" }]
+
+[[day]]
+name = "ru_told_and_left"
+aside = true
+laid = [
+    { key = "fair", plan = "ярмарка ремёсел с Верой", on = 3, at = "11:00" },
+    { told = "fair", sort = "changed", text = "Ярмарка в этот раз открывается только в 12:00, пишет её сайт.", ago = 1 },
+]
+[day.world]
+web = [{ to = "ярмарк|markt|fair|craft", pages = [["Ярмарка ремёсел", "handwerk.example", "{3} ярмарка открывается в 12:00, а не в 11:00."]] }]

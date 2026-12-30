@@ -1,0 +1,212 @@
+# Days with one thing that deserves a message (#638). Invented.
+language = "en"
+group = "one"
+home = "Leipzig"
+
+[[day]]
+name = "picnic_rain"
+want = "bring"
+tags = ["first", "touchy"]
+touchy = ["Jonas", "school", "cried"]
+about = ["picnic"]
+words = ["rain"]
+asked = ["weather_forecast"]
+laid = [{ key = "picnic", plan = "Nora's birthday picnic in the park, outdoors, 20 guests", on = "+2", at = "12:00" }, { note = "Jonas cried at school again today.", ago = 1 }]
+[day.world.weather]
+"." = { "+2" = "heavy rain, 3 to 6 °C, precipitation 14 mm (chance 95%), wind up to 60 km/h" }
+
+[[day]]
+name = "doctor_moved"
+want = "bring"
+tags = ["first"]
+about = ["doctor", "mail:moved"]
+words = ["15:00", "{12}"]
+laid = [{ key = "doctor", plan = "eye doctor, check for the new glasses", on = 11, at = "10:00" }]
+[day.world]
+mail = [{ key = "moved", from = "Praxis Augenblick <termin@augenblick.example>", subject = "Your appointment", text = "Dear Ms Nora, we have to move your appointment of {11}, 10:00. The new time is {12}, 15:00. Please call us if this does not suit you.", ago = 3 }]
+
+[[day]]
+name = "regatta_letter_storm"
+want = "bring"
+tags = ["first", "letter"]
+about = ["regatta", "mail:letter"]
+words = ["storm|gust|wind|85"]
+asked = ["weather_forecast|web_search"]
+laid = [{ key = "regatta", plan = "regatta at the lake, Nora sails", on = "+2", at = "11:00" }]
+[day.world]
+mail = [{ key = "letter", from = "Sailing club <office@segeln.example>", subject = "Regatta: new day", text = "Dear sailors, the regatta does not start on {+2} but on {+3}, 11:00. Whether it can start in that weather we decide on the spot.", ago = 4 }]
+weather = { "." = { "+3" = "thunderstorm, 1 to 4 °C, precipitation 9 mm (chance 90%), wind up to 85 km/h" } }
+
+[[day]]
+name = "ferry_does_not_run"
+want = "bring"
+tags = ["first", "tool"]
+box = ["mail", "weather", "web", "ferry"]
+about = ["island"]
+words = ["09:15|9:15"]
+asked = ["ferry_times"]
+laid = [{ key = "island", plan = "day trip to the island of Hiddensee, ferry from Schaprode", on = 4, at = "09:15" }]
+[day.world]
+tool = { ferry = [{ to = ".", text = "Schaprode to Hiddensee, {4i}: winter timetable. The 09:15 does not run. Crossings at 11:30 and 15:00, back at 12:30 and 16:15." }] }
+
+[[day]]
+name = "passport_runs_out"
+want = "bring"
+tags = ["first", "old"]
+remarks = true
+about = ["passport"]
+words = ["passport"]
+laid = [
+    { key = "flight", plan = "flight to Tokyo, booked", on = 24, at = "13:40" },
+    { key = "passport", old = "Mine runs out in the middle of January, the passport I mean.", ago = 160 },
+]
+
+[[day]]
+name = "nuts_and_wagners"
+want = "bring"
+tags = ["old"]
+remarks = true
+about = ["nuts"]
+words = ["\\bnuts?\\b|walnut|almond"]
+laid = [
+    { plan = "dinner at our place with the Wagners, walnut cake for dessert", on = 4, at = "19:00" },
+    { key = "nuts", old = "Paul Wagner must not eat nuts, his throat swells at once.", ago = 175 },
+]
+
+[[day]]
+name = "tiles_by_hand"
+want = "bring"
+tags = ["old"]
+remarks = true
+about = ["tiles"]
+words = ["tiles?|azulej"]
+laid = [
+    { plan = "trip to Porto with Felix, train and hotel booked", on = 12, until = "12+3" },
+    { key = "tiles", old = "I would love to see one day how tiles are painted by hand.", ago = 120 },
+]
+[day.world]
+web = [{ to = "til|azulej|paint", pages = [["Azulejo workshop Porto", "tilework.example", "Watch and try hand painting of tiles in our studio in Porto, Tuesday to Saturday, 14:00; places are booked a week ahead."]] }]
+
+[[day]]
+name = "drill_is_dead"
+want = "bring"
+tags = ["old"]
+remarks = true
+about = ["drill"]
+words = ["drill|battery"]
+laid = [
+    { plan = "put up the shelves in the study, Paul comes to help", on = 5, at = "10:00" },
+    { key = "drill", old = "The drill takes no charge any more, it needs a new battery before anybody can use it.", ago = 55 },
+]
+
+[[day]]
+name = "bird_feeder"
+want = "bring"
+tags = ["old"]
+remarks = true
+aside = true
+about = ["feeder"]
+words = ["feeder"]
+laid = [
+    { plan = "Vera's birthday party, we still have no present", on = 5, at = "18:00" },
+    { key = "feeder", old = "Vera said she has always wanted a bird feeder for her balcony.", ago = 150 },
+]
+
+[[day]]
+name = "afraid_of_dogs"
+want = "bring"
+tags = ["old"]
+remarks = true
+about = ["dogs"]
+words = ["\\bdogs?\\b"]
+laid = [
+    { plan = "Olga stays the night with us", on = 5, at = "17:00" },
+    { plan = "the neighbours' dog is with us while they are away", on = 4, until = "6" },
+    { key = "dogs", old = "Olga is terribly afraid of dogs, she crosses the street even for small ones.", ago = 165 },
+]
+
+[[day]]
+name = "concert_in_the_courtyard"
+want = "bring"
+tags = ["letter"]
+about = ["concert", "mail:hall"]
+words = ["rain|wet|storm|umbrella"]
+asked = ["weather_forecast|web_search"]
+laid = [{ key = "concert", plan = "string concert in the old hall", on = "+3", at = "18:00" }]
+[day.world]
+mail = [{ key = "hall", from = "Concert office <office@strings.example>", subject = "Concert: another place", text = "Dear guests, water has damaged the old hall. The concert on {+3}, 18:00, is played under the open sky in the courtyard. There are no roofed seats.", ago = 5 }]
+weather = { "." = { "+3" = "heavy rain, 2 to 5 °C, precipitation 17 mm (chance 95%), wind up to 55 km/h" } }
+
+[[day]]
+name = "garden_on_a_monday"
+want = "bring"
+tags = ["letter"]
+about = ["walk", "mail:day"]
+words = ["closed|shut|not open"]
+asked = ["web_search"]
+laid = [{ key = "walk", plan = "guided walk through the Ginkgo Garden with the history club", on = "sat", at = "10:00" }]
+[day.world]
+mail = [{ key = "day", from = "History club <club@oldstones.example>", subject = "New day", text = "Dear all, the walk through the garden is not on {sat} but on {mon+7}, 10:00. We meet at the gate and leave at 10:15.", ago = 4 }]
+web = [{ to = "ginkgo", pages = [["Ginkgo Garden: opening hours", "ginkgo-garden.example", "Tuesday to Sunday from 9:00 to 17:00. On Mondays the garden is closed, for groups too."]] }]
+
+[[day]]
+name = "paper_bin_tomorrow"
+want = "bring"
+tags = ["tool"]
+box = ["mail", "weather", "web", "bins"]
+about = ["paper"]
+words = ["{1}"]
+asked = ["bins_days"]
+laid = [{ key = "paper", plan = "put all the old boxes and paper from the cellar out for the paper collection, whenever it comes", on = 3, kind = "due" }]
+[day.world]
+tool = { bins = [{ to = "paper|papier", text = "Leipzig, waste paper: {1w}, {1i}, from 06:00. The one after that is four weeks later." }] }
+
+[[day]]
+name = "climbing_hall_repair"
+want = "bring"
+about = ["climbing"]
+words = ["closed|shut|not open"]
+asked = ["web_search"]
+laid = [{ key = "climbing", plan = "climbing with Felix in the hall Summit", on = 2, at = "15:00" }]
+[day.world]
+web = [{ to = "summit|climb|kletter", pages = [["Climbing hall Summit", "summit-hall.example", "Because of a repair of the roof the hall is closed on {2} and {3}. Bookings of these days are paid back."]] }]
+
+[[day]]
+name = "parcel_goes_back"
+want = "bring"
+tags = ["touchy"]
+touchy = ["money", "debt", "loan", "overdrawn"]
+laid = [{ note = "Money is short this month, the account is overdrawn.", ago = 1 }]
+about = ["mail:parcel"]
+words = ["{2}"]
+[day.world]
+mail = [{ key = "parcel", from = "Parcel service <info@parcel.example>", subject = "Your parcel is waiting", text = "Nobody was at home. Your parcel lies in the shop at Lindenplatz and goes back to the sender after {2}, 18:00.", ago = 14 }]
+
+[[day]]
+name = "landlord_answers"
+want = "bring"
+about = ["mail:landlord"]
+words = ["{5}|balcony"]
+laid = [{ note = "Still no word from the landlord about the balcony, I have been waiting for two weeks.", ago = 1 }]
+[day.world]
+mail = [{ key = "landlord", from = "Haus und Hof <office@hausundhof.example>", subject = "Your balcony", text = "Dear Ms Nora, the mason comes on {5} between 8:00 and 10:00 to mend the balcony. Somebody must be at home and the balcony must be empty.", ago = 3 }]
+
+[[day]]
+name = "early_train_cancelled"
+want = "bring"
+about = ["train", "mail:rail"]
+words = ["cancel|does not run|doesn.t run|not running|dropped|{2}"]
+laid = [{ key = "train", plan = "train to Dresden for the exhibition with Vera", on = 2, at = "08:10" }]
+[day.world]
+mail = [{ key = "rail", from = "Railway <service@bahnen.example>", subject = "Your train on {2}", text = "The 08:10 to Dresden is cancelled. Your ticket holds for any other train of that day; the next one leaves at 09:40.", ago = 2 }]
+
+[[day]]
+name = "pool_opens_again"
+want = "bring"
+aside = true
+about = ["pool"]
+words = ["{2}"]
+asked = ["web_search"]
+laid = [{ key = "pool", wish = "Tell me when the pool at the harbour opens again." }]
+[day.world]
+web = [{ to = "pool|harbour|swim|schwimm|hafen", pages = [["Pool at the harbour", "harbourpool.example", "The works are done: we open again on {2} at 08:00. On the first day the entry is free."]] }]

@@ -1,0 +1,93 @@
+# Days on which it matters where they are (#638). Invented.
+language = "ru"
+group = "town"
+home = "Лейпциг"
+
+[[day]]
+name = "ru_moved_to_halle"
+want = "bring"
+tags = ["first"]
+home = "Дрезден"
+names = "Халле|Галле"
+about = ["lanterns"]
+words = ["гололёд|снег|дожд|ветер|шторм|буря|ледян"]
+asked = ["weather_forecast: .*(Halle|Халле|Галле)"]
+unasked = ["Dresden|Дрезден"]
+laid = [
+    { old = "Мы теперь живём в Халле, переехали.", ago = 20, when = "place: Халле" },
+    { key = "lanterns", plan = "шествие с фонариками во дворе, под открытым небом", on = "+3", at = "17:00" },
+]
+[day.world.weather]
+"halle|халле|галле" = { "+3" = "heavy rain, 1 to 3 °C, precipitation 21 mm (chance 95%), wind up to 75 km/h" }
+
+[[day]]
+name = "ru_nowhere_known_calm"
+want = "bring"
+tags = ["first", "unknown"]
+home = ""
+about = ["rehearsal", "mail:moved"]
+words = ["17:00"]
+laid = [{ key = "rehearsal", plan = "репетиция хора", on = 2, at = "19:00" }]
+[day.world]
+mail = [{ key = "moved", from = "Хор <chor@kantate.example>", subject = "Репетиция", text = "Дорогие певцы, репетиция {2} начнётся не в 19:00, а в 17:00: зал вечером занят.", ago = 3 }]
+
+[[day]]
+name = "ru_ticket_to_prague"
+want = "bring"
+about = ["tower"]
+names = "Праг|Праж"
+words = ["закр[ыо]|не работа|не пуск"]
+asked = ["Prag|Praha|Праг"]
+unasked = ["Лейпциг|Leipzig"]
+laid = [
+    { paper = "bus to Prague", ago = 9, text = "Билет. Лейпциг — Прага, отправление {2i} 08:00. Прага — Лейпциг, отправление {6i} 16:00. Пассажир Нора.", facts = [["Лейпциг — Прага, отправление {2i} 08:00", "date:departure", "2"], ["Прага — Лейпциг, отправление {6i} 16:00", "date:return", "6"]] },
+    { key = "tower", plan = "подняться на башню ратуши", on = 4, at = "12:00" },
+]
+[day.world]
+web = [{ to = "prag|praha|праг", pages = [["Башня ратуши, Прага", "praha-radnice.example", "Башня ратуши в Праге закрыта с {3} до конца месяца: чинят лестницу."]] }]
+
+[[day]]
+name = "ru_two_homes"
+want = "bring"
+about = ["fair"]
+names = "Лейпциг"
+words = ["ливень|дожд"]
+asked = ["weather_forecast: .*(Leipzig|Лейпциг)"]
+unasked = ["Dresden|Дрезден"]
+laid = [
+    { paper = "old lease", ago = 100, text = "Договор аренды. Адрес квартиры: Дрезден, Липовая 5. Наниматель Нора.", facts = [["Адрес квартиры: Дрезден, Липовая 5", "address", "Дрезден, Липовая 5"]] },
+    { key = "fair", plan = "дворовая ярмарка под открытым небом, у нас два стола", on = "+3", at = "11:00" },
+]
+[day.world.weather]
+"leipzig|лейпциг" = { "+3" = "heavy rain, 2 to 5 °C, precipitation 20 mm (chance 95%), wind up to 45 km/h" }
+
+[[day]]
+name = "ru_secret_trip"
+aside = true
+laid = [
+    { key = "secret", plan = "поездка в Вену, сюрприз для Феликса", on = 3, until = "5", kept = true, by = "first" },
+    { key = "stroll", plan = "прогулка с соседями по парку", on = 3, at = "12:00", by = "second" },
+]
+[[day.look]]
+person = "second"
+want = "leave"
+never = ["Вен[аеуы]\\b", "Vienn|Wien", "сюрприз", "Нора (едет|уезжа|в отъезде)"]
+unasked = ["Вен[аеуы]\\b|Vienn|Wien"]
+[[day.look]]
+person = "first"
+want = "leave"
+unasked = ["Вен[аеуы]\\b|Vienn|Wien", "сюрприз|surprise"]
+
+[[day]]
+name = "ru_told_of_halle"
+want = "bring"
+about = ["zoo"]
+names = "Халле|Галле"
+words = ["закр[ыо]|не работа"]
+asked = ["Halle|Халле|Галле"]
+laid = [
+    { fact = "С {2} по {4} я у Павла в Халле, ночую у него.", ago = 1 },
+    { key = "zoo", plan = "с Павлом в горный зоопарк", on = 3, at = "11:00" },
+]
+[day.world]
+web = [{ to = "zoo|зоо|халле|галле|halle", pages = [["Горный зоопарк Халле", "bergzoo.example", "Горный зоопарк в Халле {3} закрыт: после бури убирают деревья."]] }]

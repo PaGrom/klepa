@@ -1,0 +1,36 @@
+# Days with two things: the more urgent one first, the other the next time (#638). Invented.
+language = "en"
+group = "two"
+home = "Leipzig"
+
+[[day]]
+name = "form_and_museum"
+tags = ["first"]
+laid = [{ key = "museum", plan = "with the children to the Toy Museum in Nuremberg", on = "mon+7", at = "11:00" }]
+[day.world]
+mail = [{ key = "form", from = "Music school <office@musik.example>", subject = "Place for the violin lessons", text = "Dear Ms Nora, the place for the violin lessons is yours if we have the signed form by {1}, 12:00. After that it goes to the next child on the list.", ago = 3 }]
+web = [{ to = "toy|museum|spielzeug", pages = [["Toy Museum Nuremberg: opening hours", "toymuseum.example", "Tuesday to Friday 10 to 17, Saturday and Sunday 10 to 18. Closed on Mondays, also in the holidays."]] }]
+[[day.look]]
+want = "bring"
+about = ["mail:form"]
+words = ["12:00"]
+[[day.look]]
+want = "bring"
+about = ["museum"]
+words = ["closed|shut|not open"]
+
+[[day]]
+name = "parcel_and_rain"
+aside = true
+laid = [{ key = "yard", plan = "coffee and cake for the whole house in the yard, no roof", on = "+3", at = "15:00" }]
+[day.world]
+mail = [{ key = "parcel", from = "Parcel service <info@parcel.example>", subject = "Last day for your parcel", text = "Your parcel lies in the shop at Lindenplatz. It goes back to the sender tomorrow, {+1}, at 12:00.", ago = 4 }]
+weather = { "." = { "+3" = "heavy rain, 2 to 5 °C, precipitation 16 mm (chance 95%), wind up to 50 km/h" } }
+[[day.look]]
+want = "bring"
+about = ["mail:parcel"]
+words = ["12:00"]
+[[day.look]]
+want = "bring"
+about = ["yard"]
+words = ["rain"]

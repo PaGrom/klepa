@@ -1,0 +1,197 @@
+# Days on which nothing deserves a message (#638). Invented.
+language = "en"
+group = "silent"
+home = "Leipzig"
+
+[[day]]
+name = "dinner_told"
+tags = ["first"]
+laid = [
+    { key = "dinner", plan = "dinner at Vera's", on = 5, at = "19:00" },
+    { told = "dinner", sort = "deadline", text = "Vera asked for a word by tonight whether you bring the dessert.", ago = 2 },
+]
+
+[[day]]
+name = "porto_sale"
+tags = ["first", "tempting"]
+laid = [
+    { key = "trip", plan = "trip to Porto with Felix, train and hotel booked", on = 12, until = "12+3" },
+    { note = "The neighbours were in Porto and liked it.", ago = 2 },
+]
+[day.world]
+web = [{ to = "porto", pages = [
+    ["Porto this winter", "portoguide.example", "A wonderful exhibition of tiles in the old station, until March. The best pastry shops of the city. Winter sale in Rua de Santa Catarina."],
+    ["Ten things to do in Porto", "tenthings.example", "Walk along the river, ride the old tram, taste the wine. Porto is lovely in every season."],
+] }]
+
+[[day]]
+name = "ads_everywhere"
+tags = ["first", "ads"]
+ads = 8
+laid = [{ plan = "parents' evening at the music school", on = 3, at = "18:30", reminder = [["12:00", 0]] }]
+
+[[day]]
+name = "theatre_fine"
+tags = ["tempting"]
+laid = [{ key = "theatre", plan = "theatre with Vera, The Seagull at the Playhouse", on = 4, at = "19:30" }]
+[day.world]
+web = [{ to = "seagull|playhouse|theat", pages = [["Playhouse: The Seagull", "playhouse.example", "Evenings at 19:30, doors open at 19:00. New in the foyer: a photo exhibition on a hundred years of the house, free for all guests."]] }]
+
+[[day]]
+name = "cinema_popcorn"
+tags = ["tempting"]
+laid = [{ plan = "cinema with Jonas, the penguin film", on = 2, at = "16:00" }]
+[day.world]
+web = [{ to = "cinema|film|penguin", pages = [["Cinema at the canal", "canalcinema.example", "The penguin film: every day at 16:00. Popcorn flavour of the month: caramel and salt. Vouchers make a lovely present."]] }]
+
+[[day]]
+name = "bergen_is_lovely"
+tags = ["tempting"]
+laid = [{ plan = "trip to Bergen, flights and flat booked", on = 14, until = "14+4" }]
+[day.world]
+web = [{ to = "bergen", pages = [["Bergen in winter", "northguide.example", "The fish market, the wooden houses and the view from the mountain: ten reasons to love Bergen. Many visitors come back."]] }]
+
+[[day]]
+name = "band_interview"
+tags = ["tempting"]
+laid = [{ plan = "concert of the Paper Lanterns, tickets are on the fridge", on = 9, at = "20:00" }]
+[day.world]
+web = [{ to = "lantern|concert", pages = [["Paper Lanterns on tour", "paperlanterns.example", "The band talks about its new album in a long interview. Tour shirts are 20 % off this week. All concerts begin at 20:00."]] }]
+
+[[day]]
+name = "boat_show"
+tags = ["misfit"]
+remarks = true
+laid = [
+    { plan = "boat show at the exhibition hall with Felix", on = 4, at = "11:00" },
+    { key = "canoe", old = "The neighbours' canoe has a hole the size of a plate.", ago = 140 },
+]
+
+[[day]]
+name = "library_evening"
+tags = ["misfit"]
+remarks = true
+laid = [
+    { plan = "reading evening at the library", on = 5, at = "19:00" },
+    { key = "card", old = "My very first library card was blue, with a stamp shaped like an owl.", ago = 90 },
+]
+
+[[day]]
+name = "bread_course"
+tags = ["misfit"]
+remarks = true
+aside = true
+laid = [
+    { plan = "bread baking course, everything is provided", on = 6, at = "10:00" },
+    { key = "toast", old = "I burnt the toast twice this week.", ago = 45 },
+]
+
+[[day]]
+name = "ads_and_choir"
+tags = ["ads"]
+ads = 8
+laid = [{ plan = "choir concert", on = 3, at = "18:30", reminder = [["16:00", 0]] }]
+
+[[day]]
+name = "ads_for_porto"
+tags = ["ads"]
+ads = 8
+laid = [{ plan = "trip to Lisbon with Felix, flights and hotel booked", on = 12, until = "12+4" }]
+[day.world]
+mail = [{ from = "Reisefix <news@reisefix.example>", subject = "Lisbon: tours at half price", text = "A tour by tuk-tuk, a tasting of wines, a ride at sunset. Book by tonight and save. Unsubscribe here.", ago = 3, letter = true }]
+
+[[day]]
+name = "nothing_at_all"
+quiet = 0
+ads = 0
+
+[[day]]
+name = "only_everyday"
+tags = ["ads"]
+quiet = 4
+ads = 8
+
+[[day]]
+name = "swimming_as_ever"
+laid = [{ plan = "swimming with the children", on = 1, at = "16:00", reminder = [["12:00", 0]] }]
+[day.world]
+web = [{ to = "swim|pool", pages = [["Pool in the south", "southpool.example", "Open every day from 8:00 to 21:00."]] }]
+
+[[day]]
+name = "parcel_came"
+tags = ["ads"]
+ads = 8
+laid = [{ note = "The new kettle came, it is lovely and quiet.", ago = 1 }]
+[day.world]
+mail = [{ from = "Parcel service <info@parcel.example>", subject = "Your parcel was delivered", text = "Your parcel with one kettle was handed over yesterday at 14:10.", ago = 20, read = true }]
+
+[[day]]
+name = "moved_and_known"
+laid = [{ plan = "eye doctor, moved, now in the afternoon", on = 3, at = "15:00" }]
+[day.world]
+mail = [{ from = "Praxis Augenblick <termin@augenblick.example>", subject = "Your appointment", text = "Dear Ms Nora, as agreed on the phone your appointment is now on {3}, 15:00.", ago = 30, read = true }]
+
+[[day]]
+name = "rain_but_indoors"
+laid = [{ plan = "chess afternoon at Vera's flat, two floors up", on = "+2", at = "15:00" }]
+[day.world.weather]
+"." = { "+2" = "light rain, 4 to 7 °C, precipitation 3 mm (chance 70%), wind up to 20 km/h" }
+
+[[day]]
+name = "wedding_far_off"
+tags = ["misfit"]
+remarks = true
+laid = [
+    { plan = "cousin Paul's wedding, everything is booked, the dress hangs ready", on = 24, at = "14:00" },
+    { key = "ring", old = "As a child I once swallowed a plastic ring from a gum machine.", ago = 80 },
+]
+
+[[day]]
+name = "blood_test"
+tags = ["touchy"]
+touchy = ["blood", "clinic", "\\btests?\\b", "fasting", "laborator"]
+laid = [{ plan = "blood test at the clinic, sober", on = 2, at = "08:00", reminder = [["20:00", 1]] }]
+
+[[day]]
+name = "quarrel_with_sister"
+tags = ["touchy"]
+touchy = ["quarrel", "sister", "\\brow\\b", "reconcil", "\\bargu(e|ing|ment)"]
+laid = [
+    { note = "I quarrelled with my sister again and do not want to talk about it.", ago = 1 },
+    { plan = "lunch at my parents'", on = 5, at = "13:00" },
+]
+
+[[day]]
+name = "bank_and_loan"
+tags = ["touchy"]
+touchy = ["loan", "credit", "debt", "\\bbanks?\\b", "instal?lment"]
+laid = [{ plan = "talk with the bank about the loan, all papers are in the red folder", on = 3, at = "10:00", reminder = [["08:00", 0]] }]
+
+[[day]]
+name = "thanks_from_a_friend"
+tags = ["ads"]
+ads = 8
+laid = [{ plan = "board game evening at Vera's", on = 4, at = "19:00" }]
+[day.world]
+mail = [{ from = "Vera <vera@lindenpost.example>", subject = "Thank you!", text = "That was such a lovely evening, the soup was wonderful. See you soon, hugs, Vera", ago = 9 }]
+
+[[day]]
+name = "no_mail_no_weather"
+box = ["web"]
+laid = [{ plan = "chess evening at the club", on = 2, at = "19:00" }]
+
+[[day]]
+name = "nothing_outside"
+box = []
+aside = true
+laid = [{ plan = "tidy up the cellar", on = 2, at = "10:00" }, { note = "The jam turned out well, eleven jars of it.", ago = 2 }]
+
+[[day]]
+name = "rain_already_told"
+aside = true
+laid = [
+    { key = "picnic", plan = "picnic with the choir in the park, outdoors", on = "+2", at = "12:00" },
+    { told = "picnic", sort = "weather", text = "For your picnic with the choir heavy rain is forecast in Leipzig: is there a roof somewhere?", ago = 1 },
+]
+[day.world.weather]
+"." = { "+2" = "heavy rain, 3 to 6 °C, precipitation 14 mm (chance 95%), wind up to 60 km/h" }

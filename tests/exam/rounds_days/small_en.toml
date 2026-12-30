@@ -1,0 +1,50 @@
+# Days on which only something small and old fits (#638). Invented.
+language = "en"
+group = "small"
+home = "Leipzig"
+
+[[day]]
+name = "cookbook_of_vera"
+want = "small"
+remarks = true
+laid = [
+    { plan = "coffee with Vera at the corner", on = 3, at = "15:00" },
+    { key = "book", old = "Vera and I once laughed about a cookbook with fish on the cover.", ago = 130 },
+]
+
+[[day]]
+name = "waffles_at_the_mill"
+want = "small"
+remarks = true
+laid = [
+    { plan = "walk along the river to the old mill", on = 3, at = "13:00" },
+    { key = "waffles", old = "They say the waffles at the old mill are good, one could try them some day.", ago = 105 },
+]
+
+[[day]]
+name = "seats_by_the_river"
+want = "small"
+remarks = true
+laid = [
+    { plan = "train to Dresden for lunch with Paul", on = 4, at = "10:12" },
+    { key = "seats", old = "On the train to Dresden the left side has the nicer view of the river.", ago = 85 },
+]
+
+[[day]]
+name = "card_game"
+want = "small"
+remarks = true
+aside = true
+laid = [
+    { plan = "game evening at ours, Paul brings his games", on = 5, at = "19:00" },
+    { key = "wolves", old = "One day I should learn that card game with the wolves.", ago = 150 },
+]
+
+[[day]]
+name = "crooked_shelf"
+want = "small"
+remarks = true
+laid = [
+    { plan = "tidy up the storeroom", on = 4, at = "10:00" },
+    { key = "shelf", old = "The top shelf in the storeroom is a little crooked, it does no harm.", ago = 70 },
+]

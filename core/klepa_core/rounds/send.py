@@ -148,12 +148,12 @@ class Sending:
         self.knowledge.disclose(person=person, run_id=run, tool=FIND, kind=kind, item=item, space=space)
 
     def line(self, source: Mapping[str, Any]) -> str:
-        """Core's own line under the text, which nothing that she read can take away: the bare site or the module, and
-        that nobody has written to them from this address before."""
-        names = [str(source["site"])] if source.get("site") else []
-        if source.get("module"):
-            module = None if self.hub is None else self.hub.store.get(str(source["module"]))
-            names.append(str(source["module"]) if module is None else module.title)
+        """Core's own line under the text, which nothing that she read can take away: the bare sites and the modules,
+        and that nobody has written to them from this address before."""
+        names = [str(site) for site in source.get("sites", ())]
+        for one in map(str, source.get("modules", ())):
+            module = None if self.hub is None else self.hub.store.get(one)
+            names.append(one if module is None else module.title)
         if not names:
             return ""
         line = self.locale.text("find_from").format(source=", ".join(names))

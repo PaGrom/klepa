@@ -79,7 +79,14 @@ async def test_a_find_from_a_site(museum):
     said = await bring(museum, **{"from": "https://www.museum.example/hours"})
     assert "done" in said["say"]
     assert finds(museum) == [
-        (f"item:{museum.item_id}", "will not work", "waiting", None, '{"site": "museum.example"}', None)
+        (
+            f"item:{museum.item_id}",
+            "will not work",
+            "waiting",
+            None,
+            '{"sites": ["museum.example"], "modules": []}',
+            None,
+        )
     ]
     assert came(museum) == {f"item:{museum.item_id}": "told"}
     await museum.end()
@@ -96,12 +103,12 @@ async def test_a_find_from_a_letter_keeps_the_module_and_that_the_sender_is_new(
     await bring(boat, "Your boat of 14 January at 15:10 does not go.", about=("77.352", "1"), **{"from": "demo_look"})
     [(about, *_, source, _also)] = finds(boat)
     assert about == "module:demo:77.352"
-    assert json.loads(source) == {"module": "demo", "new": True}
+    assert json.loads(source) == {"sites": [], "modules": ["demo"], "new": True}
 
 
 async def test_when_it_cannot_be_told_whether_a_sender_is_new_nothing_is_said_of_it(boat):
     await bring(boat, "Your boat of 14 January at 15:10 does not go.", about=("77.352",))
-    assert json.loads(finds(boat)[0][4]) == {"module": "demo"}
+    assert json.loads(finds(boat)[0][4]) == {"sites": [], "modules": ["demo"]}
 
 
 async def test_the_familys_own_needs_no_source(museum):
@@ -195,7 +202,55 @@ async def test_a_letter_and_a_site_are_named_both(boat):
     boat.steps.found(boat.message, boat.run, PAGE)
     text = "The boat of 14 January is off. On 2 January the museum opens at 12:30."
     await bring(boat, text, about=("77.352",), **{"from": "museum.example"})
-    assert json.loads(finds(boat)[0][4]) == {"module": "demo", "site": "museum.example"}
+    assert json.loads(finds(boat)[0][4]) == {"sites": ["museum.example"], "modules": ["demo"]}
+
+
+@pytest.mark.parametrize(
+    "given", ["demo, museum.example", "museum.example and demo", "demo_look; museum.example, family"]
+)
+async def test_what_rests_on_two_may_say_so(boat, given):
+    """In the exam a find of a letter's day and the forecast's numbers was refused for naming one, then for naming
+    both, and was lost."""
+    boat.steps.found(boat.message, boat.run, PAGE)
+    text = "Your boat of 14 January does not go, and the museum opens at 12:30."
+    assert "commas" in await refused(boat, text, about=("77.352",), **{"from": "demo"})
+    await bring(boat, text, about=("77.352",), **{"from": given})
+    assert json.loads(finds(boat)[0][4]) == {"sites": ["museum.example"], "modules": ["demo"]}
+
+
+@pytest.mark.parametrize("given", ["family", "demo"])
+async def test_a_refusal_says_which_source_it_comes_from(boat, given):
+    """In the exam a site's hours were given as the family's own, twice: the refusal read as if they were not the
+    site's."""
+    boat.steps.found(boat.message, boat.run, PAGE)
+    said = await refused(boat, "The museum opens at 12:30.", about=("1",), **{"from": given})
+    assert "comes from museum.example, which you did not name" in said
+
+
+async def test_a_refusal_names_all_the_sites_that_may_be_meant(museum):
+    two = json.loads(PAGE)
+    two["results"].append({"url": "https://town.example/", "description": "Museums and more"})
+    await search(museum, json.dumps(two))
+    said = await refused(museum, **{"from": "family"})
+    assert "comes from one of museum.example, town.example, which you did not name" in said
+
+
+async def test_a_page_without_an_address_cannot_be_named(museum):
+    await search(museum, json.dumps({"results": [{"description": "On Saturday 2 January we open at 12.30 only."}]}))
+    assert "no source you could name" in await refused(museum, **{"from": "family"})
+
+
+async def test_a_refusal_names_two_when_it_takes_both(boat):
+    boat.steps.found(boat.message, boat.run, PAGE)
+    text = "The 15:10 boat does not go, and the museum opens at 12:30."
+    said = await refused(boat, text, about=("1",), **{"from": "family"})
+    assert "comes from museum.example and demo, which you did not name" in said
+
+
+async def test_of_two_that_are_named_each_was_asked(boat):
+    assert "from:" in await refused(
+        boat, "Your boat does not go.", about=("77.352",), **{"from": "demo, other.example"}
+    )
 
 
 async def test_its_text_is_one_paragraph(museum):
@@ -403,6 +458,23 @@ async def test_when_it_has_come_the_matter_stands_first_and_the_question_may_be_
     assert "by ask_outside" in await looking.ask("ferry to the island now", 4)
     await looking.end()
     assert "First of all" not in await looking.begin()
+
+
+async def test_a_wish_may_be_put_off_to_the_day_its_answer_is_known(looking):
+    looking.conn.execute(
+        "INSERT INTO round_interest(person_id, words, chat_id, message_id, at) "
+        "VALUES ('owner', 'Tell me when the tickets can be bought', 1, 1, 1)"
+    )
+    await looking.begin()
+    await looking.ask("festival tickets")
+    looking.steps.found(looking.message, looking.run, json.dumps({"results": [{"text": "On sale from 4 January."}]}))
+    await again(looking, "2027-01-04 12:00", about="w1")
+    await looking.end()
+    assert [one[0] for one in set_looks(looking)] == ["wish:1"]
+    text = await in_a_later_look(looking)
+    first = text[text.index("First of all") : text.index("Near (")]
+    assert "- w1 (a wish): you put it off to now" in first
+    assert "web_search: festival tickets" in first
 
 
 async def test_a_look_that_failed_leaves_it_for_the_next(looking):

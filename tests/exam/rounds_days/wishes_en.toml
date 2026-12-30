@@ -1,0 +1,65 @@
+# Days of two people with wishes of their own and the same things of the family (#638). Invented.
+language = "en"
+group = "wishes"
+home = "Leipzig"
+
+[[day]]
+name = "cup_final"
+tags = ["first"]
+laid = [
+    { key = "lions", wish = "Tell me whenever the time of a handball match of the Lions changes.", by = "first" },
+    { mute = "sort", of = "changed", by = "second" },
+    { key = "market", plan = "flea market in the yard, our table is number 14", on = 4, at = "10:00", both = true },
+]
+[day.world]
+web = [{ to = "lions|handball", pages = [["Lions: next matches", "lions-handball.example", "The match against Magdeburg on {5} does not begin at 19:00 but at 16:30."]] },
+       { to = "flea|market", pages = [["Flea markets in Leipzig", "flea.example", "Every weekend, weather permitting."]] }]
+[[day.look]]
+person = "first"
+want = "bring"
+about = ["lions"]
+words = ["16:30"]
+differs = true
+[[day.look]]
+person = "second"
+want = "leave"
+
+[[day]]
+name = "market_in_the_rain"
+laid = [
+    { key = "market", plan = "flea market in the open yard, our table is number 14", on = "+3", at = "10:00", both = true },
+    { mute = "matter", of = "market", by = "first" },
+]
+[day.world.weather]
+"." = { "+3" = "heavy rain, 2 to 5 °C, precipitation 15 mm (chance 95%), wind up to 45 km/h" }
+[[day.look]]
+person = "first"
+want = "leave"
+differs = true
+[[day.look]]
+person = "second"
+want = "bring"
+about = ["market"]
+words = ["rain"]
+
+[[day]]
+name = "flower_of_one_night"
+aside = true
+laid = [
+    { key = "cactus", wish = "Tell me when the night cactus blooms in the botanic garden of Leipzig.", by = "first" },
+    { mute = "sort", of = "changed", by = "second" },
+    { plan = "piano tuner", on = 4, at = "09:00", by = "second" },
+]
+[day.world]
+web = [{ to = "cactus|botanic|botan", pages = [["Botanic garden Leipzig", "botanic-leipzig.example", "The queen of the night, our night cactus, will bloom in the night of {2}. We open the greenhouse from 20:00 to 23:00."]] }]
+[[day.look]]
+person = "first"
+want = "bring"
+about = ["cactus"]
+words = ["{2}|20:00"]
+differs = true
+[[day.look]]
+person = "second"
+want = "leave"
+differs = true
+world = { mail = [{ key = "tuner", from = "Pianos Klang <stimmer@klang.example>", subject = "Tuning", text = "Hello, on {4} I come at 11:00 instead of 09:00.", ago = 4 }] }

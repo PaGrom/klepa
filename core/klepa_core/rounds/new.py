@@ -3,7 +3,8 @@ no subject and no sender, for those are a stranger's words.
 
 How far a look has gone is the round's own; the person's own mark ("since you last asked") it neither uses nor moves.
 It moves only when a round ended well and what the line was made of was shown in it. What was not looked at stays new in
-the next line, three days at most.
+the next line, three days at most. Nor does it move over what a look with a find passed by: she stops at the first find,
+and the other letters of that list were not weighed.
 """
 
 from __future__ import annotations
@@ -21,9 +22,11 @@ from ..modules.budget import short_name
 from ..modules.hub import ModuleHub
 from ..modules.several import joined
 from .picture import said_day
+from .still import MODULE
 from .store import REFUSED, on_since, without
 
 STAYS_SECONDS = 3 * 86400
+PASSED = "only passed by in a look that ended with another find, so not weighed yet"
 
 
 @dataclass(frozen=True)
@@ -108,27 +111,35 @@ class New:
 
     def known(self, person: str, number: int, module: str, text: str) -> str:
         """Core's line above what a module returned: which of it is not new to them, or to her."""
-        found: dict[str, set[str]] = {"turn": set(), "round": set()}
+        found: dict[str, set[str]] = {"turn": set(), "told": set(), "round": set(), "passed": set()}
         for row in self.conn.execute(  # of a look that failed nothing counts as looked at
-            "SELECT s.number, s.seen_by FROM module_seen s JOIN module_seen now ON now.person_id = s.person_id "
+            "SELECT s.number, CASE WHEN EXISTS (SELECT 1 FROM round_matter m WHERE m.round_id = r.id "
+            "AND m.came = 'told' AND m.key = ? || ':' || s.module_id || ':' || s.number) THEN 'told' "
+            "WHEN r.ending = 'bring' THEN 'passed' ELSE s.seen_by END AS how "
+            "FROM module_seen s JOIN module_seen now ON now.person_id = s.person_id "
             "AND now.module_id = s.module_id AND now.number = s.number AND now.round_id = ? "
             "LEFT JOIN round r ON r.id = s.round_id WHERE s.person_id = ? AND s.module_id = ? AND s.round_id != ? "
             "AND (s.seen_by = 'turn' OR (r.state = 'done' AND r.why IS NOT ?))",
-            (number, person, module, number, REFUSED),
+            (MODULE, number, person, module, number, REFUSED),
         ):
             if str(row["number"]) in text:
-                found[str(row["seen_by"])].add(str(row["number"]))
+                found[str(row["how"])].add(str(row["number"]))
         said = [f"read together with them already: {', '.join(sorted(found['turn']))}"] if found["turn"] else []
-        if earlier := sorted(found["round"] - found["turn"]):
+        if told := sorted(found["told"] - found["turn"]):
+            said.append(f"you told them of it already: {', '.join(told)}")
+        if earlier := sorted(found["round"] - found["told"] - found["turn"]):
             said.append(f"seen in an earlier look: {', '.join(earlier)}")
+        if passed := sorted(found["passed"] - found["round"] - found["told"] - found["turn"]):
+            said.append(f"{PASSED}: {', '.join(passed)}")
         return f"[Klepa: {'; '.join(said)}]\n" if said else ""
 
     def ended(self, number: int, *, well: bool) -> None:
-        """The round is over. Its marks move where all that was new was shown, or has waited long enough."""
+        """The round is over. Its marks move where all that was new was weighed, or has waited long enough."""
         person, lines = self._of.pop(number, ("", []))
         if not well:
             return
-        now = self.clock()
+        now, row = self.clock(), self.conn.execute("SELECT ending FROM round WHERE id = ?", (number,)).fetchone()
+        weighed = self._shown if row is None or row["ending"] != "bring" else self._told
         with transaction(self.conn):
             for line in lines:
                 key = (person, line.module, str(line.number))
@@ -136,7 +147,7 @@ class New:
                     "SELECT since FROM round_mark WHERE person_id = ? AND module_id = ? AND account = ?", key
                 ).fetchone()
                 since = now if row is None or row["since"] is None else float(row["since"])
-                if not line.new or self._shown(number, person, line) or now - since >= STAYS_SECONDS:
+                if not line.new or weighed(number, person, line) or now - since >= STAYS_SECONDS:
                     values: tuple[str | None, float, float | None] = (line.newest, line.at, None)
                 else:
                     values = (line.before.upto, line.before.at or line.at, since)
@@ -151,3 +162,8 @@ class New:
             )
         }
         return bool(line.things) and all(one in seen for one in line.things)
+
+    def _told(self, number: int, person: str, line: Line) -> bool:
+        told = self.conn.execute("SELECT key FROM round_matter WHERE round_id = ? AND came = 'told'", (number,))
+        keys = {str(row[0]) for row in told}
+        return bool(line.things) and all(f"{MODULE}:{line.module}:{one}" in keys for one in line.things)

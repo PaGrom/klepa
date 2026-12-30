@@ -100,8 +100,8 @@ ROUND_TOOLS: tuple[Tool, ...] = (
             "do": {"type": "string", "enum": list(DO), "description": "what they may want done with it"},
             "from": {
                 "type": "string",
-                "description": "what it rests on, once anything outside was asked or read: the site's bare name, or "
-                "the module's tool; family, when all of it is from the family's own things",
+                "description": "what it rests on, once anything outside was asked or read: the site's bare name, the "
+                "module, or several with commas; family, when all of it is from the family's own things",
             },
             "interest": {"type": "string", "description": "the wish it answers, by its number (w1)"},
             "also": {
