@@ -115,8 +115,16 @@ class Player:
         )
 
     async def _writes_first(self) -> None:
-        """The owner has given it to themselves, and Klepa may have asked them where they live."""
+        """The owner, who is the other one here, offers it, and they take it with the button; then Klepa may have asked
+        them where they live."""
         leave_request(self.stand.cfg.modules_dir, {"action": "on", "module": "rounds", "person": "first"})
+        await self._until("SELECT 1 FROM outbound WHERE idempotency_key LIKE 'rounds:%' AND state = 'CONFIRMED'")
+        label = re.escape(self.stand.cfg.locale.text("rounds_on_button"))
+        offer, button = self._button(self.stand.ids[0], label, answer=False) or (None, None)
+        assert offer is not None
+        assert button is not None
+        self.stand.telegram.press(self.stand.ids[0], offer.message, button["callback_data"])
+        self.lines.append((time.time(), "first", "all", f"[presses «{button['text']}»]"))
         await self._until("SELECT 1 FROM round_pref WHERE person_id = 'first' AND on_since IS NOT NULL")
         if self.dialogue.asked is not None:
             core = sqlite3.connect(self.stand.cfg.core_db_path, timeout=10, isolation_level=None)
