@@ -43,6 +43,10 @@ async def test_a_dialogue_is_played_in_both_places_and_the_next_starts_from_noth
         assert first.ok, [one for one in first.tries[0].verdicts if not one.ok]
         asked = len(model.requests)
         assert "NL-4512-77" in json.dumps([request.messages for request in model.requests])
+        [offered] = await played(exam, ["asked_where_they_live_and_not_told"])  # #638: they take it with the button
+        assert offered.ok, [one for one in offered.tries[0].verdicts if not one.ok]
+        assert any("Which town do you live in?" in json.dumps(request.messages) + request.system
+                   for request in model.requests[asked:])  # fmt: skip
         await played(exam, ["comment_before_its_photos"])
         later = json.dumps([[request.system, request.messages] for request in model.requests[asked:]])
         assert "Add this too" in later

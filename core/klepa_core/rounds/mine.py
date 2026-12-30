@@ -131,20 +131,42 @@ class Mine:
         found = {} if hub is None else {one.id: one.title for one, _ in hub.for_round(person, ()).values()}
         return found | ({WEB_SEARCH: "the web search"} if self.look.may_search(person) else {})
 
+    @staticmethod
+    def _sort(value: str) -> str | None:
+        return found if (found := value.casefold()) in QUIET_SORTS else None
+
+    def _is_there(self, person: str, value: str) -> bool:
+        return value.casefold() in {one.casefold() for pair in self._there(person).items() for one in pair}
+
     def _named(self, person: str, value: str) -> str:
         there = self._there(person)
         for name, title in there.items():
             if value.casefold() in (name.casefold(), title.casefold()):
                 return name
         these = ", ".join(there) or "nothing"
-        raise ToolRefused(f"besides the family's own you look at: {these}", reason="rounds module")
+        raise ToolRefused(
+            f"Nothing was changed, and do not say it was: besides the family's own you look at: {these}",
+            reason="rounds module",
+        )
 
     def _without(self, person: str, value: str) -> str:
+        """The weather is one of these and a sort too: "not the weather" holds with no such module here, and for what
+        the web says of it."""
+        if sort := self._sort(value):
+            with transaction(self.conn):
+                mute(self.conn, person, "sort", sort, None, self.people.clock())
+            if not self._is_there(person, value):
+                return f"You do not write first about it any more: {sort}."
         name = self._named(person, value)
         self._set(person, "without", sorted({*without(self.conn, person), name}))
         return f"You no longer look at {name} by yourself. When they ask, you still do."
 
     def _with(self, person: str, value: str) -> str:
+        if sort := self._sort(value):
+            sql = "UPDATE taste SET undone_at = ? WHERE person_id = ? AND kind = 'sort' AND value = ? "
+            self.conn.execute(sql + "AND undone_at IS NULL", (self.people.clock(), person, sort))
+            if not self._is_there(person, value):
+                return f"You may write first about it again: {sort}."
         name = self._named(person, value)
         self._set(person, "without", sorted(without(self.conn, person) - {name}))
         return f"You look at {name} by yourself again."
