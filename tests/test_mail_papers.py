@@ -370,6 +370,7 @@ def test_schema_65_adds_the_papers_of_mails(tmp_path, make_config):
         older.setattr(db, "_v68", lambda conn: None)
         older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
+        older.setattr(db, "_v71", lambda conn: None)
         older.setattr(db, "_v72", lambda conn: None)
         assert db.migrate(conn) == 72
     db.seed(conn, make_config())
@@ -387,6 +388,7 @@ def test_schema_69_adds_the_bills(tmp_path, make_config):
     with pytest.MonkeyPatch.context() as older:
         older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
+        older.setattr(db, "_v71", lambda conn: None)
         older.setattr(db, "_v72", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())

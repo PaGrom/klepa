@@ -194,6 +194,7 @@ def before_the_table(conn):
         "mail_payee",
         "mail_muted",
         "module_account",
+        "item_summary",
         "news_told",
         "news_unit",
         *later,

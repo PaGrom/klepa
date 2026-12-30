@@ -72,6 +72,15 @@ def test_a_plan_done_today_is_gone(home):
     assert home.near() == []
 
 
+def test_what_is_kept_out_of_ones_summaries_alone_is_near_all_the_same(home):
+    """#1241: a round is no summary. Kept out of everybody's, it is out here too, as before."""
+    made = home.plan("Pay the rent", "2026-12-30", kind="due")
+    home.conn.execute("INSERT INTO item_summary VALUES (?, 'owner', 0, 'owner', 1)", (made,))
+    assert list(days(home.near())) == ["Pay the rent"]
+    home.conn.execute("UPDATE item SET in_summary = 0")
+    assert home.near() == []
+
+
 def test_another_members_own_plan_is_absent_and_leaves_no_count(home):
     home.plan("Pick up the ring", "2027-01-04", space="personal:owner")
     home.plan("Haircut", "2027-01-05", "member")

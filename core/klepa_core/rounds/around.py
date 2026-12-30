@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from .. import matters
+from .. import matters, whose_summaries
 from ..dayfilter import says_secret
 from ..daynotes import DayNotes
 from ..host.recent import one_line
@@ -89,7 +89,8 @@ class Arounds:
         """The facts of what is kept out of this person's summaries: neither the plan nor its day is in one. Not a
         dropped plan's: that was a no to a reminder, not to knowing."""
         rows = self.conn.execute(
-            "SELECT * FROM item WHERE state = 'open' AND in_summary = 0 AND fact_key IS NOT NULL"
+            f"SELECT i.* FROM item i WHERE i.state = 'open' AND NOT {whose_summaries.TOLD} AND i.fact_key IS NOT NULL",
+            (person,),
         ).fetchall()
         return {str(row["fact_key"]) for row in rows if matters.item_visible(self.conn, person, row)}
 

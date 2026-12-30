@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from helpers import schemas_from
-from klepa_core import db, matters, periods
+from klepa_core import db, matters, periods, whose_summaries
 from klepa_core.recurrence import Rule
 
 
@@ -553,6 +553,7 @@ def test_schema_53_a_second_bill_from_before_gives_the_next_month_its_place_back
     monkeypatch.setattr(db, "_v68", lambda conn: None)
     monkeypatch.setattr(db, "_v69", lambda conn: None)
     monkeypatch.setattr(db, "_v70", lambda conn: None)
+    monkeypatch.setattr(db, "_v71", lambda conn: None)
     monkeypatch.setattr(db, "_v72", lambda conn: None)
     db.migrate(conn)
     monkeypatch.undo()
@@ -614,6 +615,7 @@ def _at_v42(tmp_path, monkeypatch, make_config):
     monkeypatch.setattr(db, "_v68", lambda conn: None)
     monkeypatch.setattr(db, "_v69", lambda conn: None)
     monkeypatch.setattr(db, "_v70", lambda conn: None)
+    monkeypatch.setattr(db, "_v71", lambda conn: None)
     monkeypatch.setattr(db, "_v72", lambda conn: None)
     db.migrate(conn)
     monkeypatch.undo()
@@ -715,6 +717,7 @@ def test_v57_keeps_the_effects_and_never_gives_an_id_again(tmp_path, monkeypatch
         older.setattr(db, "_v68", lambda conn: None)
         older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
+        older.setattr(db, "_v71", lambda conn: None)
         older.setattr(db, "_v72", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
@@ -760,6 +763,7 @@ def test_v57_starts_with_a_row_that_points_at_nothing(tmp_path, monkeypatch, mak
         older.setattr(db, "_v68", lambda conn: None)
         older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
+        older.setattr(db, "_v71", lambda conn: None)
         older.setattr(db, "_v72", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
@@ -852,6 +856,7 @@ def test_v58_leaves_every_mark_of_a_day(tmp_path, monkeypatch, make_config):
         older.setattr(db, "_v68", lambda conn: None)
         older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
+        older.setattr(db, "_v71", lambda conn: None)
         older.setattr(db, "_v72", lambda conn: None)
         assert db.migrate(conn) == 72
     db.seed(conn, make_config())
@@ -885,6 +890,7 @@ def test_v59_joins_nothing_from_before(tmp_path, monkeypatch, make_config):
         older.setattr(db, "_v68", lambda conn: None)
         older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
+        older.setattr(db, "_v71", lambda conn: None)
         older.setattr(db, "_v72", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
@@ -921,6 +927,7 @@ def test_v60_brings_the_tables_of_links_and_one_look_a_message_and_link(tmp_path
         older.setattr(db, "_v68", lambda conn: None)
         older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
+        older.setattr(db, "_v71", lambda conn: None)
         older.setattr(db, "_v72", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
@@ -950,6 +957,7 @@ def test_v62_counts_a_fact_from_before_as_asked_for(tmp_path, make_config):
         older.setattr(db, "_v68", lambda conn: None)
         older.setattr(db, "_v69", lambda conn: None)
         older.setattr(db, "_v70", lambda conn: None)
+        older.setattr(db, "_v71", lambda conn: None)
         older.setattr(db, "_v72", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
@@ -974,6 +982,7 @@ def test_v70_keeps_every_habit_and_takes_a_wish_for_the_summary(tmp_path, monkey
     v70 = db._v70
     monkeypatch.setattr(db, "_v69", lambda conn: None)
     monkeypatch.setattr(db, "_v70", lambda conn: None)
+    monkeypatch.setattr(db, "_v71", lambda conn: None)
     monkeypatch.setattr(db, "_v72", lambda conn: None)
     db.migrate(conn)
     conn.execute(
@@ -998,6 +1007,7 @@ def test_v70_puts_the_one_time_errands_back_that_nobody_kept_out(tmp_path, monke
     v70 = db._v70
     monkeypatch.setattr(db, "_v69", lambda conn: None)
     monkeypatch.setattr(db, "_v70", lambda conn: None)
+    monkeypatch.setattr(db, "_v71", lambda conn: None)
     monkeypatch.setattr(db, "_v72", lambda conn: None)
     db.migrate(conn)
     conn.execute("INSERT INTO member(person_id, telegram_id, name, role) VALUES ('owner', 1, 'O', 'owner')")
@@ -1020,3 +1030,20 @@ def test_v70_puts_the_one_time_errands_back_that_nobody_kept_out(tmp_path, monke
     conn.execute("UPDATE item SET state = 'done' WHERE id = ?", (over,))
     v70(conn)
     assert [row[0] for row in conn.execute("SELECT id FROM item WHERE in_summary = 1 ORDER BY id")] == back
+
+
+def test_v71_leaves_what_is_kept_out_of_everybodys_summaries(tmp_path, monkeypatch):
+    """#1241: a word about one member is a row of its own, and there is none before somebody says one."""
+    conn = db.connect(tmp_path / "core.db")
+    v71 = db._v71
+    monkeypatch.setattr(db, "_v71", lambda conn: None)
+    db.migrate(conn)
+    conn.execute("INSERT INTO member(person_id, telegram_id, name, role) VALUES ('owner', 1, 'O', 'owner')")
+    conn.execute("INSERT INTO space(space_id, kind, folder) VALUES ('shared', 'shared', 'shared')")
+    for text in ("rent", "gym"):
+        matters.new_item(conn, space_id="shared", created_by="owner", text=text, on_date=date(2027, 1, 13), rule=None,
+                         todo=False, now=1)  # fmt: skip
+    conn.execute("UPDATE item SET in_summary = 0 WHERE text = 'gym'")
+    v71(conn)
+    assert [whose_summaries.told_to(conn, item, "owner") for item in (1, 2)] == [True, False]
+    assert conn.execute("SELECT COUNT(*) FROM item_summary").fetchone()[0] == 0

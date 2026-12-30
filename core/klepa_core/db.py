@@ -1771,6 +1771,26 @@ def _v70(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (70)")
 
 
+# #1241: a thing kept out of one member's summaries, or told in them though it is kept out of everybody's
+# (`item.in_summary`), and by whose word (whose_summaries.py)
+SCHEMA_V71: tuple[str, ...] = (
+    """CREATE TABLE item_summary (
+        item_id INTEGER NOT NULL REFERENCES item(id),
+        person_id TEXT NOT NULL,
+        told INTEGER NOT NULL CHECK (told IN (0, 1)),
+        by_person TEXT NOT NULL,
+        at REAL NOT NULL,
+        PRIMARY KEY (item_id, person_id))""",
+)
+
+
+def _v71(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V71:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (71)")
+
+
 # #1148: what is new after an upgrade: the lines this install is done with, by the number of their pull request, and
 # the unit of the owner's reader that tells of the others, one for each upgrade (`kept_at`: when it ended)
 SCHEMA_V72: tuple[str, ...] = (
@@ -2394,6 +2414,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 70:
         _v70(conn)
         current = 70
+    if current < 71:
+        _v71(conn)
+        current = 71
     if current < 72:
         _v72(conn)
         current = 72
