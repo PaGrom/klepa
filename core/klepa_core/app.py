@@ -10,7 +10,7 @@ import os
 import resource
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from datetime import time as dt_time
@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db, filing, keeping, next_value, periods, restore, retention, rounds, upgrade_job
+from . import botapi, db, filing, keeping, next_value, periods, restore, retention, rounds, searchsetup, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
@@ -49,7 +49,7 @@ from .host.forgetreset import ForgetReset
 from .host.forgetsearch import ForgetSearch
 from .host.gateway import LaunchdGateway
 from .host.ingress import IngressWatch, read_album, read_last_sent, read_later, read_received, read_update
-from .host.instruction import LANGUAGES, instruction
+from .host.instruction import LANGUAGES, instruction, no_search_part
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
 from .host.ledger import Ledger
@@ -115,6 +115,7 @@ from .rounds.send import Sending
 from .rounds.steps import Steps
 from .rounds.when import When
 from .schedule import DailyJob, Scheduler
+from .searchsetup import SearchSetup
 from .selfcheck import FullPath
 from .servicebot import ServiceBot, tell_dead, tell_unbound
 from .silence import Silence
@@ -441,6 +442,7 @@ async def _restore_hold(
     for Core to start again into its usual run, which serves what was journalled meanwhile."""
     epoch, report = held
     events.log("restore_hold", {"epoch": epoch})
+    searchsetup.forget(conn)
     left = asyncio.Event()
 
     def leave() -> None:
@@ -747,7 +749,7 @@ def _host(
     adapter.notes_off = forgetting.notes_off  # #627: after a restore
     forgetting.alert = functools.partial(alerts.raise_, "notes_still_off")
     adapter.searches = WebSearches(conn, events, zone=ZoneInfo(cfg.timezone), month=cfg.web_search_month)  # #63
-    adapter.searchers = frozenset(cfg.searchers)
+    adapter.searchers = set(cfg.searchers)
     egress = EgressProxy(cfg.host.proxy_port, cfg.gateway_egress, events, alerts=alerts)
     loops: list[tuple[str, Loop]] = [
         ("adapter", adapter.serve_forever),
@@ -770,6 +772,7 @@ def _modules(
     attachments: Attachments | None = None,
     session: aiohttp.ClientSession | None = None,
     readers: Readers | None = None,
+    search: SearchSetup | None = None,
 ) -> list[tuple[str, Loop]]:
     """#635: the modules the owner installed, for the people who have them; and the desk where the owner allows one."""
     store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
@@ -817,9 +820,66 @@ def _modules(
         if f"{LINKS.id}_look" in hub.builtins:  # Core reads links here: there is something to give (#1112)
             bot.on_own = desk.own_pressed
         bot.on_modules = desk.list_pressed
+        if search is not None:  # #1238: the budget counts who will have it after the restart too
+            search.over, desk.searchers = desk.over_with_search, search.wanted
+            loops.append(("search_setup", search.run))
         desk.offer_by_word(hub)
         loops.append(("module_desk", desk.run))
     return loops
+
+
+def _search_setup(
+    cfg: Config,
+    conn: sqlite3.Connection,
+    host: HostParts,
+    outbox: Outbox,
+    bot: ServiceBot,
+    events: EventLog,
+    stop: asyncio.Event,
+    session: aiohttp.ClientSession,
+    tab: Callable[[], int | None],
+) -> SearchSetup | None:
+    """#1238: Brave's key and who has web search, from the service chat."""
+    adapter, supervisor, service_api = host.adapter, host.supervisor, bot.api
+    if outbox.api is None or adapter.intake is None:
+        return None
+    setup = SearchSetup(
+        cfg,
+        conn,
+        bot,
+        events,
+        adapter.searchers,
+        stop=stop,
+        attempt=functools.partial(searchsetup.try_key, session),
+        delete=service_api.delete_message,
+        family=outbox,
+        family_delete=outbox.api.delete_message,
+        over=lambda person: None,  # the desk's (`_modules`)
+        running=lambda: supervisor.answers,
+        quiet=functools.partial(_nobody_talks, conn, list(cfg.members_by_telegram_id()), lambda: adapter.boots.boot_id),
+        upgrading=functools.partial(upgrade_job.running, cfg),
+        tab=tab if cfg.service_in_family else None,
+    )
+    bot.on_search, bot.on_text, bot.waits_for = setup.pressed, setup.message, setup.waits_for
+    adapter.intake.claim_key, adapter.keys_waited = setup.claim, setup.waiting
+    owner = bot.owner.person_id
+    adapter.no_search = lambda person: "" if person in setup.wanted else no_search_part(owner=person == owner)
+    return setup
+
+
+def _nobody_talks(conn: sqlite3.Connection, chats: Sequence[int], boot: Callable[[], str | None]) -> bool:
+    """No turn of a person's runs, and no message of theirs waits for one."""
+    marks, now, on = ", ".join("?" * len(chats)), time.time(), boot()
+    found = conn.execute(
+        f"SELECT 1 FROM host_run WHERE sender_id IN ({marks}) AND ended_at IS NULL AND expires_at > ? "
+        "AND (? IS NULL OR boot_id = ?) "
+        f"UNION ALL SELECT 1 FROM host_message m WHERE m.chat_id IN ({marks}) AND m.kind IN ('text', 'attachment') "
+        "AND m.created_at > ? AND m.answered_at IS NULL AND m.cancelled_at IS NULL AND m.missed_at IS NULL "
+        "AND m.joined_to IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.succeeded = 1) LIMIT 1",
+        (*chats, now, on, on, *chats, now - TALK_LOOKBACK_SECONDS),
+    ).fetchone()
+    return found is None
 
 
 def _papers(
@@ -949,6 +1009,7 @@ def _open_to_jobs(host: HostParts) -> Callable[[], bool]:
 
 
 ZONE_CHECK_SECONDS = 300.0
+TALK_LOOKBACK_SECONDS = 86_400.0  # an older message without an answer is told lost by now, as in the ledger
 
 
 async def watch_zone(
@@ -2101,8 +2162,13 @@ async def run_service(
                     side_loops.append(("upgrade_news", news.run))
                     if cfg.service_in_family:  # the System tab is there from the first start, with the status card
                         side_loops.append(("system_tab", _first_status(service_bot, topics)))
+                search_setup: SearchSetup | None = None
                 if host is not None:
                     side_loops += host.loops + loops_of_workflows
+                    if service_bot is not None:
+                        search_setup = _search_setup(
+                            cfg, conn, host, outbox, service_bot, events, stop, session, _system_tab(cfg, topics)
+                        )
                     side_loops += _modules(
                         cfg,
                         conn,
@@ -2114,6 +2180,7 @@ async def run_service(
                         attachments=attachments,
                         session=session,
                         readers=None if processing is None else processing.readers,
+                        search=search_setup,
                     )
                     if processing is not None and attachments is not None and host.tools.modules is not None:
                         side_loops += _papers(
@@ -2211,6 +2278,9 @@ async def run_service(
                 if model_pick.picked:
                     restart = True  # the owner picked the next model: Core starts again with it
                     events.log("core_restart_for_model")
+                if search_setup is not None and search_setup.restart:
+                    restart = True  # #1238: the gateway learns who has web search, and of a new key
+                    events.log("core_restart_for_search")
                 events.log("core_stopped")
                 return restart
         finally:

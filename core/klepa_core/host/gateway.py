@@ -37,7 +37,7 @@ from .. import macos, rounds
 from ..instance import GENERIC_COMMAND
 from ..keys import KeyFileError, ensure_private_dir
 from . import runtime as rt
-from .reference import PLUGIN_ID, HostLayout, provider_of, render
+from .reference import BRAVE_KEY_PROVIDER, PLUGIN_ID, HostLayout, provider_of, render
 from .supervisor import GatewayUnknown
 from .workspaces import make_notes_folder
 
@@ -300,10 +300,21 @@ class LaunchdGateway:
         parts = [self.layout.config_path.read_bytes(), plist]
         parts += [(self.runtime.adapter_dir / name).read_bytes() for name in rt.ADAPTER_FILES]
         parts.append(self.tools())
+        parts += self._search_key()
         digest = hashlib.sha256()
         for part in parts:
             digest.update(hashlib.sha256(part).digest())
         return digest.hexdigest()
+
+    def _search_key(self) -> list[bytes]:
+        """Brave's key while search is on (#1238): the gateway reads it once, so another key needs another gateway."""
+        provider = self.reference.get(f"secrets.providers.{BRAVE_KEY_PROVIDER}")
+        if provider is None:
+            return []
+        try:
+            return [Path(provider["path"]).read_bytes()]
+        except OSError:
+            return [b""]
 
     async def _launchctl(self, *args: str) -> subprocess.CompletedProcess[str]:
         """launchctl's answer. One that hangs or cannot run is an answer that cannot be read, like any other failure."""

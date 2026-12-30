@@ -276,7 +276,8 @@ def hub(linked):
 
 
 async def test_asked_what_modules_there_are_klepa_sends_the_card(linked, hub):
-    assert "modules_card(which: all|links)" in hub.part("owner")
+    assert "modules_card(which: all|links|search)" in hub.part("owner")
+    assert "Only a press changes it." in hub.part("owner")
     assert "modules_card" not in hub.part("member")
     assert "\u2026" not in "".join(builtin_lines(MODULES_CARD))  # the whole sentence reaches the model
     for _ in range(2):  # the model tries the same message again: one card
@@ -287,6 +288,23 @@ async def test_asked_what_modules_there_are_klepa_sends_the_card(linked, hub):
     assert set(linked.buttons()) == {"Turn on: Owner", "Turn on: Member"}
     with pytest.raises(ToolRefused):
         await hub.call("member", "run", "modules_card", '{"which": "all"}', chat_id=MEMBER, row_id=7)
+
+
+async def test_asked_for_web_search_klepa_sends_its_card(linked, hub):
+    """#1238"""
+    said = await hub.call("owner", "run", "modules_card", '{"which": "search"}', chat_id=OWNER, row_id=7)
+    assert "cannot be set up" in said.text
+    asked = []
+
+    async def card(action):
+        asked.append(action)
+        return "the card of web search", [[("Connect", "search:connect")]]
+
+    linked.bot.on_search = card
+    said = await hub.call("owner", "run", "modules_card", '{"which": "search"}', chat_id=OWNER, row_id=7)
+    assert asked == ["search:card"]
+    assert "Nothing has changed yet" in said.text
+    assert linked.last() == "the card of web search"
 
 
 async def test_the_model_hears_what_the_card_offers_to_add(linked, hub, monkeypatch):

@@ -656,6 +656,9 @@ class StubIntake:
         self.seen.append(facts)
         return self.handled
 
+    def secret_taken(self, facts):
+        return False
+
 
 @pytest.mark.parametrize("handled", [True, False])
 async def test_a_channel_message_goes_through_the_intake(server, handled):
@@ -2510,7 +2513,7 @@ def searching(adapter_server, conn, *people):
 
     adapter_server.turns.agents = Agents({MEMBER: "m1", OWNER: "m2"})
     adapter_server.searches = WebSearches(conn, EventLog(conn), zone=ZoneInfo("UTC"))
-    adapter_server.searchers = frozenset(people)
+    adapter_server.searchers = set(people)
 
 
 def logged(conn):
@@ -2544,6 +2547,38 @@ async def test_a_searchers_own_turn_may_search(channel):
     built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
     assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, ANSWER_NOW, "web_search"]
     assert built["instruction"] == instruction("en") + answer_now_part() + web_search_part()
+
+
+async def test_who_has_no_search_hears_where_it_is_turned_on(channel):
+    """#1238: only in a turn of their own, and only where the service chat has the card."""
+    adapter_server, adapter, conn, _ = channel
+    searching(adapter_server, conn, "owner")
+    adapter_server.no_search = lambda person: f"\n\nno search for {person}"
+    built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
+    assert built["instruction"] == instruction("en") + answer_now_part() + "\n\nno search for member"
+    assert "web_search" not in built["tools_allow"]
+    built = (await adapter.send("prompt_built", run_id="run-2", **OWNER_IDS))[1]
+    assert "no search for" not in built["instruction"]
+
+
+async def test_the_plugin_hears_of_a_key_that_is_waited_for_too(channel):
+    adapter_server, adapter, _, _ = channel
+    key = {"chat": OWNER, "form": "key"}
+    adapter_server.keys_waited = lambda: [key]
+    assert (await adapter.heartbeat())[1]["waits"]["chats"] == [key]
+    wait = {"chat": MEMBER}
+    linking = SimpleNamespace(waiting=lambda: [wait], file_texts=dict)
+    adapter_server.modules = SimpleNamespace(linking=linking)
+    assert (await adapter.heartbeat())[1]["waits"]["chats"] == [wait, key]
+
+
+async def test_a_secret_is_told_to_the_plugin(server):
+    adapter_server, adapter, _, _ = server
+    adapter_server.intake = StubIntake(True)
+    adapter_server.intake.secret_taken = lambda facts: facts["message_id"] == "10"
+    ids = {"sender_id": str(OWNER), "chat_id": str(OWNER), "text": "hi"}
+    assert (await adapter.send("dispatch", message_id="10", **ids))[1]["secret"] is True
+    assert "secret" not in (await adapter.send("dispatch", message_id="11", **ids))[1]
 
 
 async def test_who_lacks_an_entry_hears_whom_to_ask_and_gets_no_tool(channel):

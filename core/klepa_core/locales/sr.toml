@@ -582,7 +582,7 @@ alert_host_model_limited_open = "⏳ Limit modela je potrošen, a provajder ne k
 alert_egress_failed = "⚠️ Proksi za odlazni saobraćaj ne može da se pokrene. Host ne može da dođe do modela."
 alert_processing_unavailable = "⚠️ Prilozi se čuvaju, ali se ne čitaju ({missing}). Čekaju: kada se instalira ono što nedostaje i jezgro ponovo pokrene, biće pročitani."
 alert_memory_search_degraded = "⚠️ Pretraga memorije radi samo po ključnim rečima: fajlovi lokalne pretrage nedostaju ili su izmenjeni. Beleške se i dalje čuvaju. Da ponovo preuzmete fajlove: {command} host install --config {config}"
-alert_web_search_no_key = "⚠️ Pretraga interneta ne radi: nema Brave ključa. Da sačuvate ključ: {command} web-search key --config {config}"
+alert_web_search_no_key = "⚠️ Pretraga interneta ne radi: nema Brave ključa. Pritisni „Moduli“, pa „O modulu: Pretraga interneta“, i reći ću kako da ga povežeš. Ili unesi ključ na Macu, u Terminalu:\n{command} web-search key --config {config}"
 alert_notes_search_off = "⚠️ Iz beležaka jednog člana uklonjeno je ono što je trebalo zaboraviti, ali OpenClaw pretraga još pamti stare beleške. Zato je pretraga beležaka tog člana zasad isključena, a sve ostalo radi. Jezgro nastavlja da pokušava. Proveri gateway:\n{klepa} host status --config {config}"
 module_card_needed_by = "Potreban za: {modules}"
 module_card_needs = "Radi samo uz: {modules}. Što nedostaje, instalira se zajedno s njim; do njihovih podataka nema pristup."
@@ -714,6 +714,50 @@ module_own_on_button = "Uključi: {person}"
 module_own_off_button = "Isključi: {person}"
 module_links_on = "Gotovo. {person}: linkovi su uključeni. Sada je dovoljno poslati Klepi link u čet."
 module_links_off = "Gotovo. {person}: linkovi su isključeni. Klepa ih više ne otvara."
+module_web_search_title = "Pretraga interneta"
+module_does_web_search = "Klepa na internetu traži vremensku prognozu, cene, radno vreme, vesti."
+module_own_soon = "• {person}: uključiće se posle ponovnog pokretanja"
+web_search_card = """\
+🔎 Pretraga interneta
+
+Klepa može da traži na internetu vremensku prognozu, cene, radno vreme, vesti. Reči upita i adresu kućnog interneta vidi pretraživač Brave. Imejl adrese i duge brojeve Klepa ne pušta u upit, a imena se trudi da ne piše.
+
+Brave naplaćuje 5 dolara za 1000 upita, ali svakog meseca daje 5 dolara besplatno. Klepa neće napraviti više od {month} upita za 31 dan."""
+web_search_connect_button = "Poveži"
+web_search_new_key_button = "Novi ključ"
+web_search_steps = """\
+Za pretragu je potreban Brave ključ. To je dugačak niz slova i cifara, po njemu Brave zna čiji je upit.
+
+1. Otvori api-dashboard.search.brave.com i registruj se.
+2. U odeljku Plans izaberi plan Search. Brave će tražiti bankovnu karticu, iako je 5 dolara mesečno besplatno.
+3. U odeljku API Keys napravi ključ. Dozvoli mu Web Search, a za rok izaberi „never“ (bez roka), inače će pretraga jednog dana prestati da radi.
+4. Kopiraj ključ odmah: drugi put se ne prikazuje. Pošalji ga ovde, u posebnoj poruci.
+
+Ukloniću ga iz ćaskanja i sačuvati na Macu, model ga neće videti. Ali proći će kroz servere Telegrama. Ako to ne želiš, unesi ga na Macu, u Terminalu:
+{klepa} web-search key --config {config}
+
+Čekam tri sata. Ako se predomisliš, napiši: {word}."""
+web_search_key_taken = "Primila sam i uklonila iz ćaskanja. Probam da pretražim."
+web_search_key_taken_left = "Primila sam. Probam da pretražim."
+web_search_key_works = "Ključ radi. Kome da uključim pretragu?"
+web_search_key_new_works = "Novi ključ radi. Počeću da tražim s njim posle ponovnog pokretanja: to traje minut ili dva. Uradiću to kad ni sa kim ne budem razgovarala i javiću ovde."
+web_search_key_unknown = "Brave ne poznaje ovaj ključ i nisam ga sačuvala. Pošalji ga ponovo, ceo, u posebnoj poruci, ili napravi novi. Ako se predomisliš, napiši: {word}."
+web_search_key_refused = "Brave je prepoznao ključ, ali ne dozvoljava pretragu s njim, pa ga nisam sačuvala. Proveri na sajtu Brave: ključ nije pauziran, rok nije istekao, dozvoljen mu je Web Search, plan Search je uključen, na računu ima novca. Onda pošalji ključ ponovo. Ako se predomisliš, napiši: {word}."
+web_search_key_failed = "Trenutno nisam uspela da proverim ili sačuvam ključ. Pošalji ga ponovo za nekoliko minuta. Ako se predomisliš, napiši: {word}."
+web_search_key_among = "Osim ključa, tu ima još nečega, pa ga nisam uzela. Poruku sam uklonila iz ćaskanja. Pošalji samo ključ, u posebnoj poruci."
+web_search_key_among_left = "Osim ključa, tu ima još nečega, pa ga nisam uzela. Pošalji samo ključ, u posebnoj poruci."
+web_search_key_wait = "Čekam Brave ključ kao tekst, u posebnoj poruci. Ako se predomisliš, napiši: {word}."
+web_search_key_unasked = "Ovo liči na ključ, ali ga sada nisam čekala. Uklonila sam ga iz ćaskanja i nigde ga nisam poslala. Da povežeš pretragu, pritisni „Moduli“, pa „O modulu: Pretraga interneta“."
+web_search_key_unasked_left = "Ovo liči na ključ, ali ga sada nisam čekala i nigde ga nisam poslala. Da povežeš pretragu, pritisni „Moduli“, pa „O modulu: Pretraga interneta“."
+web_search_key_own_chat = "Ovo liči na Brave ključ. Uklonila sam ga iz ćaskanja i nigde ga nisam poslala. Pretraga se povezuje u servisnom ćaskanju: „Moduli“, pa „O modulu: Pretraga interneta“."
+web_search_key_own_chat_left = "Ovo liči na Brave ključ. Nigde ga nisam poslala. Pretraga se povezuje u servisnom ćaskanju: „Moduli“, pa „O modulu: Pretraga interneta“."
+web_search_stopped = "U redu, ne povezujem pretragu."
+web_search_key_kept = "U redu, ostaje stari ključ."
+web_search_on_soon = "{person}: uključiću pretragu. Moram ponovo da se pokrenem, to traje minut ili dva. Uradiću to kad ni sa kim ne budem razgovarala i javiću ovde."
+web_search_on_now = "Pretraga interneta je uključena: {people}. Možeš da pitaš, na primer: „Kakvo je sutra vreme?“"
+web_search_on = "{person}: pretraga je uključena."
+web_search_off = "{person}: pretraga je isključena."
+web_search_unchanged = "Nisam uspela to da promenim, sve je ostalo kako je bilo. Pokušaj ponovo."
 module_removed = "Modul {title} je uklonjen, sa svime što je čuvao."
 module_unknown = "Nema takvog modula ili osobe; ništa nije promenjeno."
 module_failed = "Nije uspelo, razlog je u Klepinom dnevniku. Pokušaj ponovo."

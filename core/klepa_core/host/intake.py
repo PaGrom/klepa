@@ -32,7 +32,7 @@ from ..gatekeeper.service import CHANNEL_FILE, OVERSIZE_FILE, UNREAD_ALBUM, Gate
 from ..journal import InboundJournal, is_press, message_of, thread_of
 from ..links.sent import MAX_LINKS, links_of
 from ..locale import pointing_words
-from ..topics import CHAT, kept_thread, tab_of, topic_purpose
+from ..topics import CHAT, SERVICE, kept_thread, tab_of, topic_purpose
 from .adapter import as_id
 from .agents import Agents
 from .answers import PRESS_SPOOLED_AGO
@@ -166,6 +166,7 @@ class ChannelIntake:
         self.sleep: Callable[[float], Coroutine[Any, Any, None]] = asyncio.sleep
         self.keeps_links: Callable[[int], bool] = lambda sender: False  # #737: whose links the journal keeps
         self.claim: Callable[[dict[str, Any]], Coroutine[Any, Any, bool]] | None = None  # modules/link.py
+        self.claim_key: Callable[..., Coroutine[Any, Any, bool]] | None = None  # searchsetup.py
 
     async def dispatch(self, facts: dict[str, Any]) -> bool:
         handled = await self._dispatch(facts)
@@ -204,7 +205,7 @@ class ChannelIntake:
         raw = _alone(sent_as, message_id)
         group = _group(sent_as)
         parts = await self._parts(chat, group) if group is not None else []
-        if self.claim is not None and purpose in (None, CHAT):
+        if (self.claim is not None or self.claim_key is not None) and purpose in (None, CHAT, SERVICE):
             # a text that answers a picture comes with the picture's file (#550), and is a text all the same
             texts = raw is not None and not any(key in raw for key in OWN_FILE)
             mine = _alone(as_sent, message_id)
@@ -213,7 +214,7 @@ class ChannelIntake:
             known = {"typed": _typed(mine), "typed_in": None if mine is None else mine.get("message_id")} | (
                 {"media": None, "files": None} if texts else {}
             )
-            if await self.claim(facts | known):
+            if await self._claimed(facts | known, service=purpose == SERVICE):
                 self._drop_held(facts.get("files"))
                 return True  # #635: a secret the person was asked for: nothing of it is read, written or answered here
         facts = facts | {"thread_id": thread if purpose is not None else None}
@@ -351,6 +352,22 @@ class ChannelIntake:
             # the run's prompt is this text: its digest pairs the run with this row
             self.queue.handed_over(int(row["id"]), text)
             return False
+
+    async def _claimed(self, facts: dict[str, Any], *, service: bool) -> bool:
+        """The message is a secret's (modules/link.py), or web search's key (#1238), which the System tab takes."""
+        if service and self.secret_taken(facts):
+            return True  # brought again, or seen again by the peek
+        if self.claim_key is not None and await self.claim_key(facts, service=service):
+            return True
+        return not service and self.claim is not None and await self.claim(facts)
+
+    def secret_taken(self, facts: Mapping[str, Any]) -> bool:
+        """The plugin clears such a message from OpenClaw's own cache."""
+        row = self.queue.conn.execute(
+            "SELECT 1 FROM module_secret_message WHERE chat_id = ? AND message_id = ?",
+            (as_id(facts.get("chat_id")), as_id(facts.get("message_id"))),
+        ).fetchone()
+        return row is not None
 
     def _held_back(self, row: sqlite3.Row) -> bool:
         """No turn of the text now: Klepa is paused, its chat waits (`HostQueue.held`), or a file comes first."""

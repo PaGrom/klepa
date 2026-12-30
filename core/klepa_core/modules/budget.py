@@ -7,7 +7,15 @@ import json
 import math
 from collections.abc import Callable, Collection, Iterable, Sequence
 
-from ..host.instruction import MODULE, REMINDER_TOOLS, TOOLS, answer_now_part, instruction, web_search_part
+from ..host.instruction import (
+    MODULE,
+    REMINDER_TOOLS,
+    TOOLS,
+    answer_now_part,
+    instruction,
+    no_search_part,
+    web_search_part,
+)
 from ..host.served import clean
 from ..host.tools import TOOLS as CORE_TOOLS
 from .accounts import MOST
@@ -141,5 +149,5 @@ def person_cost(*, search: bool, modules: str) -> int:
     of their own and are not counted."""
     shown = {*TOOLS, *REMINDER_TOOLS, MODULE}
     described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in shown])
-    text = instruction("en") + answer_now_part() + (web_search_part() if search else "") + modules
+    text = instruction("en") + answer_now_part() + (web_search_part() if search else no_search_part()) + modules
     return tokens(text) + tokens(described) + ANSWER_NOW_TOOL_TOKENS + (WEB_SEARCH_TOOL_TOKENS if search else 0)
