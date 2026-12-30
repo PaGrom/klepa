@@ -1327,6 +1327,7 @@ a newer release (the installer design, section 6).
 flowchart TD
     E[the upgrade ends] --> P{it is done?}
     P -->|yes: Core adds what is new,<br/>or, while Klepa is paused, the Resume button| F
+    F -.->|yes, but it cannot be kept| S
     P -->|no| S{sendMessage works?}
     S -->|yes| D[told; an older kept report goes]
     S -->|no| F[upgrade_news.json]
@@ -1357,7 +1358,7 @@ flowchart TD
 flowchart TD
     K["upgrade_news.json: it is done"] --> L{"lines not in news_told<br/>that this family has?"}
     L -->|none| P["the plain sentence, at once;<br/>all lines marked"]
-    L -->|"some, but no reader, or the limit is used up"| Q["the plain sentence, at once;<br/>the lines stay new"]
+    L -->|"some, but Klepa is paused, no reader runs,<br/>the limit is used up, or it is 3 minutes late"| Q["the plain sentence, at once;<br/>the lines stay new"]
     L -->|some| U["news_unit queued:<br/>the owner's reader, write_news"]
     U -->|"failed, or 3 minutes over"| Q
     U -->|"nothing worth it"| P
@@ -2907,7 +2908,8 @@ sequenceDiagram
 Code: `klepa_core/host/jobs.py` (`JobLauncher`), `turns.py` (`job_person`), `sessions.py` (`delete_jobs`). A page's
 reading, a record's extraction, its filing (bills PR 2a, Filing documents below), a week or month summary and a morning's
 bill nudge (bills PR 2b, Bill nudges below) are the reader's units, and so is a look through a member's notes for
-forgotten things (#627, Forgetting a thing below), a member's day (#1031, Each member's own memory above) and the small steps of the rounds (#638, The rounds below). They are queued, issued one at a time, and given an
+forgotten things (#627, Forgetting a thing below), a member's day (#1031, Each member's own memory above) and the small steps of the rounds (#638, The rounds below), and what is new after an upgrade (#1148, Upgrade above), which
+goes right after a summary and a nudge, before any page. They are queued, issued one at a time, and given an
 instruction and tools of their own:
 
 - **The launch.** The reader issues the unit's message (kind `reading`) to the reader peer of its space. Core then

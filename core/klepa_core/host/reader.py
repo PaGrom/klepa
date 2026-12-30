@@ -929,6 +929,11 @@ class Reader:
         """What is new after an upgrade (#1148), on the owner's reader. True when it was issued."""
         if self.news is None:
             return False
+        self.conn.execute(  # its message went without it: no turn is spent on it
+            "UPDATE news_unit SET state = 'failed', error = 'late', ended_at = ? "
+            "WHERE state = 'queued' AND queued_at <= ?",
+            (self.clock(), self.clock() - NEWS_WAIT),
+        )
         row = self.conn.execute("SELECT id FROM news_unit WHERE state = 'queued' ORDER BY id LIMIT 1").fetchone()
         if row is None:
             return False

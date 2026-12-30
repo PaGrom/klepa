@@ -653,6 +653,22 @@ def test_that_it_is_done_is_said_by_the_upgrade_when_it_cannot_be_left_to_core(w
     assert [text for _, _, text in w.sent] == [w.cfg.locale.service_text("upgrade_done", version=NEW)]
 
 
+def test_a_fault_before_it_can_be_left_to_core_takes_nothing_back(world, monkeypatch):
+    w = world()
+    went = upgrade.withdraw_starting
+    calls = []
+
+    def withdraw(cfg):
+        calls.append(cfg)
+        if len(calls) > 1:  # the first is the upgrade's own, before the copy
+            raise RuntimeError("odd")
+        return went(cfg)
+
+    monkeypatch.setattr(upgrade, "withdraw_starting", withdraw)
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert len(calls) > 1
+
+
 def test_the_log_says_why_the_gate_did_not_pass(world):
     w = world(gate=False, own_gateway=True)
     failed = {"version": 1, "chat_id": 4242, "core_version": NEW, "host": "STOPPED", "host_reason": "no_heartbeat"}

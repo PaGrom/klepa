@@ -623,8 +623,8 @@ class _Switch:
                                  sleep=self.sleep, started=self.clock()):  # fmt: skip
                     steps(f"Klepa {self.to} passed its start gate")
                     paused = (_read_brief(cfg.data_dir) or {}).get("paused") is True
+                    passed = True  # first: no fault in telling it takes the upgrade back
                     self.owner.tell("upgrade_done_paused" if paused else "upgrade_done", version=self.to)
-                    passed = True
                 else:
                     reason = gate_reason(_read_brief(cfg.data_dir), self.to, since)
                     steps(f"Klepa {self.to} did not pass its start gate" + (f": {reason}" if reason else ""))

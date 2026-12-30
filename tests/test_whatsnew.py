@@ -19,6 +19,7 @@ from klepa_core.modules.desk import SHIPPED
 from klepa_core.modules.store import ModuleStore
 from klepa_core.upgrade import LOCK_NAME
 from klepa_core.whatsnew import Line, NewsRefused, WhatsNew
+from test_pictures import photo
 from test_reader import box, worker  # noqa: F401  (fixtures)
 from test_tools import NOW, issue, signed
 
@@ -74,7 +75,8 @@ def test_every_line_that_ships_is_one_plain_english_sentence():
 @pytest.mark.parametrize(
     "text",
     ["Short.", "x" * 200 + ".", "The caf\u00e9 is kept.", "See example.com for all of it.", "Send /week to her.",
-     "The bill is read (#1148) at last.", "No stop at the end of it", "Two\nlines stand here."],
+     "The bill is read (#1148) at last.",
+     "Call 555 010 00 00 for it.", "No stop at the end of it", "Two\nlines stand here."],
 )  # fmt: skip
 def test_a_line_that_breaks_the_rules_is_refused(tmp_path, text):
     lines(tmp_path, n1=(text, None))
@@ -88,11 +90,6 @@ def test_a_line_that_cannot_be_read_costs_the_others_nothing(new):
 
 
 # ---- what is new here ------------------------------------------------------------------------------------------------
-def test_an_install_starts_with_nothing_new(core_db):
-    _, conn, _ = core_db
-    assert told(conn) == {path.stem for path in whatsnew.FOLDER.glob("*.toml")}
-
-
 def test_new_is_what_was_not_told_and_what_the_family_has(new):
     assert new.it.fresh() == [Line("12", MAIL, "mail"), Line("7", PHOTO, None)]  # the newest first
     new.it.on = lambda module: False
@@ -137,6 +134,13 @@ def test_what_is_written_is_told(new):
         ("Write /week now.", ["n1"], "/"),
         ("Ask @somebody.", ["n1"], "@"),
         ("See https://a.b", ["n1"], "https://"),
+        ("See www.a", ["n1"], "www."),
+        ("Call 3 555 01 00 00.", ["n1"], "3 555 01"),
+        ("Look: a\\b.", ["n1"], "\\"),
+        ("Look: <b>.", ["n1"], "<"),
+        ("One | two.", ["n1"], "|"),
+        ("See #one.", ["n1"], "#"),
+        ("It costs $USD.", ["n1"], "$USD"),
     ],
 )  # fmt: skip
 def test_what_was_not_listed_or_leads_away_is_refused(new, text, ids, why):
@@ -190,7 +194,7 @@ def core(new):
     conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')", (OWNER,))
     events = EventLog(conn)
     made = upgrade_job.News(cfg, conn, Outbox(conn, None, events, bot="service"), events, clock=lambda: new.now[0])
-    made.whatsnew = new.it
+    made.whatsnew, made.paused = new.it, lambda: False
     return made
 
 
@@ -213,6 +217,20 @@ def test_one_message_brings_the_word_and_the_news(new, core):
     assert texts(new.conn) == [f"{done}\n\nPhotos find their paper."]
     assert {"7", "12"} <= told(new.conn)
     assert not core.tell()
+
+
+def test_core_stopped_before_the_file_went_says_it_once(new, core):
+    kept(new)
+    core.tell()
+    new.conn.execute("UPDATE news_unit SET state = 'running'")
+    new.it.write(1, "Photos find their paper.", ["n2"])
+    assert core.tell()
+    before = told(new.conn)
+    kept(new)
+    assert not core.tell()
+    assert not core.path.exists()
+    assert len(texts(new.conn)) == 1
+    assert told(new.conn) == before
 
 
 def test_nothing_worth_telling_is_never_offered_again(new, core):
@@ -253,6 +271,15 @@ def test_a_paused_klepa_and_another_version_wait_for_nothing(new, core):
     assert state(new.conn) is None
 
 
+def test_paused_after_the_upgrade_ended_it_waits_for_nothing_either(new, core):
+    core.paused = lambda: True
+    kept(new)
+    assert core.tell()
+    assert texts(new.conn) == [new.cfg.locale.service_text("upgrade_done", version=__version__)]
+    assert state(new.conn) is None
+    assert len(new.it.fresh()) == 2
+
+
 def test_no_unit_is_begun_while_the_upgrade_still_runs(new, core):
     kept(new)
     held = acquire_lock(new.cfg.data_dir / LOCK_NAME)
@@ -263,8 +290,10 @@ def test_no_unit_is_begun_while_the_upgrade_still_runs(new, core):
         os.close(held)
 
 
-def test_a_fault_in_the_news_costs_the_word_nothing(new, core, monkeypatch):
-    monkeypatch.setattr(new.it, "words", lambda at: 1 / 0)
+@pytest.mark.parametrize("where", ["words", "done"])
+def test_a_fault_in_the_news_costs_the_word_nothing(new, core, monkeypatch, where):
+    new.it.turns = False
+    monkeypatch.setattr(new.it, where, lambda at: 1 / 0)
     kept(new)
     assert core.tell()
     assert texts(new.conn) == [new.cfg.locale.service_text("upgrade_done", version=__version__)]
@@ -292,20 +321,46 @@ def test_the_owners_reader_writes_it(nworker, new):
     assert PHOTO in served["text"]
 
 
-@pytest.mark.parametrize("how", ["reply", "time", "late", "restart"])
+async def refuses(message_id):
+    """The gateway does not take the unit's job."""
+    return False
+
+
+@pytest.mark.parametrize("how", ["reply", "time", "late", "restart", "refused"])
 def test_it_has_one_chance(nworker, new, how):
     reader, conn = nworker[0], nworker[1]
     new.it.words(new.at)
+    if how == "refused":
+        reader.launch = refuses
     asyncio.run(reader.step())
     if how == "reply":
         reader.on_reply(conn.execute("SELECT host_message_id FROM news_unit").fetchone()[0], ok=True, kind=None)
     elif how == "time":
         reader.tick_running(181)
     elif how == "late":
-        conn.execute("UPDATE news_unit SET state = 'failed'")
-    else:
+        new.it.clock = lambda: new.at + 180
+        assert new.it.words(new.at) == ""
+    elif how == "restart":
         reader.current = None
         reader.recover()
+    asyncio.run(reader.step())
+    assert state(conn) == "failed"
+    assert reader.current is None
+
+
+def test_it_goes_before_a_reading(nworker, new):
+    reader, conn = nworker[0], nworker[1]
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    new.it.words(new.at)
+    asyncio.run(reader.step())
+    assert reader.current.kind == "news"
+
+
+def test_a_unit_whose_message_went_costs_no_turn(nworker, new):
+    reader, conn = nworker[0], nworker[1]
+    new.it.words(new.at)
+    conn.execute("UPDATE news_unit SET queued_at = queued_at - 180")
     asyncio.run(reader.step())
     assert state(conn) == "failed"
     assert reader.current is None
@@ -376,6 +431,7 @@ def test_a_module_is_on_when_somebody_has_it(core_db, tmp_path):
 
 
 def test_the_migration_marks_what_ships(tmp_path):
+    """So an install, new or old, starts with nothing new."""
     conn = db.connect(tmp_path / "core.db")
     db.migrate(conn)
     assert told(conn) == {path.stem for path in whatsnew.FOLDER.glob("*.toml")}

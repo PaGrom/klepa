@@ -126,7 +126,7 @@ class News:
             self.path.unlink(missing_ok=True)
             return False
         key = f"upgrade_news:{at}"
-        if text is not None and named == NEWS_DONE and self.whatsnew is not None:
+        if text is not None and named == NEWS_DONE and self.whatsnew is not None and not self.paused():
             whatsnew, new = self.whatsnew, None
             try:
                 new = whatsnew.words(at)
@@ -138,7 +138,10 @@ class News:
             with transaction(self.conn):
                 told = self.outbox.enqueue_text(key, chat, f"{text}\n\n{new}" if new else text)
                 if self.whatsnew is not None:
-                    whatsnew.done(at)
+                    try:
+                        whatsnew.done(at)
+                    except Exception:  # at worst they are told once more
+                        log.exception("what was told of the news could not be marked")
         else:
             told = text is not None and self._queue(key, chat, text, named == NEWS_WITH_RESUME)
         self.path.unlink(missing_ok=True)

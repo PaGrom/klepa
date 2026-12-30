@@ -28,7 +28,7 @@ TEXT_CHARS = 500
 LINE_CHARS = (10, 200)
 # what Telegram would make a link, a mention, a command or a phone number of
 _LEADS = re.compile(
-    r"\S*://\S*|\S+@\S+|\bwww\.\S*|\w[\w-]*\.[^\W\d_]{2,}\S*|\+?\d[\d ()./-]{7,}\d|[/\\@#<>|]", re.IGNORECASE
+    r"\S*://\S*|\S+@\S+|\bwww\.\S*|\w[\w-]*\.[^\W\d_]{2,}\S*|\+?\d[\d ()./-]{7,}\d|\$[A-Z]+|[/\\@#<>|]", re.IGNORECASE
 )
 _DIGITS = re.compile(r"\d+")
 
