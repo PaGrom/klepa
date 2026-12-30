@@ -155,6 +155,7 @@ class HostQueue:
         self.day_text: Callable[[int], str] | None = None  # #1031: a member's own sentences of a day
         self.filing_text: Callable[[int], str] | None = None  # bills PR 2a: a record's filing's message
         self.link_text: Callable[[int], str | None] | None = None  # a page's reader's (#737)
+        self.step_text: Callable[[int], str | None] | None = None  # #638: a small step of the rounds
         self.reminder_text: Callable[[int], str | None] | None = None  # a reminder message's turn (2026-12-18)
         self.files_records = False  # bills PR 2a: a reader files what comes, and the served text says so (#641)
         self.workflows_mark: Callable[[str], str | None] | None = None  # stage 5: a person's document workflows
@@ -293,6 +294,11 @@ class HostQueue:
         self.conn.execute("UPDATE day_note SET host_message_id=? WHERE id=?", (message, day_id))
         return message
 
+    def add_step(self, peer: int, bind: Callable[[int], None]) -> int:
+        """The message of a small step of the rounds (#638): a background turn of its person's reader peer. `bind`:
+        the step notes its message."""
+        return self._background(peer, bind)
+
     def add_reminder(self, words_id: int, peer: int) -> int:
         """A reminder message's turn (2026-12-18): a background turn of the recipient's reader peer, beside its unit."""
 
@@ -305,7 +311,8 @@ class HostQueue:
         return self._background(peer, bind)
 
     def add_link(self, peer: int) -> int:
-        """The message of a run that reads a page (#737): the page itself is in nobody's table (links/reader.py)."""
+        """The message of a run in a lane of its own (lane.py), as one that reads a page (#737): the page itself is in
+        nobody's table."""
         return self._background(peer)
 
     def _background(self, peer: int, bind: Callable[[int], None] | None = None) -> int:
@@ -694,7 +701,7 @@ class HostQueue:
         ).fetchone()
         if day is not None and self.day_text is not None:
             return self.day_text(int(day["id"]))
-        return None
+        return None if self.step_text is None else self.step_text(host_message_id)  # #638: or a step of the rounds
 
     def _message(self, row: sqlite3.Row) -> dict[str, Any] | None:
         """The issued message: message_id, from, chat, date and text, nothing else (spec 4.5)."""

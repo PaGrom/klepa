@@ -1,6 +1,6 @@
 id = "mail"
-version = "0.4.2"
-klepa = ">=1.3,<2"
+version = "0.5.0"
+klepa = ">=1.4,<2"
 kind = "ability"
 scope = "personal"
 title = "Mail"
@@ -81,3 +81,51 @@ does = "Вона зможе знайти лист, прочитати його �
 does_not = "Надсилати, видаляти й позначати прочитаним вона не буде."
 next = "«Під'єднай мою пошту» і свою адресу."
 accounts = "Підійде майже будь-яка скринька. Кожен під'єднує свою сам: Клепа спитає, перш ніж увійти на її сервер, і листи покаже лише йому."
+
+[changes."0.5.0"]
+en = "The mail is ready for the proactive mode: Klepa will know exactly who each mail is from. While it is off, everything works as before."
+ru = "Почта готова к проактивному режиму: Клепа будет точно знать, от кого каждое письмо. Пока он выключен, всё работает как раньше."
+sr = "Pošta je spremna za proaktivni režim: Klepa će tačno znati od koga je svako pismo. Dok je isključen, sve radi kao i do sada."
+uk = "Пошта готова до проактивного режиму: Клепа точно знатиме, від кого кожен лист. Поки він вимкнений, усе працює як раніше."
+
+[changes."0.4.3"]
+en = "You can now see what each version brought."
+ru = "Теперь видно, что нового принесла каждая версия."
+sr = "Sada se vidi šta je novo donela svaka verzija."
+uk = "Тепер видно, що нового принесла кожна версія."
+
+[changes."0.4.2"]
+en = "When Gmail fetched a mail from another mailbox, Klepa no longer takes its sender for confirmed."
+ru = "Если Gmail забрал письмо из другого ящика, Клепа больше не считает его отправителя проверенным."
+sr = "Ako je Gmail preuzeo pismo iz drugog sandučeta, Klepa više ne smatra da je pošiljalac proveren."
+uk = "Якщо Gmail забрав лист з іншої скриньки, Клепа більше не вважає його відправника перевіреним."
+
+[changes."0.4.1"]
+en = "The mail takes less of Klepa's room, so more modules can be on beside it."
+ru = "Почта занимает у Клепы меньше места, и рядом с ней можно включить больше модулей."
+sr = "Pošta kod Klepe zauzima manje mesta, pa uz nju može da bude uključeno više modula."
+uk = "Пошта займає в Клепи менше місця, і поруч із нею можна ввімкнути більше модулів."
+
+[changes."0.4.0"]
+en = "Each of you can link several mailboxes, and ask what is new since the last time."
+ru = "Каждый может подключить несколько ящиков и спросить, что пришло с прошлого раза."
+sr = "Svako može da poveže više sandučića i da pita šta je stiglo od prošlog puta."
+uk = "Кожен може під'єднати кілька скриньок і спитати, що надійшло з минулого разу."
+
+[changes."0.3.0"]
+en = "Klepa opens a file of a mail when she is asked about it."
+ru = "Клепа открывает файл из письма, когда о нём спросят."
+sr = "Klepa otvara fajl iz pisma kad je neko pita za njega."
+uk = "Клепа відкриває файл із листа, коли про нього спитають."
+
+[changes."0.2.0"]
+en = "Almost any mailbox will do, not only Gmail and Yandex."
+ru = "Подойдёт почти любой почтовый ящик, а не только Gmail и Яндекс."
+sr = "Odgovara skoro svako sanduče, ne samo Gmail i Yandex."
+uk = "Підійде майже будь-яка поштова скринька, а не лише Gmail і Яндекс."
+
+[changes."0.1.0"]
+en = "Klepa finds and reads mails in Gmail and Yandex when she is asked to."
+ru = "Клепа находит и читает письма в Gmail и Яндексе, когда её об этом просят."
+sr = "Klepa nalazi i čita pisma u Gmailu i Yandexu kad je neko to zamoli."
+uk = "Клепа знаходить і читає листи в Gmail і Яндексі, коли її про це просять."

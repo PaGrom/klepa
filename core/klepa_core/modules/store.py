@@ -25,11 +25,14 @@ from ..signing import canonical_json
 from .accounts import Accounts
 from .builtin import BUILTINS
 from .bundle import Bundle, Connect, Field, copy_bundle
+from .news import newer
 
 CALL_LOG_SECONDS = 30 * 86_400.0
-SEARCH_BYTES = 4_500  # what one web search brings, at most: Core does not see it
+SEARCH_BYTES = 4_500  # what one web search counts as, whatever it found
 REQUESTS = "_requests"  # no module's id starts so
+LATER = "_later"  # by module: the request for a stranger's newer version that was skipped or ran out (#1226)
 RUNNING = "_running"
+_SKIPPED = "module_skip:"
 
 
 @dataclass(frozen=True)
@@ -119,6 +122,7 @@ class ModuleStore(Accounts):
             with transaction(self.conn):
                 for bundle, tools in new:
                     self._write(bundle, tools, by_itself=bundle is new[-1][0])
+                    self._unskip(bundle.id, bundle.version)
                 for person_id in people:
                     for module_id in (*(bundle.id for bundle, _ in new), *needed):
                         self._give(module_id, person_id)
@@ -158,7 +162,28 @@ class ModuleStore(Accounts):
             self.conn.execute("DELETE FROM module_account WHERE module_id = ?", (module_id,))
             self.conn.execute("DELETE FROM module_person WHERE module_id = ?", (module_id,))
             self.conn.execute("DELETE FROM module WHERE id = ?", (module_id,))
+            self._unskip(module_id)
+        remove_folder(self.root / LATER / module_id)
         remove_folder(self.root / module_id)
+
+    # --- versions the owner passed over (#1226), beside the marks of what was offered (desk.py) ---
+
+    def skip(self, module_id: str, version: str) -> None:
+        self.conn.execute(
+            "INSERT OR IGNORE INTO alert_state(class, last_sent_at) VALUES (?, ?)",
+            (f"{_SKIPPED}{module_id}:{version}", self.clock()),
+        )
+
+    def skipped(self, module_id: str) -> list[str]:
+        mark = f"{_SKIPPED}{module_id}:"
+        rows = self.conn.execute("SELECT class FROM alert_state WHERE class GLOB ?", (f"{mark}*",))
+        return [str(row["class"]).removeprefix(mark) for row in rows]
+
+    def _unskip(self, module_id: str, upto: str | None = None) -> None:
+        """Those up to the version that is installed now are in it; all of them, when the module goes."""
+        for version in self.skipped(module_id):
+            if upto is None or not newer(version, upto):
+                self.conn.execute("DELETE FROM alert_state WHERE class = ?", (f"{_SKIPPED}{module_id}:{version}",))
 
     def log(
         self,
@@ -189,9 +214,11 @@ class ModuleStore(Accounts):
         )
 
     def run_bytes(self, run_id: str) -> int:
-        """How much outside text a turn has read, from modules and from the web searches it was allowed."""
+        """How much outside text a turn has read, from modules, from the web searches it was allowed, and in a look of
+        the rounds from the family's papers (#638)."""
         row = self.conn.execute(
-            "SELECT (SELECT COALESCE(SUM(bytes), 0) FROM module_call WHERE run_id = :run), "
+            "SELECT (SELECT COALESCE(SUM(bytes), 0) FROM module_call WHERE run_id = :run) "
+            "+ (SELECT COALESCE(SUM(bytes), 0) FROM round WHERE run_id = :run), "
             "(SELECT COUNT(*) FROM web_search_log WHERE run_id = :run AND refused IS NULL)",
             {"run": run_id},
         ).fetchone()

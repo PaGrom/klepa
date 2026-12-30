@@ -20,6 +20,7 @@ from klepa_core.config import load_config
 from klepa_core.host import gateway
 from klepa_core.journal import InboundJournal
 from klepa_core.telegram.client import BotApi
+from weekfakes import WeekOnRequest
 
 # what takes Core's flushes by name: loaded here, so that none is first loaded in a test and keeps the quick ones
 for _module in ("journal", "privacy", "restore", "snapshot"):
@@ -186,6 +187,12 @@ def no_flushes(request, monkeypatch):
                 monkeypatch.setattr(module, "connect", _connect_unflushed)
             if getattr(module, "full_fsync", None) is _real_flush:
                 monkeypatch.setattr(module, "full_fsync", _flush_nothing)
+
+
+@pytest.fixture(autouse=True)
+def no_summary_of_its_own(monkeypatch):
+    if (app := sys.modules.get("klepa_core.app")) is not None:  # collection imported it for whoever runs a service
+        monkeypatch.setattr(app, "Week", WeekOnRequest)
 
 
 @pytest.fixture(autouse=True)

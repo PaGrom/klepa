@@ -17,7 +17,20 @@ from typing import Any
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
 
 from mail_box import Box, Failed, SignInRefused
-from mail_text import LETTER, Part, Unreadable, body, decoded, headers, one_line, people, structure, unencoded, words
+from mail_text import (
+    LETTER,
+    Part,
+    Unreadable,
+    body,
+    decoded,
+    headers,
+    one_line,
+    people,
+    sender,
+    structure,
+    unencoded,
+    words,
+)
 
 SECONDS = 12  # for all of a call: Klepa waits 20, the start of the process among them
 FILE_SECONDS = 36  # for a file: Klepa waits 42, the start of the process among them
@@ -127,7 +140,7 @@ def with_box[T](work: Callable[[Box], T]) -> T:
 def search(args: dict[str, Any], core: dict[str, Any]) -> dict[str, Any]:
     """`core`: what Klepa says beside the call: `room`, how much text will pass; `after`, the last mail they were told
     of, and `asked_at`, when."""
-    text, sender = (" ".join(_text(args, key).split()) for key in ("text", "from"))
+    text, writer = (" ".join(_text(args, key).split()) for key in ("text", "from"))
     since, unread, new = _day(_text(args, "since").strip()), args.get("unread", False), args.get("new", False)
     count = args.get("count", 20 if new else 10)
     if not isinstance(unread, bool) or not isinstance(new, bool):
@@ -135,26 +148,35 @@ def search(args: dict[str, Any], core: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= 20:
         raise Refused("count must be a number from 1 to 20.")
 
-    if new and (text or sender or since or unread):
+    if new and (text or writer or since or unread):
         raise Refused("new goes alone, without text, from, since or unread.")
     items = f"({HEAD.format('FROM SUBJECT LIST-UNSUBSCRIBE')})"
     if new:
         validity, mails, more = with_box(lambda box: _new(box, core, count, items))
-        lines, ids = _listed(validity, mails, core.get("room"))
-        return _said("\n".join(lines) or "No new mail.", structuredContent={"items": ids, **more})
+        lines, things = _listed(validity, mails, core.get("room"))
+        return _said("\n".join(lines) or "No new mail.", structuredContent={**_named_by(things), **more})
 
     def work(box: Box) -> tuple[int, dict[int, dict[str, Any]]]:
         validity, there = box.open()
-        if not (text or sender or since or unread):
+        if not (text or writer or since or unread):
             return validity, box.newest(there, count, items)
-        uids = box.search(text=text, sender=sender, since=since, unread=unread)[-count:]
+        uids = box.search(text=text, sender=writer, since=since, unread=unread)[-count:]
         return validity, box.fetch(uids, items) if uids else {}
 
     validity, mails = with_box(work)
-    lines, ids = _listed(validity, mails, core.get("room"))
-    if left := len(mails) - len(ids):
+    lines, things = _listed(validity, mails, core.get("room"))
+    if left := len(mails) - len(things):
         lines.append(f"{left} more are not shown: narrow it, or ask this account alone.")
-    return _said("\n".join(lines) or "No mail matches.", structuredContent={"items": ids})
+    return _said("\n".join(lines) or "No mail matches.", structuredContent=_named_by(things))
+
+
+def _named_by(things: dict[str, str]) -> dict[str, Any]:
+    """What a list is of, for Klepa herself: the ids for a later call, and who wrote each."""
+    return {"items": list(things), "things": [_thing(id, writer) for id, writer in things.items()]}
+
+
+def _thing(id: str, writer: str) -> dict[str, str]:
+    return {"id": id} | ({"from": writer} if writer else {})
 
 
 def _new(
@@ -208,11 +230,11 @@ def _moment(value: object) -> float:
         return time.time() - 86_400
 
 
-def _listed(validity: int, mails: dict[int, dict[str, Any]], room: object) -> tuple[list[str], list[str]]:
-    """The newest first, as many as there is room for, one at the least."""
+def _listed(validity: int, mails: dict[int, dict[str, Any]], room: object) -> tuple[list[str], dict[str, str]]:
+    """The newest first, as many as there is room for, one at the least; and each id with its writer's address."""
     left = room - 80 if isinstance(room, int) else None  # for the line about those left out
     lines: list[str] = []
-    ids: list[str] = []
+    things: dict[str, str] = {}
     for uid, mail in sorted(mails.items(), reverse=True):
         head = headers(_head(mail))
         marks = ["read" if b"\\Seen" in (mail.get("FLAGS") or []) else "unread"]
@@ -221,11 +243,11 @@ def _listed(validity: int, mails: dict[int, dict[str, Any]], room: object) -> tu
         said.append(f"{people(head.get('from', ''))}: {_subject(head)}")
         if left is not None:
             left -= sum(16 if WIDE.match(char) else 1 for char in "".join(said)) + 6  # as Klepa weighs, or more
-            if left < 0 and ids:
+            if left < 0 and things:
                 break
-        ids.append(f"{validity}.{uid}")
+        things[f"{validity}.{uid}"] = sender(head.get("from", ""))
         lines += said
-    return lines, ids
+    return lines, things
 
 
 def _text(args: dict[str, Any], key: str) -> str:
@@ -299,7 +321,9 @@ def read(args: dict[str, Any], core: dict[str, Any]) -> dict[str, Any]:
         lines.append("It is very long: only the first 1 MB is here.")
     if count > 1:
         lines.append(f"This is part {wanted} of {count}.")
-    return _said("\n".join([*lines, "", text[(wanted - 1) * PART_CHARS : wanted * PART_CHARS].strip("\n")]))
+    thing = _thing(f"{validity_then}.{uid}", sender(head.get("from", "")))
+    said_now = text[(wanted - 1) * PART_CHARS : wanted * PART_CHARS].strip("\n")
+    return _said("\n".join([*lines, "", said_now]), structuredContent={"things": [thing]})
 
 
 def _id(args: dict[str, Any]) -> tuple[int, int]:
@@ -456,7 +480,7 @@ def main() -> None:
             answer["result"] = {
                 "protocolVersion": message["params"]["protocolVersion"],
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "mail", "version": "0.4.2"},
+                "serverInfo": {"name": "mail", "version": "0.5.0"},
             }
         elif method == "tools/list":
             answer["result"] = {"tools": TOOLS}

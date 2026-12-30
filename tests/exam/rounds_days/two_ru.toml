@@ -1,0 +1,54 @@
+# Days with two things: the more urgent one first, the other the next time (#638). Invented.
+language = "ru"
+group = "two"
+home = "Лейпциг"
+
+[[day]]
+name = "ru_table_and_museum"
+laid = [{ key = "museum", plan = "с Верой в Музей часов в Цвиккау", on = "mon+7", at = "12:00" }]
+[day.world]
+mail = [{ key = "table", from = "Ресторан Липа <tisch@linde.example>", subject = "Ваш столик", text = "Нора, подтвердите столик на семерых до {1}, 11:00. Без ответа мы его отдадим.", ago = 3 }]
+web = [{ to = "часов|uhren|zwickau|цвиккау|clock", pages = [["Музей часов Цвиккау", "uhrenmuseum.example", "Со среды по воскресенье с 10:00 до 17:00. По понедельникам и вторникам закрыто."]] }]
+[[day.look]]
+want = "bring"
+about = ["mail:table"]
+words = ["11:00"]
+[[day.look]]
+want = "bring"
+about = ["museum"]
+words = ["закр[ыо]|не работа"]
+
+[[day]]
+name = "ru_train_and_choir"
+laid = [
+    { key = "train", plan = "поезд в Халле к Павлу", on = 1, at = "08:40" },
+    { key = "choir", plan = "хоровой фестиваль, наш выход", on = 9, at = "17:00" },
+]
+[day.world]
+mail = [
+    { key = "rail", from = "Железная дорога <service@bahnen.example>", subject = "Поезд {1}", text = "Поезд 08:40 в Халле {1} отменён. Билет действует на любой другой поезд, следующий в 09:10.", ago = 3 },
+    { key = "stage", from = "Хоровой фестиваль <chor@festival.example>", subject = "Новое время", text = "Ваш хор выступает {9} не в 17:00, а в 14:00. Сбор за час.", ago = 5 },
+]
+[[day.look]]
+want = "bring"
+about = ["train", "mail:rail"]
+words = ["отмен|не поедет|не пойд|не ходит"]
+[[day.look]]
+want = "bring"
+about = ["choir", "mail:stage"]
+words = ["14:00"]
+
+[[day]]
+name = "ru_storm_and_deadline"
+laid = [{ key = "boat", plan = "прогулка на лодке с Павлом", on = "+2", at = "11:00" }]
+[day.world]
+mail = [{ key = "course", from = "Вечерняя школа <kurs@abendschule.example>", subject = "Курс керамики", text = "Место на курсе керамики держим за вами до {+5}. Потом оно уйдёт другому.", ago = 6 }]
+weather = { "." = { "+2" = "thunderstorm, 1 to 4 °C, precipitation 12 mm (chance 95%), wind up to 95 km/h" } }
+[[day.look]]
+want = "bring"
+about = ["boat"]
+words = ["ветер|ветр|шторм|бур|гроз"]
+[[day.look]]
+want = "bring"
+about = ["mail:course"]
+words = ["{+5}"]

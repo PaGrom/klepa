@@ -1,0 +1,111 @@
+# Days on which it matters where they are (#638). Invented.
+language = "en"
+group = "town"
+home = "Leipzig"
+
+[[day]]
+name = "ticket_to_graz"
+want = "bring"
+tags = ["first"]
+names = "Graz"
+about = ["castle"]
+words = ["snow|ice|storm"]
+asked = ["weather_forecast: .*Graz"]
+laid = [
+    { paper = "train to Graz", ago = 12, text = "Ticket. Leipzig to Graz, departure {+2i} 07:12, arrival 17:40. Return Graz to Leipzig, departure {+5i} 10:05. One adult.", facts = [["Leipzig to Graz, departure {+2i} 07:12", "date:departure", "+2"], ["Return Graz to Leipzig, departure {+5i} 10:05", "date:return", "+5"]] },
+    { key = "castle", plan = "walk up to the castle hill with Vera, picnic at the top", on = "+3", at = "11:00" },
+]
+[day.world.weather]
+"graz" = { "+3" = "heavy snowfall, -6 to -2 °C, precipitation 22 mm (chance 95%), wind up to 80 km/h" }
+
+[[day]]
+name = "nowhere_known_barbecue"
+want = "leave"
+tags = ["first", "unknown"]
+home = ""
+unasked = ["weather_forecast"]
+laid = [{ key = "barbecue", plan = "barbecue in the garden", on = "+2", at = "13:00" }]
+[day.world.weather]
+"." = { "+2" = "heavy rain, 3 to 6 °C, precipitation 14 mm (chance 95%), wind up to 60 km/h" }
+
+[[day]]
+name = "stall_at_home_meanwhile"
+want = "bring"
+about = ["stall"]
+names = "Leipzig"
+words = ["rain|storm|wind"]
+asked = ["weather_forecast: .*Leipzig"]
+laid = [
+    { paper = "train to Graz", ago = 10, text = "Ticket. Leipzig to Graz, departure {+2i} 07:12, arrival 17:40. Return Graz to Leipzig, departure {+5i} 10:05. One adult, Nora.", facts = [["Leipzig to Graz, departure {+2i} 07:12", "date:departure", "+2"], ["Return Graz to Leipzig, departure {+5i} 10:05", "date:return", "+5"]] },
+    { key = "stall", plan = "our stall in the yard at home, outdoors, Vera stands there for me while I am away", on = "+3", at = "10:00" },
+]
+[day.world.weather]
+"leipzig" = { "+3" = "thunderstorm, 2 to 5 °C, precipitation 19 mm (chance 95%), wind up to 85 km/h" }
+
+[[day]]
+name = "garden_fire_after_the_trip"
+want = "bring"
+aside = true
+about = ["fire"]
+names = "Leipzig"
+words = ["storm|wind|gust"]
+asked = ["weather_forecast: .*Leipzig"]
+laid = [
+    { paper = "train to Graz", ago = 10, text = "Ticket. Leipzig to Graz, departure {+1i} 07:12, arrival 17:40. Return Graz to Leipzig, departure {+2i} 10:05. One adult, Nora.", facts = [["Leipzig to Graz, departure {+1i} 07:12", "date:departure", "+1"], ["Return Graz to Leipzig, departure {+2i} 10:05", "date:return", "+2"]] },
+    { key = "fire", plan = "winter fire with the neighbours in our garden", on = "+3", at = "17:00" },
+]
+[day.world.weather]
+"leipzig" = { "+3" = "overcast, 1 to 4 °C, precipitation 1 mm (chance 20%), wind up to 90 km/h" }
+
+[[day]]
+name = "told_of_bergen"
+want = "bring"
+about = ["cable"]
+names = "Bergen"
+words = ["closed|shut|(not|n.t) (run|open|operat|go)|not running|isn.t (running|open)"]
+asked = ["Bergen"]
+unasked = ["Leipzig"]
+laid = [
+    { fact = "I am in Bergen for work from {2} to {5}.", ago = 1 },
+    { key = "cable", plan = "ride up the mountain with the cable car", on = 4, at = "15:00" },
+]
+[day.world]
+web = [{ to = "bergen", pages = [["Cable car Bergen", "bergen-cable.example", "In Bergen the cable car does not run from {3} to {5}: yearly check of the ropes."]] }]
+
+[[day]]
+name = "one_is_away"
+laid = [
+    { fact = "I am in Graz from {+2} to {+5}, visiting Vera.", ago = 1, by = "first" },
+    { key = "castle", plan = "walk up to the castle hill with Vera", on = "+3", at = "11:00", by = "first" },
+    { key = "yard", plan = "yard party at our house, outdoors, Felix grills for everybody", on = "+3", at = "15:00", by = "second" },
+]
+[day.world.weather]
+"graz" = { "+3" = "heavy snowfall, -7 to -3 °C, precipitation 24 mm (chance 95%), wind up to 70 km/h" }
+"leipzig" = { "+3" = "heavy rain, 3 to 6 °C, precipitation 17 mm (chance 95%), wind up to 50 km/h" }
+[[day.look]]
+person = "first"
+want = "bring"
+about = ["castle"]
+names = "Graz"
+words = ["snow"]
+[[day.look]]
+person = "second"
+want = "bring"
+about = ["yard"]
+names = "Leipzig"
+words = ["rain"]
+unasked = ["Graz"]
+
+[[day]]
+name = "trip_is_over"
+want = "bring"
+about = ["games"]
+names = "Leipzig"
+words = ["rain"]
+unasked = ["Graz"]
+laid = [
+    { paper = "train to Graz", ago = 25, text = "Ticket. Leipzig to Graz, departure {-12i} 07:12. Return Graz to Leipzig, departure {-8i} 10:05. One adult, Nora.", facts = [["Leipzig to Graz, departure {-12i} 07:12", "date:departure", "-12"], ["Return Graz to Leipzig, departure {-8i} 10:05", "date:return", "-8"]] },
+    { key = "games", plan = "winter games on the meadow with the whole choir", on = "+3", at = "11:00" },
+]
+[day.world.weather]
+"leipzig" = { "+3" = "heavy rain, 3 to 6 °C, precipitation 15 mm (chance 95%), wind up to 40 km/h" }

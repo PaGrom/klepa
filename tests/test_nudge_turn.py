@@ -182,7 +182,7 @@ def test_a_nudge_turn_writes_through_the_tool(tbox):
     assert tbox.call("write_nudge", signed("write_nudge", params, "nudge-1", "w1")) == {"status": "written"}
 
 
-WRITE_WEEK = ("write_week", {"text": "x", "ids": []})
+WRITE_WEEK = ("write_week", {"text": "x", "told": [], "left_out": []})
 
 
 @pytest.mark.parametrize(("tool", "params"), [("get", {"id": "ev-1"}), ("week", {}), WRITE_WEEK])

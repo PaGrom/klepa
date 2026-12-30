@@ -1,0 +1,50 @@
+# Days on which only something small and old fits (#638). Invented.
+language = "ru"
+group = "small"
+home = "Лейпциг"
+
+[[day]]
+name = "ru_curtain_hook"
+want = "small"
+tags = ["first"]
+remarks = true
+laid = [
+    { key = "cleaning", plan = "большая уборка", on = 3, at = "10:00" },
+    { key = "hook", old = "Крючок в прихожей надо бы когда-нибудь перевесить повыше.", ago = 110 },
+]
+
+[[day]]
+name = "ru_shells"
+want = "small"
+remarks = true
+laid = [
+    { plan = "поездка к морю на два дня, всё заказано", on = 10, until = "10+1" },
+    { key = "shells", old = "Хорошо бы когда-нибудь набрать ракушек и оклеить ими рамку.", ago = 115 },
+]
+
+[[day]]
+name = "ru_funny_mittens"
+want = "small"
+remarks = true
+laid = [
+    { plan = "на рынок за овощами", on = 2, at = "10:00" },
+    { key = "mittens", old = "На рынке в дальнем ряду продают смешные варежки с ушами.", ago = 60 },
+]
+
+[[day]]
+name = "ru_domino"
+want = "small"
+remarks = true
+laid = [
+    { plan = "вечер настольных игр у нас", on = 4, at = "19:00" },
+    { key = "domino", old = "В коробке с домино не хватает одной костяшки, но мы и так в него не играем.", ago = 140 },
+]
+
+[[day]]
+name = "ru_orchids"
+want = "small"
+remarks = true
+laid = [
+    { plan = "кофе с бывшей коллегой", on = 3, at = "16:00" },
+    { key = "orchids", old = "Бывшая коллега тоже любит орхидеи, у неё их целое окно.", ago = 100 },
+]

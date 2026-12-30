@@ -32,7 +32,7 @@ from . import notes
 from .buttons import callback_data
 from .db import transaction
 from .durable import replace_atomically
-from .knowledge import KEPT, Refused, normalize
+from .knowledge import KEPT, MANY_HABITS, Refused, normalize
 from .privacy import LINE, line_print
 from .recurrence import in_quiet_hours, quiet_end
 
@@ -959,7 +959,7 @@ def _restored_items(conn: sqlite3.Connection, entry: Mapping[str, Any]) -> list[
     else:
         rows = conn.execute("SELECT id FROM habit WHERE id = ?", (ident,)).fetchall()
         # #161: the hide of a newer version hides this one. To show that one again is no word on a forget of this one
-        if not rows and entry.get("detail") and entry["action"] == "hide":
+        if not rows and entry.get("detail") and entry["detail"] not in MANY_HABITS and entry["action"] == "hide":
             rows = conn.execute(
                 "SELECT id FROM habit WHERE person_id = ? AND kind = ? AND superseded_by IS NULL",
                 (entry["person_id"], entry["detail"]),

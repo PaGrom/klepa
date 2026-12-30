@@ -84,7 +84,7 @@ def home(core_db, tmp_path):
 def test_an_empty_day(home):
     made = home.make()
     assert (made.text, made.numbers) == (EMPTY, {})
-    assert "The person: Nora. The family lives in Leipzig." in home.make("member", town="Leipzig").text
+    assert "The person: Nora. Home: Leipzig." in home.make("member", town="Leipzig").text
 
 
 def test_a_matter_in_every_way_it_can_be_near(home):
@@ -152,6 +152,30 @@ def test_what_the_person_keeps_is_a_field_there_and_nothing_to_the_other(home):
     assert "\n1. " not in theirs
 
 
+def test_a_plan_says_nowhere_what_was_forgotten_or_is_kept_from_them(home):
+    """In the picture, in the list for the step that picks, and in a line on what a round told lately (#1197)."""
+    room, gate = (
+        home.fact("The dentist is in room 7", about="dentist"),
+        home.fact("The garage has gate 12", about="garage"),
+    )
+    made = home.plan("Dentist, room 7", "2027-01-04")
+    later = home.plan("Garage, gate 12", "2027-03-01", person="member")
+    for plan in (made, later):
+        for person in ("owner", "member"):
+            home.reminder(plan, "09:00", person)
+    home.round(f"item:{later}", "told", "2026-12-27")
+    before = home.make().text
+    assert "room 7" in before
+    assert "gate 12" in before
+    home.forget(room)
+    home.keep(gate)
+    after = home.make().text + Pictures(home.own, home.days, home.week, ZONE, clock=home.clock).plans("owner").text
+    assert "Dentist" in after
+    assert "Garage" in after
+    assert "room" not in after
+    assert "gate" not in after
+
+
 def test_wishes_and_presses(home):
     plan = home.plan("Dentist", "2027-01-04")
     secret = home.plan("Yoga", "2027-01-05", "member", space="personal:member")
@@ -165,7 +189,7 @@ def test_wishes_and_presses(home):
     home.find(f"item:{plan}", "useful")
     home.find(f"item:{secret}", "not for me", "2026-12-21")
     assert home.part("Their wishes") == [
-        '- asked for: "Tell me when the ferry changes"',
+        '- w1, asked for: "Tell me when the ferry changes"',
         "- not for them: deadline",
         "- not for them: anything about 1 Dentist",
         "- Sunday, 20 December 2026: useful, deadline, about 1 Dentist",

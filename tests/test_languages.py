@@ -20,6 +20,7 @@ from klepa_core.called import (
     says_for_all,
     speaks_for,
 )
+from klepa_core.host.out_of_sight import _of_one_kind
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.kept import day_word, span, timeless, times
 from klepa_core.knowledge import Said
@@ -28,12 +29,15 @@ from klepa_core.modules import card as card_module
 from klepa_core.modules.bundle import read_bundle
 from klepa_core.modules.card import Card
 from klepa_core.modules.desk import SHIPPED, ships
+from klepa_core.modules.released import RELEASED
 from klepa_core.not_told import NOT_TOLD, without
 from klepa_core.rounds.own import stands_in
+from klepa_core.rounds.question import refused
 from klepa_core.search import find, index_names, index_pages
 from klepa_core.set_before import Unsaid, of_said
 from klepa_core.spaces import is_private_caption
 from klepa_core.still_says import gives_away, keeps_it_to_themselves, of_a_present, says_more
+from klepa_core.week_check import has_trace, says_day
 from test_memory_tools import OWNER, call, turn
 from test_moved_by_a_filing import filing, texts, there
 from test_notice_after_chat import chat  # noqa: F401  (fixture)
@@ -1012,53 +1016,74 @@ def test_the_links_card_is_the_one_the_owner_agreed_to():
     assert ru("module_links_off", person="Анна") == "Готово. Анна: ссылки выключены. Клепа их больше не открывает."
 
 
-FIRST_TOOLS = {"mail": {"search", "read"}, "weather": {"forecast"}}  # of each module's first version: never news
-
-
 def test_every_tool_of_klepas_own_modules_has_words_for_a_person():
-    """#1138: "New: file." told the owner nothing. A new tool needs words in every locale, and a line of what is new."""
+    """#1138: "New: file." told the owner nothing. A new tool needs words in every locale."""
     for language in available_locales():
         say = load_locale(language).service_text
         assert all(say(f"module_tool_{module}_{tool}") for module, tool in card_module.OWN_TOOLS)
-        assert all(say(f"module_card_new_{module}_{tool}") for module, tool in card_module.NEW_TOOLS)
     for folder in (path for path in SHIPPED.iterdir() if (path / "plugin.json").is_file()):
         bundle = read_bundle(folder, forbidden_hosts=())
         tools = {rule.name for rule in bundle.tools}
         assert {(bundle.id, one) for one in tools} <= card_module.OWN_TOOLS
-        assert {(bundle.id, one) for one in tools - FIRST_TOOLS.get(bundle.id, set())} <= card_module.NEW_TOOLS
 
 
-def test_the_update_card_of_the_mail_says_that_there_may_be_several_boxes():
-    """#1173: no new tool, and yet news."""
-    new = card_of("mail", "ru")
-    old = dataclasses.replace(new.bundle, connect=dataclasses.replace(new.bundle.connect, several=False))
-    update = dataclasses.replace(new, old="0.3.0", before=card_module.Before(old, ()))
-    assert update.text().split("\n")[2:] == [
-        "Новое: каждый сможет подключить несколько ящиков, а Клепа сможет сказать, что пришло с тех пор, как её "
-        "спрашивали в прошлый раз."
-    ]
-    assert update.now() == [
-        "Теперь каждый может подключить несколько ящиков, а Клепа может сказать, что пришло с тех пор, как её "
-        "спрашивали в прошлый раз."
-    ]
+def test_every_version_of_klepas_own_modules_says_what_it_brought_in_every_language():
+    """#1226: no new version without its sentence."""
+    for folder in (path for path in SHIPPED.iterdir() if (path / "plugin.json").is_file()):
+        bundle = read_bundle(folder, forbidden_hosts=())
+        assert set(bundle.changes) == set(RELEASED[bundle.id].values())
+        for version, said in bundle.changes.items():
+            assert set(said) == set(available_locales()), (bundle.id, version)
 
 
-def test_the_update_card_of_the_mail_says_what_is_new():
-    new = card_of("mail", "ru")
-    old = dataclasses.replace(new.bundle, tools=tuple(one for one in new.bundle.tools if one.name != "file"))
-    update = dataclasses.replace(new, old="0.2.0", before=card_module.Before(old, ()))
-    assert update.text().split("\n") == [
-        "🧩 Почта: обновить?",
+def update_of(module, old, change, **more):
+    new = card_of(module, "ru")
+    return dataclasses.replace(new, old=old, before=card_module.Before(change(new.bundle), ()), **more)
+
+
+def test_the_update_card_as_the_owner_reads_it():
+    """The mail from 0.2.0, with a version they skipped: its log first, then what Core sees itself."""
+    update = update_of(
+        "mail",
+        "0.2.0",
+        lambda new: dataclasses.replace(
+            new,
+            tools=tuple(one for one in new.tools if one.name != "file"),
+            connect=dataclasses.replace(new.connect, several=False),
+        ),
+        skipped=["0.4.2"],
+    )
+    body = [
+        "Что нового:",
+        "• 0.5.0: Почта готова к проактивному режиму: Клепа будет точно знать, от кого каждое письмо. "
+        "Пока он выключен, всё работает как раньше.",
+        "• 0.4.3: Теперь видно, что нового принесла каждая версия.",
+        "• 0.4.2: Если Gmail забрал письмо из другого ящика, Клепа больше не считает его отправителя проверенным. "
+        "(была пропущена)",
+        "• 0.4.1: Почта занимает у Клепы меньше места, и рядом с ней можно включить больше модулей.",
+        "• 0.4.0: Каждый может подключить несколько ящиков и спросить, что пришло с прошлого раза.",
+        "И ещё 1 изменение: кнопка «О модуле», там «Все изменения».",
         "",
-        "Новое: Клепа сможет открыть файл из письма, когда ты о нём спросишь.",
+        "Что меняется в доступе:",
+        "• новое: открывает файл из письма, когда о нём спросят",
+        "• каждый сможет подключить несколько аккаунтов",
     ]
-    assert "Новое: file." in dataclasses.replace(update, own=False).text()  # a stranger's gets no words of Core's
-    lines = update.details().split("\n")
-    assert [line for line in lines if line.startswith("•")][:3] == [
-        "• ищет письма: по словам, отправителю, дню или только непрочитанные",
-        "• читает письмо и не помечает его прочитанным",
-        "• открывает файл из письма, когда о нём спросят",
+    assert update.text().split("\n") == ["🧩 Почта: обновить?", "0.2.0 → 0.5.0", "", *body]
+    assert update.result().split("\n") == [
+        "Готово. Почта: обновлено до 0.5.0.",
+        "",
+        *(one.removesuffix(" (была пропущена)") for one in body),
     ]
+    from_the_first = dataclasses.replace(update, old="0.1.0")
+    assert "И ещё 2 изменения: кнопка «О модуле», там «Все изменения»." in from_the_first.text().split("\n")
+
+
+def test_nothing_the_owner_reads_of_an_update_talks_of_a_model():
+    update = update_of("mail", "0.4.2", lambda new: new)
+    ru = load_locale("ru").service_text
+    said = [update.text(), update.result(), update.details("0.4.3"), dataclasses.replace(update, own=False).text()]
+    said.append(ru("module_skipped", title="Почта", version="0.4.3", old="0.4.2"))
+    assert not [one for one in said if "модел" in one.lower()]
 
 
 @pytest.mark.parametrize("module", sorted(path.name for path in SHIPPED.iterdir() if (path / "plugin.json").is_file()))
@@ -1860,11 +1885,10 @@ def test_the_modules_card_as_the_owner_reads_it():
     assert ru("module_does_links") == "Клепа смотрит, что по ссылке, которую ей прислали, и рассказывает."
     assert ru("module_list_on", people="Анна, Пётр") == "Включено: Анна, Пётр"
     assert ru("module_list_off") == "Выключено у всех"
-    assert ru("module_list_more_button", title="Почта") == "Подробнее: Почта"
+    assert ru("module_list_more_button", title="Почта") == "О модуле: Почта"
     assert ru("module_list_can_add") == "Можно добавить:"
     assert ru("module_list_add_button", title="Погода") == "Добавить: Погода"
-    assert ru("module_updated", title="Почта") == "Готово. Почта: обновлено."
-    assert ru("module_card_now_mail_file") == "Теперь Клепа может открыть файл из письма, когда ты о нём спросишь."
+    assert ru("module_updated", title="Почта", version="0.4.3") == "Готово. Почта: обновлено до 0.4.3."
 
 
 @pytest.mark.parametrize(
@@ -1925,10 +1949,89 @@ def test_a_plan_in_another_language_than_the_forgotten_fact_loses_the_number_too
     assert Unsaid(mem[0].conn, "owner", mem[0].clock()).left(text, 0) == left
 
 
+WHOLE = Said("Стоматолог 18 января в 9:30", "Стоматолог 18-го января в 9:30", "date", "2027-01-18")
+JUST_SAID = dataclasses.replace(WHOLE, kind=None, value=None)
+OF_A_LETTER = Said("The dentist is on 18 January", "Your appointment: 18 January", "date", "2027-01-18")
+IN_FULL = Said("Стоматолог 18-го января в 9:30", "Стоматолог 18-го января в 9:30")
+DAY_ALONE = Said("Стоматолог 18 января", "Стоматолог 18-го января", "date", "2027-01-18")
+
+
+@pytest.mark.parametrize(
+    ("fact", "text", "left"),
+    [
+        (WHOLE, "стоматолог 18-го января в 9:30", "стоматолог"),
+        (WHOLE, "стоматолог, 18-го января в 9:30, взять полис", "стоматолог, взять полис"),
+        (WHOLE, "стоматолог в понедельник 18-го января в 9:30", "стоматолог"),
+        (WHOLE, "стоматолог 18го января", "стоматолог"),
+        (WHOLE, "стоматолог 18-ого января", "стоматолог"),
+        (WHOLE, "стоматолог 18-го в 9:30", "стоматолог"),
+        (WHOLE, "стоматолог, 18-го, взять полис", "стоматолог, взять полис"),
+        (WHOLE, "18-го стоматолог, взять полис", "стоматолог, взять полис"),
+        (WHOLE, "стоматолог 20-го в 9:30", "стоматолог 20-го"),
+        (WHOLE, "зубар 18-го січня о 9:30", "зубар"),
+        (WHOLE, "zubar 18-og januara u 9:30", "zubar"),
+        (WHOLE, "zubar, 18-og, knjižica", "zubar, knjižica"),
+        (WHOLE, "стоматолог 20-го января в 9:30", "стоматолог 20-го января"),
+        (WHOLE, "стоматолог 20-го января, взять полис", "стоматолог 20-го января, взять полис"),
+        (WHOLE, "стоматолог с 18-го по 20-е января", "стоматолог с 18-го по 20-е января"),
+        (WHOLE, "стоматолог, 18-й кабинет", "стоматолог, 18-й кабинет"),
+        (WHOLE, "стоматолог, дом 18-го полка", "стоматолог, дом 18-го полка"),
+        (WHOLE, "стоматолог 18-го февраля", "стоматолог 18-го февраля"),
+        (WHOLE, "стоматолог 18-го числа в 9:30", "стоматолог"),
+        (WHOLE, "стоматолог 18 числа, взять полис", "стоматолог, взять полис"),
+        (WHOLE, "зубар 18-го числа", "зубар"),
+        (WHOLE, "стоматолог 20-го числа", "стоматолог 20-го числа"),
+        (WHOLE, "стоматолог с 18-го по 20-е", "стоматолог с 18-го по 20-е"),
+        (WHOLE, "стоматолог кабинет 18-й", "стоматолог кабинет 18-й"),
+        (WHOLE, "стоматолог, 20-го января в 9:30", "стоматолог, 20-го января"),
+        (OF_A_LETTER, "стоматолог 18 января в 9:30", "стоматолог в 9:30"),
+        (JUST_SAID, "стоматолог 18-го в 9:30", "стоматолог"),
+        (WHOLE, "вести Феликса к стоматологу 18 января", "вести Феликса к стоматологу"),
+        (WHOLE, "18 января к стоматологу", "стоматологу"),
+        (WHOLE, "вести Нору до лікаря 18 січня", "вести Нору до лікаря"),
+        (WHOLE, "otići do zubara 18. januara", "otići do zubara"),
+        (WHOLE, "оплатить стоматолога до 18 января", "оплатить стоматолога до 18 января"),
+        (WHOLE, "стоматолог, 18 января с 9:30 до 10:30", "стоматолог"),
+        (WHOLE, "оплатить стоматолога до понедельника 18 января", "оплатить стоматолога до понедельника 18 января"),
+        (JUST_SAID, "вести Феликса к стоматологу 18 января", "вести Феликса к стоматологу"),
+        (JUST_SAID, "стоматолог 18-го у Норы", "стоматолог у Норы"),
+        (IN_FULL, "стоматолог, 22-го в 9:30", "стоматолог, 22-го"),
+        (IN_FULL, "стоматолог, в пятницу 22-го в 9:30", "стоматолог, в пятницу 22-го"),
+        (IN_FULL, "к стоматологу, 22-го числа в 9:30", "к стоматологу, 22-го числа"),
+        (JUST_SAID, "стоматолог, с 18 по 20 января в 9:30", "стоматолог"),
+        (JUST_SAID, "стоматолог 18-го взять полис", "стоматолог взять полис"),
+        (Said("Марта в кабинете 7", "Марта в кабинете 7"), "стоматолог, кабинет 7", "стоматолог"),
+        (OF_A_LETTER, "стоматолог в понедельник 18-го января в 9:30, взять полис", "стоматолог в 9:30, взять полис"),
+        (OF_A_LETTER, "зубар 18-го січня о 9:30", "зубар о 9:30"),
+        (OF_A_LETTER, "стоматолог 20-го января в 9:30", "стоматолог 20-го января в 9:30"),
+        (JUST_SAID, "стоматолог 18-го января в 9:30", "стоматолог"),
+        (JUST_SAID, "стоматолог, 18-го января, взять полис", "стоматолог, взять полис"),
+        (JUST_SAID, "стоматолог 18 января", "стоматолог"),
+        (Said("Стоматолог назначен", "Стоматолог 18-го января"), "стоматолог, 18 января", "стоматолог"),
+        (DAY_ALONE, "стоматолог 18-го января в 9:30", "стоматолог в 9:30"),
+        (DAY_ALONE, "оплатить стоматолога до 18-го января", "оплатить стоматолога до 18-го января"),
+    ],
+)
+def test_a_forgotten_day_goes_with_the_ending_it_is_written_with(fact, text, left):
+    one = of_said(fact, ("стоматолог", "зубар", "лікар", "zubar"), ())
+    assert set_before.without(text, one, ()) == left
+
+
 def test_every_language_has_words_for_what_a_number_is_the_number_of():
     for code in available_locales():
         words = load_locale(code).own_words
         assert all(words[kind] for kind in NUMBERED if kind != "row" or code != "sr")
+
+
+@pytest.mark.parametrize(
+    "mine", ["Приём в клинике в кабинете 7", "Кабинет №7", "приём в 7 кабинете", "прийом у кабінеті 7"]
+)
+def test_a_room_kept_in_the_persons_language_and_known_in_the_letters(mine):
+    """#1039: the exam's Nora was asked with a press, though both facts are the letter's one room."""
+    theirs = Said("The appointment is in room 7.", "Please go to room 7", "number:room", "7")
+    assert _of_one_kind(theirs, Said(mine, "room 7", "number", "7"))
+    floor = Said("The practice is on floor 7", "Please go to room 7", "number:floor", "7")
+    assert not _of_one_kind(floor, Said(mine, "room 7", "number", "7"))
 
 
 @pytest.mark.parametrize(
@@ -1968,3 +2071,126 @@ def test_what_goes_out_of_a_plan_with_a_dose_a_sum_or_a_secret(said, about, valu
 def test_a_russian_or_serbian_word_in_another_form_is_the_same_word(text, said, same):
     """#638: a plan's words are the family's own when a member said them, in whatever form."""
     assert stands_in(text, said) is same
+
+
+@pytest.mark.parametrize(("text", "day"), [
+    # Tuesday 29 December 2026
+    ("Сироп по вторник включительно", 29), ("со вторника по четверг сантехник", 30), ("Вт–чт сантехник", 30),
+    ("во вторник, 29 декабря", 29), ("аренда 29 и 30 декабря", 29), ("с 28 по 30 декабря", 29), ("29–31 декабря", 30),
+    ("29-го декабря", 29), ("гости с 28 декабря по 2 января", 31), ("завтра к врачу", 29), ("сегодня аренда", 28),
+    ("u utorak kod zubara", 29), ("od utorka do četvrtka", 30), ("29. i 30. decembra", 29),
+    ("sutra zubar", 29), ("у уторак код зубара", 29),
+    ("у вівторок до лікаря", 29), ("з вівторка до четверга", 30), ("у п'ятницю", 1), ("у п’ятницю", 1),
+    ("29 і 30 грудня", 29),
+])  # fmt: skip
+def test_a_week_says_the_day_in_every_language(text, day):
+    """#1209: the forms a summary may say a day in."""
+    wanted = date(2027, 1, day) if day < 28 else date(2026, 12, day)
+    assert says_day(text, wanted, month=False, today=date(2026, 12, 28))
+
+
+@pytest.mark.parametrize(("text", "found"), [
+    ("интернет до 14 числа", True), ("интернет до 14-го", True), ("інтернет до 14 числа", True),
+    ("гости с 1 по 31 января, интернет", False), ("интернет до 13 числа", False), ("14 человек", False),
+])  # fmt: skip
+def test_a_month_says_a_bill_s_day_by_its_number(text, found):
+    assert says_day(text, date(2027, 1, 14), month=True, today=date(2027, 1, 1), alone=True) is found
+
+
+@pytest.mark.parametrize("text", ["послезавтра аренда", "післязавтра оренда", "prekosutra kirija", "прекосутра кирија"])
+def test_a_week_says_the_day_after_tomorrow(text):
+    assert says_day(text, date(2026, 12, 30), month=False, today=date(2026, 12, 28))
+    assert not says_day(text, date(2026, 12, 29), month=False, today=date(2026, 12, 28))
+
+
+@pytest.mark.parametrize(("text", "day"), [
+    ("во вторник и четверг", 30), ("28 и 30 декабря", 29), ("с 30 по 31 декабря", 29), ("29 января", 29),
+    ("в среду", 29), ("29-го", 29), ("на этой неделе", 29), ("завтрак", 29), ("ove nedelje", 29),
+])  # fmt: skip
+def test_a_week_that_does_not_say_the_day(text, day):
+    assert not says_day(text, date(2026, 12, day), month=False, today=date(2026, 12, 28))
+
+
+@pytest.mark.parametrize(("text", "thing", "found"), [
+    ("Ольга всё ещё не записана к окулисту", "записать Ольгу к окулисту", True),
+    ("Фильтры так и не куплены", "купить фильтр", True),
+    ("Неделя лёгкая, отдыхайте", "купить фильтр", False),
+    ("Još nije zakazan zubar", "zakazati kod zubara", True),
+])  # fmt: skip
+def test_a_trace_of_a_thing_in_another_form(text, thing, found):
+    assert has_trace(text, thing) is found
+
+
+# ---- #638: a question of a look that goes outside ----
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("Misha dentist Novi Sad", "Миша"),
+        ("Miša zubar", "Миша"),
+        ("Zhenya school holidays", "Женя"),
+        ("Ženja škola", "Женя"),
+        ("Ольга стоматолог", "Olga Petrova"),
+        ("Петрова врач", "Olga Petrova"),
+        ("подарок для Оли", "Olga Petrova"),
+        ("Dorde skola", "Đorđe"),
+        ("Djordje skola", "Đorđe"),
+        ("Ђорђе школа", "Đorđe"),
+        ("poklon za Mišu", "Миша"),
+        ("Lev birthday present", "Лев"),
+        ("Петрову врач", "Olga Petrova"),
+        ("запись к врачу Петровой", "Olga Petrova"),
+        ("школа Соколовых", "Ivan Sokolov"),
+        ("поездка с Николой", "Nikola"),
+        ("train with Natashoy", "Наташа"),
+    ],
+)
+def test_a_name_stays_at_home_in_either_script(text, name):
+    assert refused(text, [name]) == "name"
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("музей 14 января", "date"),
+        ("музей 3-го января", "date"),
+        ("muzej 14. januara", "date"),
+        ("отель 5 тыс", "sum"),
+        ("hotel 300 rsd", "sum"),
+        ("парковка ул. Ленина 5", "street"),
+        ("parking Bulevar oslobođenja 12", "street"),
+        ("парковка Змај Јовина 4", "street"),
+    ],
+)
+def test_what_a_question_holds_in_the_familys_languages(text, why):
+    assert refused(text, ["Миша"], ["Zmaj Jovina 4, Novi Sad"]) == why
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "музей природы Потсдам часы работы январь",
+        "muzej tehnike Beograd radno vreme januar",
+        "забастовка трамваев в пятницу",
+        "паром в Осло зимой расписание",
+        "pijaca Novi Sad subota",
+        "Lisbon tram strike January",
+        "mission impossible cinema times",
+        "мишень тир",
+        "mash potatoes recipe",
+        "level crossing closed",
+        "iran visa",
+        "time zone lisbon",
+        "tim hortons",
+        "alice in wonderland theatre",
+        "romantic dinner Novi Sad",
+        "may holidays",
+        "маяк экскурсия",
+        "июль отпуск",
+        "коляска прокат",
+        "музей Ленина 3 зал",
+    ],
+)
+def test_an_ordinary_question_leaves_in_any_of_them(text):
+    family = ["Миша", "Маша", "Olga Petrova", "Đorđe", "Нина", "Лев", "Ира", "Тима", "Алиса", "Соня", "Роман", "Майя",
+              "Юля", "Коля"]  # fmt: skip
+    assert refused(text, family, ["Zmaj Jovina 4, Novi Sad", "ул. Ленина 5, кв. 3"]) is None

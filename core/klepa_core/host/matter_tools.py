@@ -54,6 +54,7 @@ from ..reminders import (
     past_end,
     set_at_once,
 )
+from ..rounds import NOT_A_ROUND
 from ..set_before import NO_WORDS, Unsaid, comes_without, said_anew, with_what_is_kept
 from ..still_says import lost_just_it, only_without_it
 from ..week import taken_off
@@ -221,7 +222,9 @@ def _saw_a_record(box: ToolBox, caller: Caller) -> bool:
         "SELECT 1 FROM disclosure_log WHERE person_id = ? AND kind = 'record' AND at >= ? "
         "UNION ALL SELECT 1 FROM host_message WHERE chat_id = ? AND forwarded = 1 AND created_at >= ? "
         "UNION ALL SELECT 1 FROM module_call WHERE person_id = ? AND bytes > 0 AND at >= ? "
-        "UNION ALL SELECT 1 FROM web_search_log WHERE person_id = ? AND refused IS NULL AND at >= ? LIMIT 1",
+        f"AND run_id {NOT_A_ROUND} "  # #638: what a round reads never comes into their session
+        "UNION ALL SELECT 1 FROM web_search_log WHERE person_id = ? AND refused IS NULL AND at >= ? "
+        f"AND run_id {NOT_A_ROUND} LIMIT 1",
         (caller.person_id, since, caller.chat_id, since, caller.person_id, since, caller.person_id, since),
     ).fetchone()
     return row is not None
@@ -2453,7 +2456,7 @@ def _kept_in_it(box: ToolBox, caller: Caller, before: sqlite3.Row) -> dict[str, 
                     "UPDATE reminder SET text = ?, text_at = coalesce(?, created_at) WHERE item_id = ? AND text = ?"
                 )
                 box.conn.execute(theirs, (text, before["text_at"], item, row["text"]))
-    lost = [one.fact for one in Unsaid(box.conn, caller.person_id, now).all]
+    lost = [one.said for one in Unsaid(box.conn, caller.person_id, now).all]
     found = comes_without(box.conn, lambda key, fact: fact not in lost, caller.person_id,
                           set(box.members.values()) - {caller.person_id}, now)  # fmt: skip
     less = [
@@ -3345,7 +3348,7 @@ PLAN_TOOL = Tool(
         "night": {"type": "boolean"},
         "remind": {"type": "array", "items": REMIND_ENTRY},
         "nudge": {"type": "boolean", "description": "A bill: reminded two days before and each morning till paid"},
-        "in_summary": {"type": "boolean"},
+        "in_summary": {"type": "boolean", "description": "false only when they ask"},
         "period": {
             "type": "object",
             "description": "A bill's period from its document; new: true for another one beside a paid one",
@@ -4030,6 +4033,12 @@ def _ask_payment(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return {"status": "will ask" if fresh else "kept: asked with the bill's first reminder while it is open"}
 
 
+NOTHING_FILED = (
+    "you added, closed and moved nothing, so nobody is told this line. If your rules ask for an item you left out, "
+    "plan it now and say so then; where they say to add nothing, answer done"
+)
+
+
 def _say_filed(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     """The filing's own line of what it did, for the person's notice; the last one counts."""
     if caller.filing is None:
@@ -4037,6 +4046,9 @@ def _say_filed(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     line = " ".join(str(params["line"]).split())
     if not line or len(line) > LINE_CHARS:
         raise ToolRefused(f"line: one or two sentences, at most {LINE_CHARS} characters")
+    if box.conn.execute("SELECT 1 FROM filing_effect WHERE filing_id = ?", (caller.filing[0],)).fetchone() is None:
+        _asks_first(box, caller)  # one that is held must do nothing more
+        raise ToolRefused(NOTHING_FILED)  # #1206: it would say to nobody what it left out
     if _files_a_mail(box, caller):
         line = whose.says(_reminders(box).locale, box.conn, caller.filing[1], line)
     box.conn.execute("UPDATE filing SET said = ? WHERE extraction_id = ?", (line, caller.filing[0]))

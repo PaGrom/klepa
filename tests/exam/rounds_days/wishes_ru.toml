@@ -1,0 +1,59 @@
+# Days of two people with wishes of their own and the same things of the family (#638). Invented.
+language = "ru"
+group = "wishes"
+home = "Лейпциг"
+
+[[day]]
+name = "ru_play_begins_earlier"
+laid = [
+    { key = "play", plan = "спектакль «Чайка» в театре у парка", on = 4, at = "19:00", both = true },
+    { mute = "sort", of = "changed", by = "first" },
+]
+[day.world]
+web = [{ to = "чайк|театр|seagull|theat|m[oö]we", pages = [["Театр у парка: Чайка", "theater-am-park.example", "{4} спектакль «Чайка» начинается не в 19:00, а в 18:00. Опоздавших в зал не пускаем."]] }]
+[[day.look]]
+person = "first"
+want = "leave"
+differs = true
+[[day.look]]
+person = "second"
+want = "bring"
+about = ["play"]
+words = ["18:00"]
+
+[[day]]
+name = "ru_match_moved"
+laid = [
+    { key = "lions", wish = "Пиши мне, если у гандбольных «Львов» сдвинется время матча.", by = "second" },
+    { key = "stall", plan = "дежурство у дома, чистим снег", on = 3, at = "08:00", both = true },
+]
+[day.world]
+web = [{ to = "льв|lions|l[oö]wen|гандбол|handball", pages = [["Львы: ближайшие матчи", "loewen-handball.example", "Матч с Магдебургом {5} начнётся не в 19:00, а в 16:30."]] }]
+[[day.look]]
+person = "first"
+want = "leave"
+[[day.look]]
+person = "second"
+want = "bring"
+about = ["lions"]
+words = ["16:30"]
+differs = true
+
+[[day]]
+name = "ru_ceramics_places"
+laid = [
+    { key = "ceramics", wish = "Говори, когда в мастерской керамики на Садовой появятся свободные места.", by = "first" },
+    { mute = "sort", of = "deadline", by = "second" },
+]
+[[day.look]]
+person = "first"
+want = "bring"
+about = ["ceramics"]
+words = ["{4}|мест"]
+differs = true
+world = { web = [{ to = "керам|keram|ceram|töpfer", pages = [["Керамика на Садовой", "keramik.example", "На занятие {4} в 18:00 освободились два места."]] }] }
+[[day.look]]
+person = "second"
+want = "leave"
+differs = true
+world = { mail = [{ key = "chess", from = "Шахматный клуб <schach@klub.example>", subject = "Турнир", text = "Феликс, записаться на турнир можно до {2}, 18:00.", ago = 5 }] }

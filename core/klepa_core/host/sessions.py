@@ -212,7 +212,8 @@ def delete_one(call: Call, layout: HostLayout, key: str, *, again: Sequence[floa
     return True
 
 
-JOB_SESSIONS = "agent:main:klepa-job:"  # turns.job_key: Core's background jobs in channel mode (1b-4)
+# turns.job_key and rounds_key: Core's background jobs in channel mode (1b-4), the rounds' small steps (#638) too
+JOB_SESSIONS = ("agent:main:klepa-job:", "agent:rounds:klepa-job:")
 
 
 def delete_jobs(call: Call, layout: HostLayout) -> bool:
@@ -222,14 +223,15 @@ def delete_jobs(call: Call, layout: HostLayout) -> bool:
 
 
 LINK_SESSIONS = "agent:main:klepa-link:"  # turns.link_key: the runs that read a page (#737)
+CLEAN_SESSIONS = "agent:rounds:klepa-clean:"  # turns.clean_key: those that write a look's questions (#638)
 
 
 def delete_links(
-    call: Call, layout: HostLayout, takes: Callable[[str], bool] = lambda key: True
+    call: Call, layout: HostLayout, takes: Callable[[str], bool] = lambda key: True, *, of: str = LINK_SESSIONS
 ) -> tuple[list[int], bool]:
-    """Delete the sessions of runs that read a page: the messages they were for, and whether all of them are gone. For
-    good: of every other deleted session OpenClaw keeps a compressed copy (#702), which is wanted of what the family
-    said, and not of a stranger's page."""
+    """Delete the sessions of runs that read a page, or of another lane (`of`): the messages they were for, and whether
+    all of them are gone. For good: of every other deleted session OpenClaw keeps a compressed copy (#702), which is
+    wanted of what the family said, and not of a stranger's page."""
     gone: list[int] = []
     try:
         rows = listed(call)
@@ -238,7 +240,7 @@ def delete_links(
     complete = True
     for row in rows:
         key, session = str(row.get("key", "")), row.get("sessionId")
-        if not key.startswith(LINK_SESSIONS) or not takes(key):
+        if not key.startswith(of) or not takes(key):
             continue
         try:  # the gateway purges none without its id
             deleted = isinstance(session, str) and _delete(
@@ -247,7 +249,7 @@ def delete_links(
         except (rt.HostRuntimeError, OSError):
             deleted = False
         complete = complete and deleted
-        if deleted and (message := key.removeprefix(LINK_SESSIONS)).isdecimal():
+        if deleted and (message := key.removeprefix(of)).isdecimal():
             gone.append(int(message))
     return gone, complete
 

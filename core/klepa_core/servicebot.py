@@ -42,6 +42,7 @@ _UPGRADE_ACTION = "upgrade:"
 _LATER_ACTION = "upgrade_later:"
 OWN_ACTION = "own:"  # what is a part of Klepa (#1112): own:<entry> shows its card, own:<entry>:<on|off>:<person>
 MODULE_ACTION = "module:"  # a module's card (#635): module:<request>:<hash of what it showed>:<choice>
+MODULE_PAGE = "page:"  # after MODULES_ACTION: a page of a module's log, shown in the message that was pressed
 MODULE_DETAILS = "more"  # the one choice that decides nothing: its button stays, also after another was pressed
 MODULES_ACTION = "modules:"  # the list (#1144); with an id that module's details, with +<id> its install card
 Rows = list[list[tuple[str, str]]]  # of buttons: label, action
@@ -482,6 +483,16 @@ class ServiceBot:
         chat_id = owner_service_chat(self.conn, self.cfg)
         return chat_id is not None and self._send_with_buttons(key, chat_id, text, rows=rows)
 
+    def replace(self, key: str, chat_id: int, message_id: int, text: str, rows: Rows) -> bool:
+        """A message of this bot's says something else from now on, under other buttons (#1226). An edit of it that has
+        not left yet never lands over this one."""
+        with transaction(self.conn):
+            if self.queued(key):
+                return False
+            self.outbox.withdraw_edits(chat_id, message_id)
+            marked = self.outbox.tab(chat_id) is None
+            return self._queue_with_buttons(key, chat_id, text, rows=rows, edit=message_id, marked=marked)
+
     async def _answer_press(
         self,
         key: str,
@@ -489,9 +500,12 @@ class ServiceBot:
         answers: Callable[[str], Awaitable[tuple[str, Rows]]] | None,
         action: str,
         nobody: str,
+        edit: int | None = None,
     ) -> None:
         text, rows = await answers(action) if answers is not None else (self.cfg.locale.service_text(nobody), [])
-        if rows:
+        if edit is not None and rows:
+            self.replace(key, chat_id, edit, text, rows)
+        elif rows:
             self._send_with_buttons(key, chat_id, text, rows=rows)
         elif text:  # else the answer is a card that was sent already
             self.outbox.enqueue_text(key, chat_id, text)
@@ -791,7 +805,8 @@ class ServiceBot:
             await self._answer_press(key, int(chat["id"]), self.on_module, action, "module_gone")
         elif valid and action.startswith(MODULES_ACTION):
             key = f"modules:{action_id}:{callback['id']}"
-            await self._answer_press(key, int(chat["id"]), self.on_modules, action, "button_expired")
+            page = msg["message_id"] if action.startswith(MODULES_ACTION + MODULE_PAGE) else None  # turned in place
+            await self._answer_press(key, int(chat["id"]), self.on_modules, action, "button_expired", page)
         elif valid and action.startswith(OWN_ACTION):
             key = f"own:{action_id}:{callback['id']}" if stays else f"own:{action_id}"
             await self._answer_press(key, int(chat["id"]), self.on_own, action, "button_expired")

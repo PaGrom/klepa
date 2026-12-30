@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from datetime import date, timedelta
 from typing import NamedTuple
 
@@ -44,9 +44,16 @@ _PERCENT = re.compile(r"\s?%")
 _DAY = 32  # below it, a number with two decimals and no currency may be a day and month or a time
 
 
-def _numbers(text: str) -> dict[str, bool]:
+def written_numbers(text: str) -> dict[str, bool]:
     """Each number of the text, however its digits are grouped, and whether it is written like money there."""
     found: dict[str, bool] = {}
+    for _, _, number, money in numbers_at(text):
+        found[number] = found.get(number, False) or money
+    return found
+
+
+def numbers_at(text: str) -> Iterator[tuple[int, int, str, bool]]:
+    """The same, one by one, each with where it stands."""
     for number in _NUMBER.finditer(text):
         whole = "".join(char for char in number["whole"] if char.isdigit()).lstrip("0") or "0"
         cents = (number["cents"] or "").ljust(2, "0")
@@ -55,15 +62,19 @@ def _numbers(text: str) -> dict[str, bool]:
             len(number["cents"] or "") == 2 and float(one) >= _DAY and not _PERCENT.match(text, number.end())
         )
         if one != "0":
-            found[one] = found.get(one, False) or money
-    return found
+            yield number.start(), number.end(), one, money
+
+
+def names_money(text: str) -> bool:
+    """The text has a number written like money."""
+    return any(written_numbers(text).values())
 
 
 def sum_in(text: str, given: str) -> bool:
     """`given` is one sum of money and nothing else, and the text has its number."""
-    [*numbers] = _numbers(given).items()
+    [*numbers] = written_numbers(given).items()
     left = re.sub(_CURRENCY, "", _NUMBER.sub("", given))
-    return len(numbers) == 1 and numbers[0][1] and not left.strip() and numbers[0][0] in _numbers(text)
+    return len(numbers) == 1 and numbers[0][1] and not left.strip() and numbers[0][0] in written_numbers(text)
 
 
 def sums(conn: sqlite3.Connection, records: Collection[str]) -> dict[str, set[str]]:
@@ -77,8 +88,8 @@ def sums(conn: sqlite3.Connection, records: Collection[str]) -> dict[str, set[st
         f"AND {of_its_record()}",
         (json.dumps(sorted(records)),),
     ):
-        quoted = _numbers(str(quote or ""))
-        here = {one for one, money in _numbers(str(value)).items() if money or quoted.get(one)}
+        quoted = written_numbers(str(quote or ""))
+        here = {one for one, money in written_numbers(str(value)).items() if money or quoted.get(one)}
         if here:
             found.setdefault(str(record), set()).update(here)
     return found

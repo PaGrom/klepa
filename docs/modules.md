@@ -15,7 +15,11 @@ flowchart LR
     CARD -->|Only me, The whole family| ON[installed, for everyone or for the owner]
     CARD -->|No| GONE[nothing is kept]
     ON --> PP["klepa module on / off ID --person WHO"]
-    ON --> UP["a change: install again, a new card"]
+    ON --> UP["a new version: install again"]
+    UP --> UC["a card that says first what is new"]
+    UC -->|Update| ON
+    UC -->|Skip this version| LATER["the old one runs on;<br>«About the module» has the way back"]
+    LATER --> UC
 ```
 
 ## The files
@@ -74,7 +78,7 @@ class = "query"
 |---|---|
 | `id` | 2 to 16 small Latin letters and digits, a letter first. The model sees a tool as `<id>_<tool>` |
 | `version` | three numbers, `1.2.3` |
-| `klepa` | the versions of this interface the module works with. This one is 1.3; 1.0 had no `[about]`, 1.1 no `several`, `item` and `news`, 1.2 no `told_with` |
+| `klepa` | the versions of this interface the module works with. This one is 1.4; 1.0 had no `[about]`, 1.1 no `several`, `item` and `news`, 1.2 no `told_with`, 1.3 no `[changes]` |
 | `kind`, `scope` | `ability` and `personal`; other values are for later |
 | `title`, `author` | for the owner's card, one line each, 60 and 80 characters |
 | `[about.en]` | what a person reads of it, see [the card](#the-card) |
@@ -87,6 +91,7 @@ class = "query"
 | `told_with` | of a tool: another tool, with whose answers Klepa is told of this one; see [the prompt is small](#the-prompt-is-small) |
 | `[connect]` | what it needs of the person's account; see [below](#an-account-of-the-persons) |
 | `[needs]` | other modules it works with; see [below](#a-module-that-needs-another) |
+| `[changes]` | what each version brought; see [what is new in a version](#what-is-new-in-a-version) |
 
 A key this page does not name is refused, so a misspelt one is found at once.
 
@@ -133,7 +138,43 @@ Whose words the owner sees depends on whose module it is, and Core tells that by
 | What it can reach | in Details | on the card, from the manifest, in Core's words |
 | After the press | its `next` | Core's own next step |
 
-So `does_not` is never shown of your module: Core cannot check it. An update's card says only what is new: other hosts, other tools, another account, other words for the model.
+So `does_not` is never shown of your module: Core cannot check it.
+
+### What is new in a version
+
+An update has a card of its own, and what the owner wants to know first is what they get. Say it in one sentence for each version, for a person and not for a programmer:
+
+```toml
+klepa = ">=1.4,<2"
+
+[changes."0.2.0"]
+en = "It tells the wind too."
+ru = "…"
+
+[changes."0.1.0"]
+en = "It tells the weather of a place."
+```
+
+- `en` must be there, other languages may. Keep the sentences of the old versions: the card shows every version between the installed one and the new one, and marks those that were skipped.
+- When there is a table, the version of the module itself must be in it, and none above it. At most 100 versions.
+- A sentence is one line of at most 200 characters (an emoji counts as two or more), with plain single spaces and no double quotation marks, also not made of two single ones. It has nothing that Telegram makes tappable: no link, address or name with a dot (`example.org`), no `@name`, `#tag` or `/command`, no number of seven digits or more, so no date as `2026-12-28` either.
+- Without a table the card says that the author did not say what changed. When versions are missing it says that there are gaps.
+
+What the owner sees:
+
+```mermaid
+flowchart TD
+    C["the card: 0.1.0 → 0.3.0<br>What is new, as the author puts it: at most 5 versions<br>What changes in what it may do: Core's own lines"]
+    C -->|Update| U["the same message: updated to 0.3.0, what is new"]
+    C -->|Skip this version| S["the same message: 0.3.0 is skipped, 0.1.0 stays"]
+    C -->|About the module| A
+    U -->|About the module| A["what it does, its hosts and tools,<br>every word Klepa is told of it"]
+    S -->|About the module| A
+    A -->|"Update to 0.3.0, when it was passed over"| C
+    A -->|All changes| L["the whole log, 10 versions a page"]
+```
+
+Your sentences stand in quotation marks. Core says apart from them, always, what it sees itself against the installed version: other hosts, other tools, another account, other words for the model, or "nothing new". Those lines are never cut; when there is little room, sentences of yours go to the log. A version that was skipped is not offered again by itself. "About the module" brings its card back, and the next version is compared with what is installed, not with what was skipped.
 
 ### Descriptions and schemas
 
@@ -246,6 +287,8 @@ One tool may have `news = true`. It takes a boolean argument `new`, and with it 
 
 `new` is how many there are, shown or not. `newest` is the last one this very look found, or `after` when it found none: from there the next look counts. `newsletters` may be left out. Core writes the line "New since Saturday 19:40: 7." itself.
 
+If the tool also takes `from` (an address) and `count`, Core can ask it for itself whether an address has written before: a message Klepa begins about a letter then says that it is from a new one. Nothing else is done with that answer. Without them she does not say it.
+
 #### A mailbox, at whatever server it is
 
 ```toml
@@ -318,13 +361,23 @@ Two things it can still learn: that a path exists, with its size and times, and 
 
 A result goes to the model once, in the turn that asked. It is stored nowhere, so in the next message the model calls again: give each result all it takes to be understood, and let long ones be asked for in parts. To let the person say "the second one" later, give `structuredContent` a list `items` of up to 20 names of the form `77.9` (digits, a dot, digits): these stay in the session.
 
+For Core alone a result may also name each thing it returned and the address that thing is from:
+
+```json
+{"things": [{"id": "77.9", "from": "office@example.org"}, {"id": "77.8"}]}
+```
+
+`id` has the form of `items`; `from` may be left out, and counts only as an address of 254 characters at most. The model never sees this list. Core keeps the id, the address and the time for 30 days, and only of a person for whom Klepa [looks around by herself](architecture.md#the-rounds): so she knows what was read already, and how far her last look came. Leave out what your text does not show; what Core had to cut counts as not shown.
+
+In such a look Klepa calls your `read` and `query` tools herself, with no person's message behind it, so say in the manifest what each really is: a `query` tool's arguments go to somebody outside. She may then ask you only with the words Core let through, and in one look at most ten times.
+
 ## Checking it
 
 ```bash
 klepa module check ./my-module --config PATH
 ```
 
-starts the module once with no network, prints the card the owner would get with its Details, and leaves nothing behind. When something is wrong it names the field.
+starts the module once with no network, prints the card the owner would get with its Details and the log of changes, and leaves nothing behind. When something is wrong it names the field.
 
 The sandbox opens the folder of Core's own Python, which is uv's standalone build in every install. In a source checkout on Homebrew's Python a module may not start: that one keeps its libraries elsewhere.
 
@@ -338,6 +391,7 @@ The sandbox opens the folder of Core's own Python, which is uv's standalone buil
 
 This is for who changes one in `core/klepa_core/modules/shipped/`. The modules that are installed already are copies, so after an upgrade of Klepa Core offers the owner the new version by itself, with the update card ([how](architecture.md#modules)).
 
-1. Raise `version` in the manifest.
-2. Add the new hash of the files to `core/klepa_core/modules/released.py`. A test fails until it is there.
-3. Leave the hashes of released versions in that file: by them Core knows an installed module as Klepa's own.
+1. Raise `version` in the manifest, and in the server when it tells its version too.
+2. Say in `[changes]` what the version brings, in every language Klepa has. A test fails for a version or a language without its sentence.
+3. Add the new hash of the files, with the version, to `core/klepa_core/modules/released.py`. A test fails until it is there.
+4. Leave the hashes of released versions in that file: by them Core knows an installed module as Klepa's own.

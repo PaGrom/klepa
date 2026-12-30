@@ -38,11 +38,11 @@ from ..aio import sleep_or_stop
 from ..alerts import Alerts
 from ..events import EventLog
 from ..keys import ensure_private_dir
-from ..knowledge import Knowledge
+from ..knowledge import MANY_HABITS, Knowledge
 from ..locale import Locale
 from ..slowsends import SlowSends
 from . import asked
-from .agents import MAIN
+from .agents import CORES
 from .forgetsearch import SEARCH_OFF
 from .instruction import (
     ANSWER_NOW,
@@ -370,6 +370,7 @@ class AdapterServer:
             "press": self._press,
             "send_cancelled": self._send_cancelled,
             WEB_SEARCH: self._web_search,
+            "web_found": self._web_found,
             "memory_search": self._notes_search,
         }.get(kind if isinstance(kind, str) else "")
         if (
@@ -450,7 +451,11 @@ class AdapterServer:
         if self.knowledge is None or member is None:
             return ""
         block = f"\n## How {member.name} likes answers\n"
-        lines = [f"- {row['kind']}: {clean(row['value'])}\n" for row in self.knowledge.habits(member.person_id)]
+        lines = [  # a wish for the summary is for its own turn (#1209)
+            f"- {row['kind']}: {clean(row['value'])}\n"
+            for row in self.knowledge.habits(member.person_id)
+            if row["kind"] not in MANY_HABITS
+        ]
         if not lines:
             return ""
         for line in lines:
@@ -594,7 +599,12 @@ class AdapterServer:
             return {"ok": True, "instruction": reminder_instruction(self.locale.code) + memory,
                     "tools_allow": [*REMINDER_TOOLS, *extra], "failure": ""}  # fmt: skip
         if self.queue.peers.reader_space(sender_id) is not None:  # a background turn of a reader peer
-            kind = None if self.reader is None else self.reader.current_kind(sender_id, self.turns.message_of(run_id))
+            unit = self.turns.message_of(run_id)
+            kind = None if self.reader is None else self.reader.current_kind(sender_id, unit)
+            steps = None if self.reader is None else self.reader.steps
+            if steps is not None and (told := steps.told(unit, run_id)) is not None:  # #638
+                return {"ok": True, "instruction": told.instruction, "tools_allow": told.tools, "failure": "",
+                        **({"steps": True} if told.counted else {})}  # fmt: skip
             if kind == "week":  # stage 4b part 3: the Monday summary, in Klepa's words
                 return {"ok": True, "instruction": week_instruction(self.locale.code),
                         "tools_allow": list(WEEK_TOOLS), "failure": ""}  # fmt: skip
@@ -673,6 +683,11 @@ class AdapterServer:
         """Whether one query may leave (#63): only of a live run Core offered search to, for that run's person."""
         run_id, call = message.get("run_id"), message.get("tool_call_id")
         person = self._search_runs.get(run_id) if isinstance(run_id, str) else None
+        steps = None if self.reader is None else self.reader.steps
+        if steps is not None and isinstance(run_id, str) and isinstance(call, str) and 0 < len(call) <= CALL_ID_MAX:
+            said = steps.search(self.turns.message_of(run_id), run_id, call, message.get("query"), message.get("step"))
+            if said is not False:  # a look's (#638)
+                return {"ok": True, "allow": said is None, "reason": said or ""}
         if self.searches is None or person is None or not isinstance(call, str) or not 0 < len(call) <= CALL_ID_MAX:
             return {"ok": True, "allow": False, "reason": REASONS["off"]}
         refused = self.searches.ask(person, str(run_id), call, message.get("query"))
@@ -681,6 +696,16 @@ class AdapterServer:
             "allow": refused is None,
             "reason": "" if refused is None else self.searches.reason(refused),
         }
+
+    def _web_found(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """What a search of a look of the rounds brought (#638), before the model reads it: Core holds the look's
+        message against it. Kept in memory alone, as long as the look is on."""
+        run_id, text = message.get("run_id"), message.get("text")
+        steps = None if self.reader is None else self.reader.steps
+        if steps is None or not isinstance(run_id, str) or not isinstance(text, str):
+            return {"ok": False}
+        steps.found(self.turns.message_of(run_id), run_id, text)
+        return {"ok": True}
 
     def _notes_search(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         """Whether a turn may search its agent's notes now (#627): not while OpenClaw's index may still hold a line that
@@ -871,6 +896,9 @@ class AdapterServer:
                 voice.on_end(job, ok)
             if job is not None and self.links is not None and self.links.is_turn(job):  # #737
                 self.links.on_end(job, ok)
+            steps = None if self.reader is None else self.reader.steps
+            if job is not None and steps is not None and steps.look is not None and steps.is_clean(job):  # #638
+                steps.look.clean.on_end(job, ok)
             if replied is not None and replied[0] == "reading" and self.reader is not None:
                 self.reader.on_reply(replied[1], ok, None if ok else BLOCKED if blocked else _reason(message))
             return {"ok": True}
@@ -1217,10 +1245,10 @@ class AdapterServer:
         )
 
     def _runs_internal(self, agent: str, kind: RunKind) -> bool:
-        """A review runs on a stored member's own agent only (#518): not on main, not on an agent of no
+        """A review runs on a stored member's own agent only (#518): on none of Core's, not on an agent of no
         member, and no other internal kind."""
         known = set(self.turns.agents.by_chat.values())
-        return agent != MAIN and agent in known and kind is not RunKind.OTHER_INTERNAL
+        return agent not in CORES and agent in known and kind is not RunKind.OTHER_INTERNAL
 
     def _failure_text(self, sender_id: int | None) -> str:
         """turn_failed says the owner knows: the owner's own reads what broke without naming them (#334)."""

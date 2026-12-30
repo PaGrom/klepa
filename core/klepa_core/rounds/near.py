@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from .. import matters, payments
 from ..host.recent import STARTED
+from ..set_before import Unsaid
 from ..week import Week, WeekItem
 from .own import Own, Seen
 
@@ -28,7 +29,7 @@ MORE = 1.2  # a bill a fifth above the last one of its sender
 LATELY_DAYS = 14
 HINTS = 8
 _ITEM = re.compile(r"(lp|[pedlfo])(\d+)")
-_EXPIRY = re.compile(r"date:.*(expir|valid until)")
+EXPIRY = re.compile(r"date:.*(expir|valid until)")  # of `fact.field_kind`
 
 
 @dataclass(frozen=True)
@@ -66,12 +67,15 @@ class Lately:
     day: date
 
 
-def near(own: Own, week: Week, person: str, today: date, days: int = NEAR_DAYS) -> list[Near]:
+def near(
+    own: Own, week: Week, person: str, today: date, days: int = NEAR_DAYS, *, unsaid: Unsaid | None = None
+) -> list[Near]:
     """The things of the next days, each once at its next time; what is left over and the open to-dos after them."""
     found: dict[int, Near] = {}
+    unsaid = own.unsaid(person) if unsaid is None else unsaid
     for one in week.items(person, today, today + timedelta(days=days), left=True, month=True):
         row = _row_of(own.conn, one.id)
-        if row is None or int(row["id"]) in found or (seen := own.item(person, row)) is None:
+        if row is None or int(row["id"]) in found or (seen := own.item(person, row, unsaid)) is None:
             continue
         found[int(row["id"])] = _near(own.conn, person, row, one, seen)
     return list(found.values())
@@ -154,7 +158,7 @@ def _expiries(own: Own, person: str, things: Sequence[Near], today: date) -> lis
     found = []
     for row in own.facts(person, "f.field_kind LIKE 'date:%'"):
         name = own.name(row)
-        if name is None or not _EXPIRY.match(str(row["field_kind"])):
+        if name is None or not EXPIRY.match(str(row["field_kind"])):
             continue
         try:
             day = date.fromisoformat(str(row["field_value"]))
@@ -182,14 +186,17 @@ def _dearer(own: Own, person: str, things: Sequence[Near]) -> list[Hint]:
 
 
 def _papers(own: Own, person: str, item: int) -> list[str]:
-    """The papers that gave the bill's periods, by their days, that this person may open and nobody keeps a part of."""
+    """The papers that gave the bill's periods, by their days, that this person may open, and nobody keeps a part of
+    or may be about to (#1039)."""
     rows = own.conn.execute(
         "SELECT f.evidence_id FROM due_period d JOIN filing_effect e ON e.row_id = d.id AND e.kind IN "
         "('added', 'period') JOIN filing f ON f.extraction_id = e.filing_id JOIN evidence v ON v.id = f.evidence_id "
         "WHERE d.item_id = ? AND v.space_id IN (?, ?) ORDER BY d.due_on, e.id",
         (item, *matters.visible_spaces(person)),
     ).fetchall()
-    return [paper for paper in dict.fromkeys(str(row[0]) for row in rows) if not own.paper_kept(paper)]
+    held_back = own.papers_held(person)
+    papers = dict.fromkeys(str(row[0]) for row in rows)
+    return [paper for paper in papers if paper not in held_back and not own.paper_kept(paper)]
 
 
 # ---- lately ----------------------------------------------------------------------------------------------------------
@@ -216,14 +223,14 @@ def _sent(conn: sqlite3.Connection, chat: int, since: float, zone: ZoneInfo) -> 
         (chat, datetime.fromtimestamp(since, UTC).isoformat()),
     ):
         kind, _, rest = str(key).partition(":")
-        if kind in STARTED:
+        if kind in STARTED and kind != "find":  # which stands there by its matters
             day = datetime.fromisoformat(at).astimezone(zone).date()
-            found.append(Lately(_reminded(conn, rest) if kind == "reminder" else None, kind, day))
+            found.append(Lately(reminded(conn, rest) if kind == "reminder" else None, kind, day))
     newest = {(one.key, one.came): one for one in found}  # a course's reminders are one line
     return sorted(newest.values(), key=lambda one: one.day)
 
 
-def _reminded(conn: sqlite3.Connection, firing: str) -> str | None:
+def reminded(conn: sqlite3.Connection, firing: str) -> str | None:
     row = conn.execute(
         "SELECT r.item_id FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id WHERE f.id = ?",
         (firing.partition(":")[0],),

@@ -223,7 +223,7 @@ async def test_a_request_that_is_not_the_whole_plan_gets_no_card(stand, make):
 
 async def test_all_or_none(stand, make, monkeypatch):
     await install(stand, make("aa"))
-    before = sorted(os.listdir(stand.store.root)), sorted(os.listdir(stand.store.root / "aa"))
+    before = sorted([*os.listdir(stand.store.root), "_later"]), sorted(os.listdir(stand.store.root / "aa"))
     real = desk_module.ModuleStore.stage.__globals__["copy_bundle"]
 
     def broken(bundle, target):

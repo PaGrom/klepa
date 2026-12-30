@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from ..db import transaction
@@ -9,6 +10,19 @@ from ..db import transaction
 WORDS_SECONDS = 30 * 86400  # a find's own words, the questions asked, the numbers of what was seen
 ROWS_SECONDS = 60 * 86400
 ENDED = "state IN ('done', 'failed', 'skipped')"
+REFUSED = "refused"  # `round.why` of a look whose find Core refused twice
+
+
+def on_since(conn: sqlite3.Connection, person: str) -> float | None:
+    """When this person turned the rounds on; None while they are off."""
+    row = conn.execute("SELECT on_since FROM round_pref WHERE person_id = ?", (person,)).fetchone()
+    return None if row is None or row["on_since"] is None else float(row["on_since"])
+
+
+def without(conn: sqlite3.Connection, person: str) -> frozenset[str]:
+    """What this person took out of their rounds' box: modules by id, and `web_search`."""
+    row = conn.execute("SELECT without FROM round_pref WHERE person_id = ?", (person,)).fetchone()
+    return frozenset() if row is None else frozenset(str(one) for one in json.loads(row["without"]))
 
 
 def forget_old(conn: sqlite3.Connection, now: float) -> None:
@@ -38,6 +52,10 @@ def after_restore(conn: sqlite3.Connection, now: float) -> None:
     )
     conn.execute(f"UPDATE round SET state = 'failed', why = 'restore', ended_at = ? WHERE NOT ({ENDED})", (now,))
     conn.execute("UPDATE round SET picture = NULL WHERE picture IS NOT NULL")
+    conn.execute(  # nobody was told
+        "UPDATE round_matter SET came = 'looked' WHERE came = 'told' "
+        "AND round_id IN (SELECT round_id FROM find WHERE state = 'waiting')"
+    )
     conn.execute("UPDATE find SET state = 'dropped', why = 'restore' WHERE state = 'waiting'")
     conn.execute("UPDATE find SET text = NULL, do = NULL, also = NULL")
     conn.execute("UPDATE round_question SET words = NULL")

@@ -6,6 +6,8 @@ PYTHONPATH=tests .venv/bin/python -m exam run        with the real model
     PYTHONPATH=tests .venv/bin/python -m exam judge      the judge itself, on chats with a known verdict
     PYTHONPATH=tests .venv/bin/python -m exam nights     which sentences of invented days become notes (#1031)
     PYTHONPATH=tests .venv/bin/python -m exam mornings   whether the note of yesterday is of use the next day (#1031)
+    PYTHONPATH=tests .venv/bin/python -m exam rounds     what a look around brings on invented days (#638); it goes on
+                                                         where the last run ended
 """
 
 from __future__ import annotations
@@ -14,9 +16,11 @@ import argparse
 import asyncio
 import functools
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 import fakemodel
@@ -25,7 +29,7 @@ from klepa_core import app
 from klepa_core.host import install as host
 from klepa_core.host import runtime as rt
 
-from . import dialogue, judge, mornings, nights, scripted
+from . import dialogue, judge, mornings, nights, rounds, rounds_days_of, rounds_world, scripted
 from .budget import Budget, Stopped
 from .run import Exam, place, report
 from .stand import Home, config_text, configure, installed
@@ -37,7 +41,7 @@ RUNTIME = Path.home() / "Library" / "Application Support" / "Klepa" / "openclaw"
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m exam", description=__doc__)
-    parser.add_argument("command", choices=("signin", "dry", "run", "judge", "nights", "mornings"))
+    parser.add_argument("command", choices=("signin", "dry", "run", "judge", "nights", "mornings", "rounds"))
     parser.add_argument("dialogues", nargs="*", help="their names; none: all of them")
     parser.add_argument("--home", type=Path, default=HOME, help="the exam's own folder, with its sign-in")
     parser.add_argument("--runtime", type=Path, default=Path(os.environ.get("KLEPA_TEST_RUNTIME", RUNTIME)))
@@ -47,6 +51,14 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--turns", type=int, default=60, help="the most turns of the model in this run")
     parser.add_argument("--most-used", default="50", help="stop at this share of the plan's limits, in percent, or any")
     parser.add_argument("--hours", default="01:00-06:00", help="when it may run, by this Mac's clock, or any")
+    parser.add_argument("--at-night", type=float, help="rounds: this share instead, from 00:00 to 07:00")
+    parser.add_argument("--wait", action="store_true", help="rounds: wait for room, within the hours")
+    parser.add_argument("--group", action="append", help="rounds: only the days of this group, or with this tag")
+    parser.add_argument("--aside", action="store_true", help="rounds: the days that were kept to the end too")
+    parser.add_argument("--times", type=int, help="rounds: play each day so often at most")
+    parser.add_argument("--plays", type=int, help="rounds: end after so many, for others wait for this Mac too")
+    parser.add_argument("--fresh", action="store_true", help="rounds: play the named days anew, or all of them")
+    parser.add_argument("--kept", type=Path, help="rounds: the file of what was played, instead of the home's")
     parser.add_argument("--again", type=int, default=2, help="how often a failed dialogue is played once more")
     return parser
 
@@ -119,8 +131,45 @@ async def _played(args: argparse.Namespace, home: Home) -> int:
     return 2 if exam.stopped else 0 if passed else 1
 
 
+async def _looks(args: argparse.Namespace, home: Home) -> bool:
+    days = rounds_days_of.load()
+    if unknown := set(args.dialogues) - {day.name for day in days}:
+        raise Stopped(f"there is no day {sorted(unknown)[0]}")
+    wanted = set(args.group or ())
+    some = [
+        day for day in days
+        if (day.name in args.dialogues if args.dialogues else args.aside or not day.aside)
+        and (not wanted or wanted & {day.group, *day.tags})
+    ]  # fmt: skip
+    if args.times is not None:
+        some = [replace(day, plays=min(day.plays, args.times)) for day in some]
+    kept = rounds.Kept(args.kept or home.root / "reports" / "rounds.json")
+    if args.fresh:
+        kept.drop([day.name for day in some])
+    most, hours = (None if given == "any" else given for given in (args.most_used, args.hours))
+    guard = rounds.Guard(
+        None if most is None else float(most), args.at_night, hours=hours, wait=args.wait, plays=args.plays
+    )
+    path, web = place(home.root / "reports"), rounds_world.Web()
+    await web.start()
+    try:
+        with home.held():
+            return await rounds.run(home, some, args.model, guard, kept, functools.partial(_kept, path), _build(), web)
+    finally:
+        await web.stop()
+        print(f"The report: {path}")
+
+
+def stops_by_hand() -> None:
+    """A `kill` is taken as Ctrl-C, on which asyncio ends the run with all its clean-up: the gateway is launchd's child
+    and would run on. A script's `&` has Ctrl-C ignored, so it is set right first."""
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
+
+
 def main() -> int:
     args = _parser().parse_args()
+    stops_by_hand()
     try:
         if args.command == "signin":
             return _signin(args)
@@ -142,6 +191,10 @@ def main() -> int:
                     good = asyncio.run(mornings.run(home, args.model, most, keep, _build(), only=args.dialogues))
             print(f"The report: {path}")
             return 0 if good else 1
+        if args.command == "rounds":
+            home = Home(args.home)
+            home.make(args.runtime)
+            return 0 if asyncio.run(_looks(args, home)) else 1
         if args.command == "run":
             home = Home(args.home)
             home.make(args.runtime)

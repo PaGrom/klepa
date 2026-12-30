@@ -308,12 +308,26 @@ def test_say_filed_keeps_the_last_line(fb):
     conn = fb[0].conn
     store(conn, "r1", "owner", "bill.pdf")
     extraction = filing_run(conn, "r1")
+    fcall(fb, "plan", {"text": "the heating bill", "date": "2027-02-20"})
     fcall(fb, "say_filed", {"line": "Added the heating bill."})
     fcall(fb, "say_filed", {"line": "Added the heating bill, due on the 20th."})
     said = conn.execute("SELECT said FROM filing WHERE extraction_id = ?", (extraction,)).fetchone()[0]
     assert said == "Added the heating bill, due on the 20th."
     with pytest.raises(ToolRefused, match=r"^line: one or two sentences, at most 300 characters$"):
         fcall(fb, "say_filed", {"line": "x" * 301})
+
+
+def test_a_filing_that_did_nothing_is_told_that_nobody_hears_of_it(fb):
+    """#1206: a ticket brought nothing, and only its filing's own line knew why."""
+    conn = fb[0].conn
+    store(conn, "r1", "owner", "ticket.pdf")
+    extraction = filing_run(conn, "r1")
+    line = {"line": "The ticket names no arrival, so nothing is in the calendar."}
+    with pytest.raises(ToolRefused, match="nobody is told"):
+        fcall(fb, "say_filed", line)
+    assert conn.execute("SELECT said FROM filing WHERE extraction_id = ?", (extraction,)).fetchone()[0] is None
+    fcall(fb, "plan", {"text": "Ann's train leaves the harbour", "date": "2027-01-06", "time": "10:20", "todo": False})
+    assert fcall(fb, "say_filed", {"line": "Added Ann's train."}) == {"status": "kept"}
 
 
 def test_filing_text_shows_items_rows_and_cancelled(fb):

@@ -279,7 +279,7 @@ async def test_a_query_that_says_nothing_private_goes(stand):
 async def test_with_no_mask_table_no_query_leaves(core_db, tmp_path):
     stand = Stand(core_db[1], tmp_path, masks=lambda: None)
     stand.install("member", cls="query")
-    await stand.refused()
+    assert "ask again in a minute" in str(await stand.refused())  # and nobody is said to be told, for nobody is
     assert stand.made == []
 
 

@@ -28,8 +28,10 @@ def test_every_version_that_ships_is_known_as_klepas_own():
     assert shipped
     for module_id in shipped:
         assert digest(desk_module.SHIPPED / module_id) in RELEASED[module_id], module_id
-    assert RELEASED["mail"] >= {"4a90efb406b0d54c505ed19742f769f757481a3c06edc68dba124fdb0f6404de"}  # 0.3.84's
-    assert RELEASED["weather"] >= {"39e76860d6a4fb63eb07abe8e99e3735caae58a910232ef5a026bde23c8f3140"}  # 0.3.79's
+    assert RELEASED["mail"].keys() >= {"4a90efb406b0d54c505ed19742f769f757481a3c06edc68dba124fdb0f6404de"}  # 0.3.84's
+    assert RELEASED["weather"].keys() >= {
+        "39e76860d6a4fb63eb07abe8e99e3735caae58a910232ef5a026bde23c8f3140"
+    }  # 0.3.79's
 
 
 class Own:
@@ -88,7 +90,7 @@ async def test_the_owner_gets_the_update_card_by_itself_and_the_press_updates(ow
     [card] = own.cards()
     assert "update" in card.lower()
     assert "stranger" not in card
-    assert list(own.stand.buttons()) == ["Update", "No", "Details"]
+    assert list(own.stand.buttons()) == ["Update", "Skip this version", "About the module"]
     assert own.stand.text_of_installed("demo") != "new"  # nothing by itself
 
     await own.stand.press("Update")
@@ -103,7 +105,7 @@ async def test_a_no_is_remembered_until_the_next_version(own):
     own.install()
     own.ship()
     await own.stand.desk.look()
-    await own.stand.press("No")
+    await own.stand.press("Skip this version")
     own.later(days=30)
     own.stand.desk = own.stand.new_desk()  # by Core's next start as well
     await own.stand.desk.look()
@@ -124,7 +126,7 @@ async def test_a_no_to_a_card_the_owner_asked_for_counts_too(own):
         own.stand.store.root, {"action": "install", "modules": ["demo"], "sources": [""]}, [bundle]
     )
     await own.stand.desk.look()
-    await own.stand.press("No")
+    await own.stand.press("Skip this version")
     own.later(days=1, hours=9)
     await own.stand.desk.look()
     assert len(own.cards()) == 1

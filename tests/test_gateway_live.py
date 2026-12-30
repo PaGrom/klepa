@@ -51,7 +51,7 @@ from helpers import (
     with_service_bot,
 )
 from klepa_core import app as core_app
-from klepa_core import db, instance, notices
+from klepa_core import db, instance, matters, notices, rounds
 from klepa_core.app import init_layout, run_service
 from klepa_core.forgetting import Forgetting
 from klepa_core.host import gateway as gw
@@ -3549,7 +3549,7 @@ async def test_channel_a_quick_answer_pressed_during_a_live_turn_goes_behind_it(
 
 
 # ---- channel mode (v3 phase 1b-4): background units are agent-RPC jobs on their own sessions ----
-def channel_readers_stand(stand_args, fake_model, tmp_path, more="", album_quiet=0.3, kept=False):
+def channel_readers_stand(stand_args, fake_model, tmp_path, more="", album_quiet=0.3, kept=False, **options):
     readers = processing_section(processing_config(tmp_path / "readers"))
     assert "album_quiet_seconds = 0.3" in BASE_CONFIG
 
@@ -3558,7 +3558,7 @@ def channel_readers_stand(stand_args, fake_model, tmp_path, more="", album_quiet
         return channel_base(stand_args[2], text)
 
     own, extra = own_server(stand_args[2]), CHANNEL + readers + more
-    return live_stand(*stand_args, model=fake_model, extra=extra, base=base, before_start=own, kept=kept)
+    return live_stand(*stand_args, model=fake_model, extra=extra, base=base, before_start=own, kept=kept, **options)
 
 
 async def test_channel_a_photo_is_read_by_a_job_on_its_own_session(stand_args, fake_model, tmp_path):
@@ -3716,7 +3716,8 @@ async def test_channel_a_week_summary_is_written_by_a_job(stand_args, fake_model
     now = datetime.now(ZoneInfo("Europe/Berlin"))
     quiet = "01:00-02:00" if not 1 <= now.hour < 2 else "13:00-14:00"
     today = now.date().isoformat()
-    items = [{"id": f"e1@{today}", "kind": "event", "day": today, "time": "18:00", "text": "water the plants"}]
+    items = [{"id": f"e1@{today}", "kind": "event", "day": today, "time": "18:00", "text": "water the plants",
+              "weight": "must"}]  # fmt: skip
     seen = []
 
     def script(request):
@@ -3724,7 +3725,7 @@ async def test_channel_a_week_summary_is_written_by_a_job(stand_args, fake_model
             seen.append(request.system)
             if not request.tool_results:
                 ids = re.findall(r"^- (\S+) \|", request.human, re.MULTILINE)
-                return fakemodel.Call("klepa__write_week", {"text": "WEEK: plants at six", "ids": ids})
+                return fakemodel.Call("klepa__write_week", {"text": "WEEK: plants at six", "told": ids, "left_out": []})
             return fakemodel.Say("done")
         return fakemodel.Say("ANSWERED")
 
@@ -3759,8 +3760,9 @@ async def test_channel_a_month_summary_is_written_by_a_job(stand_args, fake_mode
     first = now.date().isoformat()  # a month that starts today: never past its 3 days of catching up
     items = [
         {"id": "f1", "kind": "often", "day": first, "time": None, "text": "pill", "until": None, "times": ["08:00"],
-         "daily": True},
-        {"id": "p2", "kind": "due", "day": now.date().isoformat(), "time": None, "text": "pay rent"},
+         "daily": True, "weight": "free"},
+        {"id": "p2", "kind": "due", "day": now.date().isoformat(), "time": None, "text": "pay rent",
+         "weight": "must"},
     ]  # fmt: skip
     seen = []
 
@@ -3769,7 +3771,9 @@ async def test_channel_a_month_summary_is_written_by_a_job(stand_args, fake_mode
             seen.append(request.system)
             if not request.tool_results:
                 ids = re.findall(r"^- (\S+) \|", request.human, re.MULTILINE)
-                return fakemodel.Call("klepa__write_week", {"text": "MONTH: pill daily, rent due", "ids": ids})
+                return fakemodel.Call(
+                    "klepa__write_week", {"text": "MONTH: pill daily, rent due", "told": ids, "left_out": []}
+                )
             return fakemodel.Say("done")
         return fakemodel.Say("ANSWERED")
 
@@ -5091,6 +5095,93 @@ async def test_a_members_day_becomes_a_note_the_search_finds(stand_args, fake_mo
         assert any("# Klepa's day" in body and "ZEBRASTONE" in body for body in bodies)
         for secret in (str(MEMBER), str(OWNER), "Quaxley", "wombatuser"):
             assert not [body for body in bodies if secret in body], secret
+
+
+async def test_the_rounds_small_steps_run_on_an_agent_of_their_own(stand_args, fake_model, tmp_path, monkeypatch):
+    """#638, with the rounds switched on: the when-words, the places and the pick are jobs on the agent `rounds`, which
+    signs in as main does, is shown the rounds' tools and no other, and begins each run anew; the look follows. A
+    member's turn is shown none of what is the rounds' alone."""
+    monkeypatch.setattr(rounds, "ROUNDS", True)
+    monkeypatch.setattr("klepa_core.rounds.when.BEGINS", datetime.min.time())  # the night, without waiting for it
+    monkeypatch.setattr("klepa_core.rounds.when.ENDS", datetime.max.time())
+    remark = "One day I want to hear ZEBRAFADO live in Lisbon."
+
+    def script(request):
+        if "# Klepa keeps what was said" in request.system:
+            if request.tool_results:
+                return fakemodel.Say("done")
+            return fakemodel.Call("klepa__when_it_matters", {"lines": "1: concert, trip"})
+        if "# Klepa looks for what was said once" in request.system:
+            if request.tool_results:
+                return fakemodel.Say("done")
+            return fakemodel.Call("klepa__pick", {"lines": "1: 1"})
+        if "# Klepa knows where somebody is" in request.system:
+            if request.tool_results:
+                return fakemodel.Say("done")
+            number, day = re.search(r"(\d+)\. \(a plan for \w+ ([\d-]+)\) trip to Lisbon", request.human).groups()
+            return fakemodel.Call("klepa__places", {"lines": f"away: Lisbon, {day} to {day} ({number})"})
+        if "# Klepa looks around" in request.system and not request.tool_results:
+            return fakemodel.Call("klepa__leave", {"why": "nothing new"})
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    more = '\n[reader]\nday_notes = ["member"]\n'  # else none of their sentences is a remark
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, more=more) as live:
+        await channel_open(live)
+        live.telegram.add_text(MEMBER, f"{remark} What a day!")
+        await wait_until(lambda: live.sent().count("OK") == 1, timeout=60)
+        live.telegram.add_text(MEMBER, "Put down the trip to Lisbon.")
+        await wait_until(lambda: live.sent().count("OK") == 2, timeout=60)
+        now = time.time()
+        then = datetime.fromtimestamp(now - 20 * 86400, ZoneInfo(live.cfg.timezone))
+        with contextlib.closing(db.connect(live.cfg.core_db_path)) as conn:
+            said = conn.execute("SELECT MIN(id) FROM host_message WHERE kind = 'text'").fetchone()[0]
+            conn.execute("UPDATE host_message SET date = ? WHERE id = ?", (int(then.timestamp()), said))
+            conn.execute(
+                "INSERT INTO day_note(person_id, day, state, given, named, lines, queued_at) "
+                "VALUES ('member', ?, 'done', ?, '[1]', 1, 1)",
+                (then.date().isoformat(), json.dumps([[said, 0]])),
+            )
+            k = conn.execute("SELECT k FROM member_mask WHERE person_id = 'member'").fetchone()[0]
+            notes = live.cfg.host_dir / f"workspace-m{k}" / "memory"
+            (notes / f"{then.date()}-day.md").write_text(f'# {then.date()}\n- {then:%H:%M} "{remark}"\n')
+            day = then.date() + timedelta(days=30)
+            matters.new_item(conn, space_id="shared", created_by="member", text="trip to Lisbon", on_date=day,
+                             rule=None, todo=False, kind="event", now=now)  # fmt: skip
+            conn.execute("INSERT INTO round_pref(person_id, on_since, times) VALUES ('member', 1, '[]')")
+            conn.execute(
+                "INSERT INTO when_run(person_id, given, state, queued_at) VALUES ('member', ?, 'queued', ?)",
+                (json.dumps([["note", f"{said}.0"]]), now),
+            )
+        words = lambda: [tuple(row) for row in query(live.cfg, "SELECT ref, words FROM when_words")]  # noqa: E731
+        await wait_until(lambda: words() == [(f"{said}.0", "concert, trip")], timeout=120)
+        with contextlib.closing(db.connect(live.cfg.core_db_path)) as conn:
+            conn.execute(
+                "INSERT INTO round(person_id, slot, state, queued_at) VALUES ('member', 'x', 'queued', ?)", (now,)
+            )
+        picked = "SELECT p.ref, r.state FROM round_pick p JOIN round r ON r.id = p.round_id"
+        await wait_until(lambda: [tuple(r) for r in query(live.cfg, picked)] == [(f"{said}.0", "done")], timeout=180)
+        live.telegram.add_text(OWNER, "HELLO-AGAIN")
+        await wait_until(lambda: live.sent().count("OK") == 3, timeout=60)
+        steps = [r for r in fake_model.requests if "# Klepa keeps" in r.system or "# Klepa looks for" in r.system]
+        assert len(steps) >= 2
+        assert set(steps[0].tools) == {f"klepa__{name}" for name in (*rounds.TOOLS, *rounds.BOX)}
+        look, after = [r for r in fake_model.requests if "# Klepa looks around" in r.system]
+        assert "This look has ended" in after.tool_results[-1]
+        assert remark in json.dumps(look.messages)  # what was picked lies in its picture
+        assert "## Away from home\\n- Lisbon: " in json.dumps(look.messages)
+        assert "trip to Lisbon" in json.dumps(look.messages)
+        assert "concert" not in json.dumps(steps[-1].messages)  # nothing of the run before it
+        people = [r for r in fake_model.requests if "HELLO-AGAIN" in json.dumps(r.messages)]
+        assert people
+        assert not [r for r in people if {f"klepa__{name}" for name in rounds.TOOLS} & set(r.tools)]
+        runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
+        listed = rt.openclaw_json(runtime, layout, "gateway", "call", "sessions.list", "--params", "{}")
+        jobs = [s["key"] for s in listed.get("sessions", []) if "klepa-job" in s.get("key", "")]
+        assert len(jobs) <= 1  # only the last step's, deleted before the next one
+        assert all(key.startswith("agent:rounds:") for key in jobs)
+        assert "turn_refused" not in events(live.cfg)
+        assert not [text for text in live.sent() if text != "OK"]  # nobody was told anything
 
 
 def took_out(cfg, agent, note, line):

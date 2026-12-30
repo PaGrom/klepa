@@ -41,6 +41,10 @@ ASKED = (
     "number."
 )
 RECEIPT = " Klepa reads it and asks in a message of her own about a bill that it pays, so do not ask that now."
+DEBITED = (
+    " Tell them that by the sender's words its money is taken by itself, with the sum and the day when you know them. "
+    "No reminder then."
+)
 BILL = (
     "Kept. Klepa's own message asks them with buttons whether this bill is theirs, so do not ask too. Only a press "
     "counts, no words. Until then do not plan it or remind of it."
@@ -133,7 +137,8 @@ class Keeper:
         found: tuple[str, str],
     ) -> Said:
         reader, ending = found
-        says, kind = str(args["whose"]), str(args["kind"])
+        says, called = str(args["whose"]), str(args["kind"])
+        kind = "other" if called == papers.DEBITED else called
         words = self.said(person, chat_id, row_id) if says == "everyone" else None
         by_word = words is not None and says_for_all(words) and self._shared.get(row_id, file) == file
         digest = await asyncio.to_thread(sha256_of, taken)
@@ -145,7 +150,11 @@ class Keeper:
         if self._today(person) >= A_DAY:  # another call kept one meanwhile
             return Said(DAY_FULL)
         written = letter(told.get("headers", ""), self.hub.mail_server(person, file[0]))
-        if kind == "bill" and says not in ("mine", "everyone") and self.whose.muted(person, written.sender):
+        if (
+            called in ("bill", papers.DEBITED)
+            and says not in ("mine", "everyone")
+            and self.whose.muted(person, written.sender)
+        ):
             return Said(MUTED)
         shared = None if kind == "bill" else self.whose.decide(person, written.sender, kind, says, by_word)
         space = "shared" if shared else f"personal:{person}"
@@ -171,7 +180,7 @@ class Keeper:
         elif shared and by_word:
             self._gave(row_id, file)
         kept = ASKED if shared is None else ALL if shared else MINE
-        return Said(kept + _after(kind))
+        return Said(kept + _after(called))
 
     def _answered(self, row: sqlite3.Row, says: str, by_word: bool, row_id: int, file: tuple[str, int]) -> Said:
         """One that waits: only the person's words settle it, whatever the model takes it for this time."""
@@ -220,4 +229,4 @@ def _name(name: str, ending: str) -> str:
 
 
 def _after(kind: str) -> str:
-    return RECEIPT if kind == "receipt" else ""
+    return {"receipt": RECEIPT, papers.DEBITED: DEBITED}.get(kind, "")

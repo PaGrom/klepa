@@ -538,7 +538,7 @@ async def test_core_may_count_from_where_it_likes(two):
 
 async def test_a_count_for_core_alone(two):
     two.boxes |= {"ann": new(3, "11.40"), "work": ModuleFailed("timeout")}
-    assert await two.hub.news("member") == {"demo": {1: News(3, "11.40", None)}}
+    assert await two.hub.news("member") == {"demo": {1: News(3, "11.40", None, ("11.40",))}}
     assert await two.hub.news("owner") == {}
     two.boxes["work"] = REFUSED
     await two.hub.news("member")

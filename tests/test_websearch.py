@@ -262,3 +262,64 @@ def test_every_reason_is_a_line_for_the_model():
 def test_what_no_eye_sees_hides_no_number(hidden):
     assert problem(f"call 5551{hidden}23{hidden}4567") == "digits"
     assert unhidden(f"Quax{hidden}ley") == "Quaxley"
+
+
+# ---- a look of the rounds (#638) ----
+def looks(conn, *people):
+    for person in people:
+        conn.execute("INSERT INTO round_pref(person_id, on_since) VALUES (?, 1)", (person,))
+
+
+def a_look(conn, run_id, person="member"):
+    conn.execute(
+        "INSERT INTO round(person_id, slot, state, run_id, queued_at) VALUES (?, ?, 'running', ?, 1)",
+        (person, run_id, run_id),
+    )
+
+
+def ask_as_a_look(log, conn, run_id, count, person="member"):
+    a_look(conn, run_id, person)
+    return [log.ask(person, run_id, f"c{n}", "tide tables", a_round=True) for n in range(count)]
+
+
+def with_month(conn, clock, month):
+    return WebSearches(conn, EventLog(conn), zone=ZONE, month=month, clock=clock)
+
+
+def test_one_look_searches_ten_times_at_most(core_db):
+    _, conn, _ = core_db
+    looks(conn, "member")
+    log = with_month(conn, lambda: NOW, 1000)
+    assert ask_as_a_look(log, conn, "job-1", 11) == [None] * 10 + ["run_limit"]
+
+
+def test_looks_leave_the_last_fifth_of_the_month_to_the_people(core_db):
+    _, conn, _ = core_db
+    looks(conn, "member")
+    now = [NOW]
+    log = with_month(conn, lambda: now[0], 10)
+    assert [log.ask("member", f"run-{n}", "c", "tide tables") for n in range(8)] == [None] * 8
+    now[0] += DAY
+    assert ask_as_a_look(log, conn, "job-1", 1) == ["month_limit"]
+    assert [log.ask("member", "run-x", f"c{n}", "tide tables") for n in range(3)] == [None, None, "month_limit"]
+
+
+def test_the_looks_of_a_day_share_three_days_parts_evenly(core_db):
+    _, conn, _ = core_db
+    looks(conn, "member", "owner")
+    now = [NOW]
+    log = with_month(conn, lambda: now[0], 100)  # 80 a month for looks: 7.7 in three days' parts, for two people
+    assert ask_as_a_look(log, conn, "job-1", 5) == [None] * 4 + ["day_limit"]
+    assert ask_as_a_look(log, conn, "job-2", 1, "owner") == [None]
+    now[0] += DAY
+    assert ask_as_a_look(log, conn, "job-3", 1) == [None]
+
+
+def test_what_looks_search_is_not_taken_from_the_persons_own_day(core_db):
+    _, conn, _ = core_db
+    looks(conn, "member")
+    log = with_month(conn, lambda: NOW, 1000)
+    ask_as_a_look(log, conn, "job-1", 5)
+    assert log.today("member") == 0
+    assert log.ask("member", "run-1", "c", "tide tables") is None
+    assert log.today("member") == 1

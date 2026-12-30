@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 from ..db import transaction
 from ..events import EventLog
+from ..rounds import NOT_A_ROUND
 from .messages import session_start
 
 WEB_SEARCH = "web_search"
@@ -27,6 +28,9 @@ MONTH = 1000  # allowed searches the household has in MONTH_DAYS, unless the con
 MONTH_DAYS = 31  # the last ones, at each query: so no month of the provider's holds more, wherever it begins
 DAY_LIMIT = 100  # and one person in a day of the family's time zone: no talk empties the month for the others
 RUN_LIMIT = 5  # and in one run: what they bring stays within the outside text one turn may read
+ROUND_RUN_LIMIT = 10  # in one look of the rounds (#638), which has a small share of what a person's turn has
+ROUND_PART = 0.8  # of the household's month, after which looks may search no more: the rest is always the people's
+ROUND_DAYS = 3  # daily parts of that: what all the looks of one day may take, evenly for each person with the mode
 WORDS_DAYS = 30  # a query is kept, words and all
 LOG_DAYS = 32  # and that there was one: longer than MONTH_DAYS, which are counted from the log
 MAX_DIGITS = 6  # of one number
@@ -118,9 +122,12 @@ class WebSearches:
     ) -> None:
         self.conn, self.events, self.zone, self.month, self.clock = conn, events, zone, month, clock
 
-    def ask(self, person_id: str, run_id: str, tool_call_id: str, query: object) -> str | None:
+    def ask(
+        self, person_id: str, run_id: str, tool_call_id: str, query: object, *, a_round: bool = False
+    ) -> str | None:
         """Whether this query may leave: None, or a key of REASONS. A yes is for these words only: the same call asked
-        again gets the same answer and counts once, and other words under its id get none."""
+        again gets the same answer and counts once, and other words under its id get none. `a_round`: a look of the
+        rounds asks (#638)."""
         with transaction(self.conn):
             known = self.conn.execute(
                 "SELECT query, refused FROM web_search_log WHERE run_id = ? AND tool_call_id = ?",
@@ -130,7 +137,8 @@ class WebSearches:
                 if known["refused"] is not None:
                     return str(known["refused"])
                 return None if known["query"] == query else "changed"
-            refused = problem(query) or self._over_limit(person_id, run_id)
+            over = self.over_round_limit if a_round else self._over_limit
+            refused = problem(query) or over(person_id, run_id)
             self.conn.execute(
                 "INSERT INTO web_search_log(person_id, at, day, run_id, tool_call_id, query, refused) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -152,9 +160,10 @@ class WebSearches:
         return int(row[0])
 
     def today(self, person_id: str) -> int:
-        """The searches this person was allowed today."""
+        """The searches this person's own turns were allowed today."""
         row = self.conn.execute(
-            "SELECT COUNT(*) FROM web_search_log WHERE person_id = ? AND day = ? AND refused IS NULL",
+            "SELECT COUNT(*) FROM web_search_log WHERE person_id = ? AND day = ? AND refused IS NULL "
+            f"AND run_id {NOT_A_ROUND}",
             (person_id, self._day()),
         ).fetchone()
         return int(row[0])
@@ -194,6 +203,23 @@ class WebSearches:
         if self.in_month() >= self.month:
             return "month_limit"
         return "day_limit" if self.today(person_id) >= DAY_LIMIT else None
+
+    def over_round_limit(self, person_id: str, run_id: str) -> str | None:
+        """Why a look of this person's rounds may not search now. People come first: the last part of the month is
+        theirs, and what a fault could take in a day is little."""
+        most = int(self.month * ROUND_PART)
+        row = self.conn.execute(
+            "SELECT (SELECT COUNT(*) FROM web_search_log WHERE run_id = :run AND refused IS NULL), "
+            "(SELECT COUNT(*) FROM web_search_log WHERE person_id = :person AND day = :day AND refused IS NULL "
+            "AND run_id IN (SELECT run_id FROM round WHERE run_id IS NOT NULL)), "
+            "(SELECT COUNT(*) FROM round_pref WHERE on_since IS NOT NULL)",
+            {"run": run_id, "person": person_id, "day": self._day()},
+        ).fetchone()
+        if int(row[0]) >= ROUND_RUN_LIMIT:
+            return "run_limit"
+        if self.in_month() >= most:
+            return "month_limit"
+        return "day_limit" if int(row[1]) >= ROUND_DAYS * most / MONTH_DAYS / max(int(row[2]), 1) else None
 
     def _month_start(self) -> float:
         return self.clock() - MONTH_DAYS * 86400

@@ -649,6 +649,18 @@ def test_without_a_key_nobody_searches_and_core_still_starts(make_config, key):
     assert cfg.gateway_egress == cfg.host.egress_allow
 
 
+def test_the_town_a_look_around_may_name(make_config):
+    assert make_config(text=LOCAL).rounds_town is None
+    assert make_config(text=f"{LOCAL}\n[rounds]\n").rounds_town is None
+    assert make_config(text=f'{LOCAL}\n[rounds]\ntown = " Potsdam "\n').rounds_town == "Potsdam"
+
+
+@pytest.mark.parametrize("town", ['""', '" "', "7", '["Potsdam"]', f'"{"x" * 41}"', '"Pots\\ndam"'])
+def test_a_wrong_town_is_refused(make_config, town):
+    with pytest.raises(ConfigError, match=r"rounds\.town"):
+        make_config(text=f"{LOCAL}\n[rounds]\ntown = {town}\n")
+
+
 def test_the_households_month_of_searches(make_config):
     assert make_config(text=LOCAL).web_search_month == 1000
     assert make_config(text=f"{LOCAL}\n[web_search]\nmonth = 300\n").web_search_month == 300

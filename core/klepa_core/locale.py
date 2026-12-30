@@ -167,17 +167,17 @@ TEXT_KEYS = (
     "week_expected",
     "week_expected_other",
     "about_day",
-    "summary_every_day",  # bills PR 3: the month and week summaries over items
-    "summary_every_day_until",
-    "summary_often",
+    "summary_every_day_until",  # bills PR 3: the month and week summaries over items
     "summary_often_until",
-    "summary_open",
     "summary_more",
     "month_head",
     "month_head_late",
     "month_empty",
     "fact_moved",  # bills PR 2a: a deadline moved with its document
     "kept_lost",  # #1120
+    "find_from",  # #638: Core's own lines of the rounds
+    "find_new_sender",
+    "find_link_ended",
     "fact_back_button",
     "family_list",
     "fact_moved_back",
@@ -427,6 +427,8 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "draft_name_titled_version": ("title", "date", "version"),
     "fact_moved": ("text", "date"),
     "kept_lost": ("papers",),
+    "find_from": ("source",),
+    "find_link_ended": ("title",),
     "fact_moved_back": ("date",),
     "catchup_header": ("n",),
     "catchup_paid_one": ("month",),
@@ -660,11 +662,8 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_card_cannot_offline": (),
     "module_card_trust": (),
     "module_card_provider": ("provider",),
-    "module_card_same": (),
     "module_card_new_hosts": ("hosts",),
     "module_card_new_tools": ("tools",),
-    "module_card_new_mail_file": (),
-    "module_card_new_mail_several": (),
     "module_card_first_account": (),
     "module_card_new_account": (),
     "module_card_new_words": (),
@@ -699,7 +698,32 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_tool_weather_forecast": (),
     "module_card_over": ("limit",),
     "module_over_line": ("person", "over"),
-    "module_updated": ("title",),
+    "module_updated": ("title", "version"),
+    "module_card_changes": (),
+    "module_card_changes_stranger": (),
+    "module_card_changes_none": (),
+    "module_card_changes_gaps": (),
+    "module_card_changes_older": ("old",),
+    "module_card_changes_more": ("count",),
+    "module_card_quoted": ("text",),
+    "module_card_mark_skipped": (),
+    "module_card_mark_installed": (),
+    "module_card_seen": (),
+    "module_card_seen_stranger": (),
+    "module_card_seen_nothing": (),
+    "module_card_new_several": (),
+    "module_card_there": ("version",),
+    "module_skip_button": (),
+    "module_about_button": (),
+    "module_bring_button": ("version",),
+    "module_log_button": (),
+    "module_log_newer_button": (),
+    "module_log_older_button": (),
+    "module_log": ("title", "version"),
+    "module_log_stranger": (),
+    "module_skipped": ("title", "version", "old"),
+    "module_way_back": ("version",),
+    "module_not_updated": ("title", "old"),
     "module_list_button": (),
     "module_list": (),
     "module_list_none": (),
@@ -710,8 +734,6 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_list_more_button": ("title",),
     "module_lost": ("title",),
     "module_card_details_stranger": (),
-    "module_card_now_mail_file": (),
-    "module_card_now_mail_several": (),
     "module_does_mail": (),
     "module_does_mail_files": (),
     "module_does_weather": (),
@@ -763,6 +785,7 @@ COUNT_FIELDS: dict[str, tuple[str, ...]] = {
     "birthdays": ("n",),
     "accounts": ("n",),
     "mailboxes": ("n",),
+    "changes": ("n",),
 }
 _CODE = re.compile(r"^[a-z]{2,3}$")
 
@@ -796,6 +819,7 @@ OWN_WORDS = (
     "links",
     "not",
     "ends",
+    "of_month",
     "asks",
     "secret",
     "knows",
@@ -841,6 +865,7 @@ def plural_category(rule: str, n: int) -> str:
 # what the words of a request for somebody with no name are told by (`called.asks`)
 ASKS = ("at_once", "alone", "every", "again", "them", "self", "past", "noun", "refusing", "until", "forget", "can",
         "polite", "tell", "also", "about", "without", "noting")  # fmt: skip
+_DAY_JOINS = ("today", "tomorrow", "to", "and", "after_tomorrow", "of_month")  # of `day_parts` (#1209)
 
 
 @dataclass(frozen=True)
@@ -868,8 +893,16 @@ class Locale:
     figures: tuple[str, ...] = ()  # #1031: the figures as words
     saying: tuple[str, ...] = ()  # #1031: words of a wish to forget that name nothing
     units: tuple[str, ...] = ()  # #1031: what a sum or a measure is counted in
+    money: tuple[str, ...] = ()  # #638: a sum alone
+    streets: tuple[str, ...] = ()  # #638: what a street is called; "-gasse": the end of a word
     day_glue: tuple[str, ...] = ()  # #943: small words that stand before a day or an hour
-    weekdays: tuple[str, ...] = ()  # and more forms of the weekdays, the short ones too
+    weekdays: tuple[tuple[str, ...], ...] = ()  # and more forms of each weekday from Monday, the short ones too
+    today: tuple[str, ...] = ()  # #1209: a day by where it stands
+    tomorrow: tuple[str, ...] = ()
+    to: tuple[str, ...] = ()  # #1209: what joins the ends of a span of days
+    also: tuple[str, ...] = ()  # #1209: what joins two days
+    after_tomorrow: tuple[str, ...] = ()
+    of_month: tuple[str, ...] = ()  # #1209: the word after a day's number that makes it a day of the month
     pointing: tuple[str, ...] = ()  # #728: words that point at something
     birth: tuple[str, ...] = ()  # #680: how the words of a birthday begin
     short_names: tuple[str, ...] = ()  # #786: names that are one person's, each group in one line
@@ -1021,6 +1054,18 @@ def unit_words() -> frozenset[str]:
 
 
 @functools.cache
+def money_words() -> frozenset[str]:
+    """#638: every locale's names of what a sum is counted in."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).money)
+
+
+@functools.cache
+def street_words() -> frozenset[str]:
+    """#638: every locale's words for a street; one with "-" before it is the end of a word."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).streets)
+
+
+@functools.cache
 def day_parts() -> frozenset[str]:
     """#781: every locale's words for a time of the day, a phrase as one."""
     return frozenset(words for code in available_locales() for words in load_locale(code).day_parts)
@@ -1035,9 +1080,35 @@ def day_glue() -> frozenset[str]:
 @functools.cache
 def weekday_words() -> frozenset[str]:
     """#943: every locale's weekdays, in their forms and short."""
+    return frozenset(weekday_numbers())
+
+
+@functools.cache
+def weekday_numbers() -> dict[str, int]:
+    """#1209: each form of a weekday in every locale to its day, 0 for Monday (as `month_words`)."""
+    words: dict[str, int] = {}
+    for locale in (load_locale(code) for code in available_locales()):
+        named = [day.strip().lower() for day in locale.texts["week_weekdays"].split(",")]
+        forms = [[name] for name in named] if not locale.weekdays else [
+            [name, *more] for name, more in zip(named, locale.weekdays, strict=True)
+        ]  # fmt: skip
+        words.update((word, number) for number, those in enumerate(forms) for word in those)
+    return words
+
+
+@functools.cache
+def day_joins() -> dict[str, frozenset[str]]:
+    """#1209: every locale's words for "today", "tomorrow" and the day after it, what joins days: "to" a span, "and" two
+    of them, and what makes a number a day of the month."""
     locales = [load_locale(code) for code in available_locales()]
-    named = {day.strip().lower() for locale in locales for day in locale.texts["week_weekdays"].split(",")}
-    return frozenset(named.union(*(locale.weekdays for locale in locales)))
+    return {
+        "today": frozenset(word for locale in locales for word in locale.today),
+        "tomorrow": frozenset(word for locale in locales for word in locale.tomorrow),
+        "to": frozenset(word for locale in locales for word in locale.to),
+        "and": frozenset(word for locale in locales for word in locale.also),
+        "after_tomorrow": frozenset(word for locale in locales for word in locale.after_tomorrow),
+        "of_month": frozenset(word for locale in locales for word in locale.of_month),
+    }
 
 
 @functools.cache
@@ -1123,8 +1194,9 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     repeats = (raw.get("common") or {}).get("repeats") or []
     if not isinstance(repeats, list) or not all(is_text(word) and word == word.lower() for word in repeats):
         raise fail("common.repeats must be a list of lower-case words")
-    secrets, units, at, locks, figures, saying = (
-        (raw.get("common") or {}).get(key) or [] for key in ("secrets", "units", "at", "locks", "figures", "saying")
+    secrets, units, at, locks, figures, saying, money, streets = (
+        (raw.get("common") or {}).get(key) or []
+        for key in ("secrets", "units", "at", "locks", "figures", "saying", "money", "streets")
     )
     for key, some in (
         ("secrets", secrets),
@@ -1133,6 +1205,8 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         ("locks", locks),
         ("figures", figures),
         ("saying", saying),
+        ("money", money),
+        ("streets", streets),
     ):
         if not isinstance(some, list) or not all(is_text(word) and word == word.lower() for word in some):
             raise fail(f"common.{key} must be a list of lower-case words")
@@ -1143,8 +1217,19 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     if not isinstance(day_glue, list) or not all(is_text(word) and word == word.lower() for word in day_glue):
         raise fail("day_parts.before must be a list of lower-case words")
     weekdays = (raw.get("day_parts") or {}).get("weekdays") or []
-    if not isinstance(weekdays, list) or not all(is_text(word) and word == word.lower() for word in weekdays):
-        raise fail("day_parts.weekdays must be a list of lower-case words")
+    if (
+        not isinstance(weekdays, list)
+        or len(weekdays) not in (0, 7)
+        or not all(
+            isinstance(forms, list) and all(is_text(word) and word == word.lower() for word in forms)
+            for forms in weekdays
+        )
+    ):
+        raise fail("day_parts.weekdays must be seven lists of lower-case words, from Monday")
+    joining = {key: (raw.get("day_parts") or {}).get(key) or [] for key in _DAY_JOINS}
+    for key, some in joining.items():  # #1209
+        if not isinstance(some, list) or not all(is_text(word) and word == word.lower() for word in some):
+            raise fail(f"day_parts.{key} must be a list of lower-case words")
     progress = raw.get("progress") or {}
     for key, fields in PROGRESS_FIELDS.items():
         template = progress.get(key)
@@ -1226,6 +1311,8 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         repeats=tuple(repeats),
         secrets=tuple(secrets),
         units=tuple(units),
+        money=tuple(money),
+        streets=tuple(streets),
         at=tuple(at),
         locks=tuple(locks),
         figures=tuple(figures),
@@ -1233,7 +1320,13 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         own_words={key: tuple(words_of) for key, words_of in own.items()},
         day_parts=tuple(day_parts),
         day_glue=tuple(day_glue),
-        weekdays=tuple(weekdays),
+        weekdays=tuple(tuple(forms) for forms in weekdays),
+        today=tuple(joining["today"]),
+        tomorrow=tuple(joining["tomorrow"]),
+        to=tuple(joining["to"]),
+        also=tuple(joining["and"]),
+        after_tomorrow=tuple(joining["after_tomorrow"]),
+        of_month=tuple(joining["of_month"]),
         birth=tuple(birth),
         short_names=tuple(names.get("short") or []),
         name_endings={letter: tuple(those.split()) for letter, those in endings.items()},

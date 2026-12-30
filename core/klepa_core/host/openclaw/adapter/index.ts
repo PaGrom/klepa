@@ -139,7 +139,7 @@ export interface PluginApi {
   registerService(service: Service): void;
   registerTool?(tool: Record<string, unknown>): void; // #789: `answer_now`
   registerAgentToolResultMiddleware?(
-    handler: (event: Record<string, unknown> | undefined, ctx: { sessionKey?: unknown } | undefined) => unknown,
+    handler: (event: Record<string, unknown> | undefined, ctx: { sessionKey?: unknown; runId?: unknown } | undefined) => unknown,
     options: { runtimes: string[] },
   ): void;
   // presses of Core's buttons, by the namespace before the data's first ":" (OpenClaw 2026.10)
@@ -381,9 +381,12 @@ export function toolSignature(
   tool: string,
   params: Record<string, unknown>,
   forwarded = false,
+  step?: number,
 ): string {
-  // a call of a turn whose message was someone else's words says so under the signature (v3 phase 1b-2)
-  const lines = [TOOL_DOMAIN, runId, toolCallId, tool, canonical(params), ...(forwarded ? ["forwarded"] : [])];
+  // a call of a turn whose message was someone else's words says so under the signature (v3 phase 1b-2), and a call of
+  // a look of the rounds, in which of the run's model requests it was written (#638)
+  const more = [...(forwarded ? ["forwarded"] : []), ...(step === undefined ? [] : [`step ${step}`])];
+  const lines = [TOOL_DOMAIN, runId, toolCallId, tool, canonical(params), ...more];
   const signed = lines.join("\n");
   return createHmac("sha256", key).update(signed, "utf8").digest("hex");
 }
@@ -448,8 +451,8 @@ export class CoreLink {
   }
 
   /** The signature Core checks on a call of one of its tools. */
-  signTool(runId: string, toolCallId: string, tool: string, params: Record<string, unknown>, forwarded = false): string {
-    return toolSignature(this.signingKey(), runId, toolCallId, tool, params, forwarded);
+  signTool(runId: string, toolCallId: string, tool: string, params: Record<string, unknown>, forwarded = false, step?: number): string {
+    return toolSignature(this.signingKey(), runId, toolCallId, tool, params, forwarded, step);
   }
 
   /** Send one message and return Core's answer, or throw: unsigned, for another message, or refused. */
@@ -1243,6 +1246,16 @@ function runTools(): Map<string, ReadonlySet<string>> {
   return store[RUN_TOOLS];
 }
 
+const RUN_STEPS = Symbol.for("klepa-adapter.run-steps");
+
+/** Per run whose steps Core wants to know (#638: a look of the rounds), how many model requests its attempt has made:
+ *  Core decides by it which calls were written before a stranger's text was there. */
+function runSteps(): Map<string, number> {
+  const store = globalThis as unknown as Record<symbol, Map<string, number> | undefined>;
+  store[RUN_STEPS] ??= new Map();
+  return store[RUN_STEPS];
+}
+
 // ---- #789: `answer_now`, the model's answer in the same step as its changes --------------------------------------------
 // OpenClaw ends a run without another step of the model, and sends a tool's own reply, when every other call of that
 // step is terminal (`terminate`). Core marks each answer that was done exactly as asked; only then is its call terminal
@@ -1797,6 +1810,7 @@ export function pinnedParams(name: string, params: unknown): Record<string, unkn
 
 // #63: OpenClaw's own web search. Core checks each query before it leaves; what it finds is never stored.
 const WEB_SEARCH = "web_search";
+const FOUND_CHARS = 200_000; // far more than the model is given; a cut one would be read as nothing
 const MAX_RESULTS = 5;
 const FRESHNESS = new Set(["day", "week", "month", "year"]);
 const UNCHECKED = "Klepa could not check this search, so it was not made.";
@@ -1832,6 +1846,27 @@ async function askCore(
   } catch (error) {
     warn(`${kind}: ${why(error)}`);
     return { block: true, blockReason: UNCHECKED };
+  }
+}
+
+/** What a search of a look brought goes to Core before the model reads it (#638): Core holds the look's message against
+ *  it. Without it Core lets nothing out that rests on it. */
+export async function tellFound(
+  link: CoreLink, warn: (reason: string) => void, event: Record<string, unknown> | undefined,
+  ctx: { runId?: unknown } | undefined,
+): Promise<void> {
+  const runId = ctx?.runId;
+  const result = event?.result;
+  if (event?.toolName !== WEB_SEARCH || event.isError === true || typeof runId !== "string") return;
+  if (!runSteps().has(runId) || !isRecord(result) || !Array.isArray(result.content)) return;
+  const found = result.content
+    .map((part: unknown) => (isRecord(part) && typeof part.text === "string" ? part.text : ""))
+    .join("\n");
+  if (found.length > FOUND_CHARS) return warn("web_found: too long");
+  try {
+    await link.send("web_found", { run_id: runId, text: found });
+  } catch (error) {
+    warn(`web_found: ${why(error)}`);
   }
 }
 
@@ -3113,6 +3148,9 @@ export function hookHandlers(
           runTools().set(facts.run_id, new Set(tools));
           runTrouble().delete(facts.run_id); // an earlier attempt's
           if (runTools().size > KEEP_RUNS) runTools().delete(runTools().keys().next().value as string);
+          runSteps().delete(facts.run_id); // each attempt counts anew
+          if (answer.steps === true) runSteps().set(facts.run_id, 0);
+          if (runSteps().size > KEEP_RUNS) runSteps().delete(runSteps().keys().next().value as string);
         }
         // masked when handed over, and again by the model-request guard (#485): masking is idempotent
         return { systemPrompt: masker.mask(answer.instruction), toolsAllow: toolNames(tools) };
@@ -3194,7 +3232,7 @@ export function hookHandlers(
         const callId = text(ctx?.toolCallId ?? event?.toolCallId);
         if (name === WEB_SEARCH) {
           const params = searchParams(event?.params);
-          return askCore(link, warn, name, runId, callId, { query: params.query }, params);
+          return askCore(link, warn, name, runId, callId, { query: params.query, step: runSteps().get(runId) }, params);
         }
         const pinned = pinnedParams(name, event?.params);
         // #627: OpenClaw's index may still hold a line that was to be forgotten; Core knows whose, and until when
@@ -3214,8 +3252,10 @@ export function hookHandlers(
       delete params._klepa;
       try {
         const forwarded = forwardedRuns().has(runId);
-        const sig = link.signTool(runId, toolCallId, name.slice(TOOL_PREFIX.length), params, forwarded);
-        const stamp = { run_id: runId, tool_call_id: toolCallId, sig, ...(forwarded ? { forwarded: true } : {}) };
+        const step = runSteps().get(runId);
+        const sig = link.signTool(runId, toolCallId, name.slice(TOOL_PREFIX.length), params, forwarded, step);
+        const more = { ...(forwarded ? { forwarded: true } : {}), ...(step === undefined ? {} : { step }) };
+        const stamp = { run_id: runId, tool_call_id: toolCallId, sig, ...more };
         return { params: { ...params, _klepa: stamp } };
       } catch (error) {
         warn(`tool call: ${why(error)}`);
@@ -3373,6 +3413,8 @@ export function hookHandlers(
       const run = text(ctx?.runId);
       if (run !== undefined) witness.mark(run);
       else for (const key of [text(ctx?.sessionId), text(ctx?.sessionKey)]) if (key !== undefined) witness.mark(key);
+      const steps = run === undefined || event?.requestKind !== "turn" ? undefined : runSteps().get(run);
+      if (run !== undefined && steps !== undefined) runSteps().set(run, steps + 1);
       if (!masker.hasTable()) throw new Error("no mask table from Core yet");
       const payload = event?.payload;
       const allowed = run === undefined ? undefined : runTools().get(run);
@@ -3728,7 +3770,13 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
     if (typeof api.registerTool !== "function" || typeof api.registerAgentToolResultMiddleware !== "function") {
       throw new Error("no such registration");
     }
-    api.registerAgentToolResultMiddleware(toolResult, { runtimes: ["openclaw"] });
+    api.registerAgentToolResultMiddleware(
+      (event, ctx) =>
+        event?.toolName === WEB_SEARCH
+          ? tellFound(link, warn, event, ctx).then(() => toolResult(event, ctx))
+          : toolResult(event, ctx),
+      { runtimes: ["openclaw"] },
+    );
     api.registerTool({
       ...ANSWER_NOW_TOOL,
       canDeliverSourceReply: true,

@@ -37,7 +37,7 @@ from .gatekeeper.outbox import Outbox
 from .host import arrange
 from .host.agents import Agents
 from .host.sessions import RESTORE_MARK
-from .knowledge import newer_value
+from .knowledge import MANY_HABITS, newer_value
 from .locale import Locale
 from .matters import moment
 from .merge import resolve
@@ -286,7 +286,8 @@ def _apply(conn: sqlite3.Connection, entry: dict[str, Any]) -> str:
         changed = conn.execute(
             "UPDATE habit SET status = ? WHERE id = ?", ("hidden" if hide else "active", int(ident))
         ).rowcount
-        if not changed and hide and entry.get("detail"):  # #161: a newer version was hidden; so is the snapshot's
+        # #161: a newer version was hidden; so is the snapshot's. A wish for the summary has no versions (#1209)
+        if not changed and hide and entry.get("detail") and entry["detail"] not in MANY_HABITS:
             changed = conn.execute(
                 "UPDATE habit SET status = 'hidden' WHERE person_id = ? AND kind = ? AND superseded_by IS NULL",
                 (entry["person_id"], entry["detail"]),
