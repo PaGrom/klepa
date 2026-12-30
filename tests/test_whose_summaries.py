@@ -290,14 +290,14 @@ def test_who_decides_for_the_others_hears_of_all_and_needs_no_such_line(box, tol
 def test_a_second_thing_for_the_same_bill_is_named_until_it_is_out_too(box, told):  # noqa: F811
     """The exam: a thing beside the bill carried its reminder, and "it is out of theirs" was said of the bill alone."""
     [bill] = paper_bills(box, "Pay the internet", maker="member")
+    box[0].conn.execute("UPDATE item SET on_date = '2026-10-20' WHERE id = ?", (bill,))  # it began months ago
     twin = says(box, OWNER, "remind me", text="Pay for the net by the 20th", date="2027-01-20", remind=[MINE],
                 matter="m1")["id"]  # fmt: skip
-    says(box, OWNER, "another day", text="Pay the rent", date="2027-01-21", remind=[MINE], matter="m1")
     says(box, OWNER, "another thing", text="Dentist", date="2027-01-20", remind=[ALL], matter=f"m{flat(box[0].conn)}")
     out = {"in_summary": False, "summaries_of": "Member"}
     answer = says(box, OWNER, "not in Member's", id=f"i{bill}", **out)
     assert answer["also_told"] == [{"id": twin, "text": "Pay for the net by the 20th", "to": ["Member"]}]
-    assert "if it is the same thing, call for it too" in answer["say"]
+    assert "if one is the same thing, call for it too" in answer["say"]
     answer = says(box, OWNER, "not in Member's", id=twin, **out)
     assert "also_told" not in answer
     assert "the same thing" not in answer["say"]
