@@ -1314,8 +1314,10 @@ a newer release (the installer design, section 6).
   and the owner is told so.
 - **The report.** The upgrade tells the owner the outcome with the service bot's `sendMessage`, as the watchdog does,
   because Core is stopped or restarting meanwhile. The chat comes from the brief. The steps go to `logs/upgrade.log`.
-- **When Telegram does not take the report (#841).** The upgrade keeps it in `data_dir/upgrade_news.json`, readable by
-  the user only. Core looks for it every 30 seconds (`upgrade_job.News`), puts it into the service bot's outbox, which
+  That it is done is Core's to say, for Core runs by then and adds what is new (#1148, below); the upgrade says it
+  itself only when it cannot leave it to Core.
+- **What Core says for it (#841).** A report that Core is to say, or that Telegram did not take, is kept in
+  `data_dir/upgrade_news.json`, readable by the user only. Core looks for it every 5 seconds (`upgrade_job.News`), puts it into the service bot's outbox, which
   tries until Telegram takes it, and removes the file. It waits while an upgrade runs, since a rollback would put the
   outbox back too, and while the owner has no chat with the bot. A report that is true no more is dropped: another
   version runs by now, or it is a week old. `upgrade_stuck` is kept as `upgrade_rolled_back`, for Core can only say it
@@ -1323,16 +1325,44 @@ a newer release (the installer design, section 6).
 
 ```mermaid
 flowchart TD
-    E[the upgrade ends] --> P{Klepa is paused?}
-    P -->|yes: the text names Resume| F
+    E[the upgrade ends] --> P{it is done?}
+    P -->|yes: Core adds what is new,<br/>or, while Klepa is paused, the Resume button| F
+    P -.->|yes, but it cannot be kept for Core| S
     P -->|no| S{sendMessage works?}
     S -->|yes| D[told; an older kept report goes]
     S -->|no| F[upgrade_news.json]
     F --> C{Core runs, no upgrade does,<br/>the owner's chat is known}
     C -->|not yet| C
     C -->|yes| T{still true, and younger than a week?}
-    T -->|yes| O[service bot's outbox, once]
+    T -->|yes| N{it is done, and not paused?}
+    N -->|no| O[service bot's outbox, once]
+    N -->|yes| W[what is new, below] --> O
     T -->|no| X[dropped]
+```
+- **What is new (#1148).** Code: `whatsnew.py`, the unit in `host/reader.py`, `write_news` in `host/tools.py`; tables
+  `news_told` and `news_unit` (schema 72). The author of a change that a family notices writes one English sentence into
+  `core/klepa_core/news/<number of the pull request>.toml`; with `needs = "<module>"` it counts only where somebody has that
+  module. New is what ships and is not in `news_told`; the migration put in all that shipped with it, so a new install
+  begins with nothing new, and a rollback takes the marks back with the database.
+  - Core gives the 12 newest lines, and nothing of the family, to the owner's reader: one turn with `# Klepa's news` and
+    the one tool `write_news`. It picks one to three and says them in the family's language, or says that none is worth a
+    message. Core refuses ids it did not list, a digit that no told line holds, and whatever Telegram would make a link, a
+    mention, a command or a phone number of.
+  - There is one message, never a second one. It waits for the words at most 3 minutes from the upgrade's end. At once and
+    without them it goes when nothing is new, no reader runs, the usage limit is used up, or the turn failed; so does the
+    one that says Klepa is still paused.
+  - With the words, or with "nothing worth it", every line that ships is marked in the message's own transaction. Without
+    them the lines stay new for the next upgrade.
+
+```mermaid
+flowchart TD
+    K["upgrade_news.json: it is done"] --> L{"lines not in news_told<br/>that this family has?"}
+    L -->|none| P["the plain sentence, at once;<br/>all lines marked"]
+    L -->|"some, but Klepa is paused, no reader runs,<br/>the limit is used up, or it is 3 minutes late"| Q["the plain sentence, at once;<br/>the lines stay new"]
+    L -->|some| U["news_unit queued:<br/>the owner's reader, write_news"]
+    U -->|"failed, or 3 minutes over"| Q
+    U -->|"nothing worth it"| P
+    U -->|written| M["one message: the plain sentence<br/>and Klepa's words; all lines marked"]
 ```
 - **Pruning.** Only the old and the new venv are kept, and the last two copies aside. In the unnamed install's root,
   `PROGRAMS_HOME`, nothing but `venv` and `venv-<d>.<d>.<d>` is touched. Instance names have no dots, so an
@@ -1383,7 +1413,8 @@ sequenceDiagram
     L->>C: start
     C-->>U: brief: core_version X, beat, host RUNNING
     alt gate passed within 10 min
-        U->>O: upgrade_done (upgrade_done_paused while Klepa is paused)
+        U->>C: upgrade_news.json: upgrade_done (upgrade_done_paused while Klepa is paused)
+        C->>O: it is done, with what is new
         U->>U: prune old venvs, copies and gateway runtimes
     else no gate
         U->>L: bootout, copies back, old venv: [host install], service install
@@ -2877,7 +2908,8 @@ sequenceDiagram
 Code: `klepa_core/host/jobs.py` (`JobLauncher`), `turns.py` (`job_person`), `sessions.py` (`delete_jobs`). A page's
 reading, a record's extraction, its filing (bills PR 2a, Filing documents below), a week or month summary and a morning's
 bill nudge (bills PR 2b, Bill nudges below) are the reader's units, and so is a look through a member's notes for
-forgotten things (#627, Forgetting a thing below), a member's day (#1031, Each member's own memory above) and the small steps of the rounds (#638, The rounds below). They are queued, issued one at a time, and given an
+forgotten things (#627, Forgetting a thing below), a member's day (#1031, Each member's own memory above) and the small steps of the rounds (#638, The rounds below), and what is new after an upgrade (#1148, Upgrade above), which
+goes right after a summary and a nudge, before any page. They are queued, issued one at a time, and given an
 instruction and tools of their own:
 
 - **The launch.** The reader issues the unit's message (kind `reading`) to the reader peer of its space. Core then
@@ -3613,6 +3645,7 @@ sequenceDiagram
   - **What Core itself puts into the turn says it too** (#752). A paper sent again comes with its text, and behind the files of that message one mark, `paid or done already`, names for each record what is paid, done and still open, as `get` does, with the same rule; the names of things stand in quotes there, for a mark is Core's voice and a name is not. `klepa__view_page` has the same beside the picture, for the just-sent list (#718) sends the model there when a photo has no text yet. A reading, an extraction or an arranging in the background gets the page as it is.
   - The written summaries and the bill messages read open items alone and need none of it. Code: `settled_*` in `klepa_core/periods.py`.
 - `klepa__ask_payment` and `klepa__say_filed` (bills PR 2a): a record's filing turn alone, with `matters`, `matter`, `plan` and `done`: one question about a payment the record shows, and the turn's own line of what it filed. Below under Filing documents.
+- `klepa__write_news` (#1148): the turn after an upgrade alone, and its only tool: what is new in Klepa's words, and the ids of the lines it told of. Above under Upgrade.
 - `klepa__write_nudge` (bills PR 2b): a morning's bill nudge's turn alone, and its only tool: the message, with every listed bill's id once. Below under Bill nudges.
 - `klepa__link_text` (#737): the only tool of a run that reads a page behind a link, and of nobody else. Below under Links.
 - `klepa__drop_note_lines` (#627): a look's turn alone, and its only tool: the lines of a member's notes that state a forgotten thing. Below under Forgetting a thing.
@@ -3643,7 +3676,7 @@ A tool acts for the person whose message the turn answers, over the shared space
 
 ## Web search
 
-Code: `klepa_core/host/websearch.py`, `_web_search` in `klepa_core/host/adapter.py` and in `klepa_core/host/reference.py`, `askCore` and `withoutResult` in the adapter plugin (#63). The commands: [setup](setup.md#web-search).
+Code: `klepa_core/host/websearch.py`, `_web_search` in `klepa_core/host/adapter.py` and in `klepa_core/host/reference.py`, `askCore` and `withoutResult` in the adapter plugin (#63). Setting it up from the chat: `klepa_core/searchsetup.py` (#1238). The commands: [setup](setup.md#web-search).
 
 Klepa can look things up on the internet: weather, prices, opening hours. It is off until the owner names the people who have it and stores the search provider's key. The search is OpenClaw's own `web_search`, with one provider, Brave, through OpenClaw's official plugin, pinned in Core's lockfile to OpenClaw's own version.
 
@@ -3685,10 +3718,56 @@ sequenceDiagram
 
 - **Only what Core said yes to.** The options a search may carry are the count (5 at most), a country and a language of two letters, and a freshness of a day, week, month or year. The plugin clears every other one: free text in it would pass Core's check. No answer from Core within five seconds is a no.
 - **What is kept.** The results go to the model in that turn alone. OpenClaw stores the tool's name in their place, so the next turn searches again, and no outside text stays in the member's session, its memory or its files; OpenClaw's own cache of results is off. The model's answer is kept, as any answer is. `core.db` keeps each query with its person for 30 days (`web_search_log`, schema 51), a refused one without its words, and that there was one for 32, since the month is counted from this log; a person's last search stays, without its words, while the session it was made in lives (#802); `klepa web-search status` shows counts, never queries.
-- **The key** is a 0600 file, `keys/brave.key`. OpenClaw's config refers to it by path. With people named and no key, search is off, everything else runs, and the owner is told (`web_search_no_key`).
+- **The key** is a 0600 file, `keys/brave.key`. OpenClaw's config refers to it by path; its hash is in the digest that says whether a running gateway is still the right one (`host/gateway.py`), as the gateway reads it once. With people named and no key, search is off, everything else runs, and the owner is told (`web_search_no_key`).
 - **No other way to the web.** With search off OpenClaw's `tools.web.search.enabled` is false, with it on the provider is pinned, and ChatGPT's hosted search is off either way: otherwise the model's provider could run a search of its own, past the plugin (#617). OpenClaw's `web_fetch` stays off, so no page is opened.
 
 What this does not stop is in the [security model](#security-model).
+
+### Set up in the service chat
+
+The card is behind Modules in the owner's [service chat](#service-bot-and-health), or comes when the owner asks Klepa for it (`modules_card`, which only sends the card). Presses are `search:<card, connect, on:<person>, off:<person>>`; every answer has the state of each person and fresh buttons.
+
+```mermaid
+sequenceDiagram
+    participant O as Owner
+    participant T as Telegram and OpenClaw
+    participant C as Core (searchsetup.py)
+    participant B as Brave
+    participant G as Gateway
+    O->>C: Connect
+    C->>O: how to get a key, waits three hours
+    O->>T: the key, alone in a message
+    T->>C: the dispatch, before the journal and any model
+    C->>T: delete the message, clear it from the cache
+    C->>B: one search with the key
+    alt 200
+        C->>C: keys/brave.key, 0600
+        C->>O: it works, a button for each person
+        O->>C: Turn on
+        C->>C: [web_search] people in the config
+        Note over C: 30 s after the last press, when nobody talks
+        C->>G: Core starts again, and the gateway with it
+        C->>O: web search is on, and for whom
+    else anything else
+        C->>O: what Brave said of it, waits three hours anew
+    end
+```
+
+- **What a message is.** A key has 20 to 200 letters, digits, `-` and `_`, a letter and a digit among them; a command never holds one. In the service chat, the System tab or a service bot of its own:
+
+| Text | While a key is waited for | Else |
+|---|---|---|
+| a key alone | taken, deleted, tried | deleted and not used: it may be another service's, and trying it would send it to Brave |
+| a key among other words | deleted, "only the key, please" | the same |
+| the cancel word | the wait ends, a key being tried is not stored | as ever |
+| anything else, a file too | stays; the answer says what is waited for | as ever |
+
+  In the owner's own chat one thing is taken, at any time: a text that is nothing but a key with Brave's own beginning (`BSA`, `bsk_`). It is deleted, not used, and Core says where to send it. Where Telegram gives the bot no tabs, that chat is the service chat too: while a key is waited for, one of Brave's form is taken there, also among other words, and the cancel word; an account's number is not, whatever it looks like. A member's chat is not touched.
+- **As with a [linked password](#modules)**, Core claims the message at the dispatch, notes its number in `module_secret_message`, and the plugin clears it from OpenClaw's message cache. With Core down the plugin holds a key back, for `_waits()` names the wait (`form: "key"`, with the System tab's id); it asks every wait of a chat, for a password may be waited for beside it. The same limits hold: bytes may stay in free pages of OpenClaw's database for a while; a message edited into a key is not seen; of several sent in one go only the last is deleted. While Core is down and no key is waited for, one lies in the spool until Core is back, and is deleted then; it stays in OpenClaw's own message cache, as a spooled password does. A Core killed in the second before the deletion leaves the message in the chat, and asks for the key again at its start.
+- **Trying it.** Core asks Brave itself, since the gateway learns of a key only at its start. 422: the key is unknown. 401, 402, 403: it may not search (paused, expired, no plan, no credit). Anything else, or no answer in 20 seconds: it could not be tried. Only the status is logged. A bad new key never replaces a good old one.
+- **The marks** are in `alert_state`, so they outlive a restart: `web_search_key_asked` (since when one is waited for), `web_search_key_trying` (a Core that starts with it asks for the key again), `web_search_tell` (say once that search is on). A restore's hold deletes all three.
+- **The restart** is due when the config names somebody the gateway was not started with, or the key changed while somebody has search. That is worked out at a press or a key, never by a timer or at a start, so a config edited by hand restarts nothing and no start asks for another. It waits for 30 calm seconds, for a key being tried, for an upgrade, and until no person's turn runs or waits; after ten minutes a message without an answer holds it no longer, for a file may wait a day to be read, but a turn that runs does. With the gateway down it waits for no turn. Off counts at once: the adapter and the rounds share one set of the people who may search. On again for somebody the gateway was started with needs no restart either.
+- **Who has no search** is told so in one sentence of their turn's instruction, and that the owner can turn it on. The [budget](#modules) counts who will have it after the restart.
 
 ## Links
 
@@ -5175,13 +5254,28 @@ sequenceDiagram
 
 Code: `klepa_core/week.py`, the summary turn in `klepa_core/host/reader.py`, `write_week`, `week` and `week_summary` in `klepa_core/host/tools.py`; designs `2026-12-06-klepa-stage4b-this-week-design.md` and `2026-12-21-klepa-bills-and-summaries-design.md` §5.3 (bills PR 3, #585, #598); spec 6.3.
 
-- **What a summary holds** for a person: what awaits them, built from the items they see (`matters.item_visible`: the family's, their own, a household bill), open, in an open thing or none, and not kept out (`item.in_summary`, schema 50: `plan` takes `in_summary: false` for "not in the summaries", and the item's reminders still come; only on a person's word, which the tool did not say before #1209, so lone reminders were made with it off, unasked: schema 70 puts the open ones of one time and with a day back). Never a reminder, never a reminder's time but as the time of a frequent thing that has none of its own (below), never a date fact on its own: what happens is an item. By kind:
+- **What a summary holds** for a person: what awaits them, built from the items they see (`matters.item_visible`: the family's, their own, a household bill), open, in an open thing or none, and not kept out (`item.in_summary`, schema 50: `plan` takes `in_summary: false` for "not in the summaries", for one member or for all (below), and the item's reminders still come; only on a person's word, which the tool did not say before #1209, so lone reminders were made with it off, unasked: schema 70 puts the open ones of one time and with a day back). Never a reminder, never a reminder's time but as the time of a frequent thing that has none of its own (below), never a date fact on its own: what happens is an item. By kind:
   - **often** (`f<item>`): a rule more often than weekly (daily, every 1–6 days, weekly on two days or more) is one line at the top, with its times (those of its active reminders of the day itself, a course's five a day; its own alone when none of them comes at it, for they come ahead of it then) and its last day ("every day until 14.01"), only while one of its days in the period is still to come and not done. The writer is told how often it comes and when (#1209: "several times a week" told nobody anything): `every 3 days | this week: Monday 2026-12-28, Thursday 2026-12-31, Sunday 2027-01-03`; nothing of days for one of all seven; in a month the next day alone, or the day it begins. In a month every weekly rule is one too, so a gym day is one line and not four or five (#608); a weekly line names its weekdays ("Regularly: protein shake — monday 16:30"), and the week keeps a one-day weekly item by its day;
   - **taken off** (#781, `week.taken_off`): a to-do of every day or week whose reminders were all taken off (every one `cancelled`; one that came its last time is `done`, and its thing stays listed) is in no week, month or summary until one is set again; `klepa__matters` still shows it, with `off` and no `next`, so it can be found, brought back or dropped. A thing that comes less often stays (a payment is due all the same), and so do a bill, an event that is no to-do, and what never had a reminder;
   - **event** (`e<item>@<day>`): each occurrence in the period not marked done, at the item's own time; a one-off span (a trip, `end_date` after its day) that overlaps the period once, on its first day in it, with its end (`trip — 15.01`);
   - **due** (`d<item>@<day>`): each occurrence of what must be done by a day, never with a time; a nudged bill by its open periods instead (`p<row>`, the period's label in the text). So is a **task of one time with a day** ("remind me on the 28th to buy the syrup", #1209), without its reminder's time;
   - **left** (`l<item>@<day>`, `lp<row>`): a to-do or due item whose latest occurrence in the 14 days before is not done, that one once (a newer time lapses an older); a nudged bill's every earlier unpaid period, with no cut (it reminds until paid);
   - **open** (`o<item>`): a to-do with no day, or a task without a day or one that repeats; one of one time whose day is past, once it is no more left over.
+- **Whose summaries** tell a thing (#1241, `whose_summaries.py`; the owner: a bill that one of them pays need not stand in the other's week, and it stays the family's). `item.in_summary` holds for everybody; a row of `item_summary` (schema 71: item, person, told or not, by whose word) is a word about one member and counts before it. Only the week's and the month's summary ask it, with the days of papers they are given: a question, the thing's papers, its reminders, its morning line and the rounds go on as they are. In `plan` it is `in_summary` with `summaries_of`: me (when left out), a member, or all.
+  - **Whose word counts.** A member decides for themself, always, and that counts before anybody else's word, said before or after. For the others decides the one whom the thing is on (`on_whom`): a bill's morning line asks them, or its reminders are for them alone, also those that came already (of a thing that repeats, those that still come); with no reminder who planned it, and for a paper's repeating bill the owner. Of a thing that reminds several, nobody. Who makes a new thing says it for all in that call. What a call may not change stays as it is, and the answer names whom it changed nothing for: only they can say so, by asking. To one who decides for nobody else it says so of every other, however it stands with them, else the note would tell what those chose. A word of theirs about themself is answered with their own summaries alone and "nothing is changed in anybody else's": a list with one name read as if the others were out of it. A bill may lie there twice, once as a thing that only carries a reminder: so a word that takes one out names in `also_told` what else of the same matter those summaries still tell, of the others' only what the speaker decides. A word about all takes back the speaker's own earlier ones, never another member's word about themself.
+  - **What is shown.** `klepa__matters` gives `in_summary: false` to the member whose summaries leave it out, with `kept_out_by` when it was another's word; to the one who decides, `not_in_summaries_of`. One member's own choice is shown to nobody who could not change it. No message goes to a member whose summaries a thing was taken out of: they see it when they ask, and a word brings it back.
+  - **A later paper** that moves the thing leaves the choice. One that makes a new item to be paid in the same matter takes it over from the last one there of the same words without figures and names of months ("Internet (December)", "Internet, 01/2027"), also when that one is done or dropped; so does one a person splits off, who then hears whose summaries leave it out; making such a one decides for nobody else, unless it is on who makes it. Other words take nothing over: better told once too often than hidden unasked. A filing itself says nothing of summaries, and a turn that read a mail takes nothing out.
+
+```mermaid
+flowchart TD
+    W["in_summary, summaries_of"] --> M{"about whom?"}
+    M -->|"themself"| O["their own word:<br/>counts before any other"]
+    M -->|"another, or all"| D{"is the thing on the speaker,<br/>or made in this call?"}
+    D -->|no| N["nothing changed for the other:<br/>only they can say so"]
+    D -->|yes| T{"has the other a word<br/>of their own?"}
+    T -->|yes| N
+    T -->|no| C["changed"]
+```
 - **When:** a daily job at 09:00 (`week_summary`). On the 1st the month (`period = 'month'`, the 1st to its last day); a Mac asleep on the 1st catches it up on the 2nd or the 3rd, once, and the text says it is late. A week due the same morning as a late month is not queued beside it: one message. On a Monday that is not the 1st, the week, Monday to Sunday; a Monday the 1st gets the month alone. One row per person, period and start (`UNIQUE(person_id, period, week_start)`), unless the person's mode is `off`; when the person themself chose `skip_empty`, a summary of nothing but open to-dos is kept as `dropped` (`error = 'empty'`), so a catch-up day does not queue it again; for who chose nothing a turn is made all the same, for it may know of guests or a holiday. The mode is the person's choice (`week_pref`), else `[reminders] week_summary_when_empty` (default false: `skip_empty`).
 - **Weight** (#1209: the owner read a list of reminders, not a summary). Core gives each thing one when the summary is queued, from fields alone and never from words, and keeps it in `week_summary.items`:
 
@@ -6012,7 +6106,7 @@ flowchart LR
   - S48 and the forum's example #77177 (3) (the album's PDF, the order fixed in words into version 2, a trip's album with no PDF, two people's drafts, S37): `tests/test_drafts.py` and, through the real gateway, `tests/test_gateway_live.py`.
   - In `tests/test_gateway_live.py`: make_pdf's list of pages through the real gateway, signed by the plugin, and the PDF in that order after the model's answer; `not_a_document` through the real gateway.
 - **The adapter plugin.** `tests/adapter/` runs Node's own test runner on the plugin, and `tsc` checks its types. `tests/test_adapter_plugin.py` runs the real plugin under Node against Core's adapter server.
-- **Web search** (#63): `tests/test_websearch.py` (what a query may say, the limits, the log), `tests/test_websearch_command.py`, the adapter's tests on both sides, and `tests/test_websearch_live.py` through the real gateway with a key that is none: what Brave is sent (a stand-in for it on this Mac), what is stored, that nothing else is asked for, and that the tool's description keeps within its share of the prompt's budget.
+- **Web search** (#63): `tests/test_searchsetup.py` (setting it up in the chat, #1238: what is taken for a key, both chats, Brave's answers, the restart), `tests/test_websearch.py` (what a query may say, the limits, the log), `tests/test_websearch_command.py`, the adapter's tests on both sides, and `tests/test_websearch_live.py` through the real gateway with a key that is none: what Brave is sent (a stand-in for it on this Mac), what is stored, that nothing else is asked for, that a key sent in the System tab is in no model's request, no file and no row but its own, and that the tool's description keeps within its share of the prompt's budget.
 - **The real gateway** (`tests/test_gateway_live.py`). These tests run only where `KLEPA_TEST_RUNTIME` names an installed runtime, with `-n 0` or up to `-n 4`, on a launchd agent of their own or on one the last test left:
   - the start gate and an answer of the model (a scripted one, reached through the egress proxy) through the real OpenClaw, with Core's instruction in the system prompt;
   - the model's answer comes as a reply to the person's message;

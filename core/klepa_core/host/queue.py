@@ -151,6 +151,7 @@ class HostQueue:
         self.knowledge: Knowledge | None = None  # stage 3a: what a person's turn is given goes into its log
         self.week_text: Callable[[int], str] | None = None  # stage 4b part 3: a Monday summary's message
         self.nudge_text: Callable[[int], str] | None = None  # bills PR 2b: a morning's bill nudge's message
+        self.news_text: Callable[[int], str] | None = None  # #1148: what is new after an upgrade
         self.forget_text: Callable[[int], str] | None = None  # #627: a look through a member's notes
         self.day_text: Callable[[int], str] | None = None  # #1031: a member's own sentences of a day
         self.filing_text: Callable[[int], str] | None = None  # bills PR 2a: a record's filing's message
@@ -280,6 +281,12 @@ class HostQueue:
         """A morning's bill nudge's message (bills PR 2b): a background turn of the person's reader peer."""
         message = self._background(peer)
         self.conn.execute("UPDATE bill_nudge SET host_message_id=? WHERE id=?", (message, nudge_id))
+        return message
+
+    def add_news(self, unit: int, peer: int) -> int:
+        """What is new after an upgrade (#1148): a background turn of the owner's reader peer."""
+        message = self._background(peer)
+        self.conn.execute("UPDATE news_unit SET host_message_id=? WHERE id=?", (message, unit))
         return message
 
     def add_forget(self, look_id: int, peer: int) -> int:
@@ -691,6 +698,11 @@ class HostQueue:
         ).fetchone()
         if nudge is not None and self.nudge_text is not None:
             return self.nudge_text(int(nudge["id"]))
+        news = self.conn.execute(  # #1148: or what is new after an upgrade
+            "SELECT id FROM news_unit WHERE host_message_id=?", (host_message_id,)
+        ).fetchone()
+        if news is not None and self.news_text is not None:
+            return self.news_text(int(news["id"]))
         look = self.conn.execute(  # #627: or a look through a member's notes
             "SELECT id FROM note_look WHERE host_message_id=?", (host_message_id,)
         ).fetchone()

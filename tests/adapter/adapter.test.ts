@@ -4905,6 +4905,66 @@ test("the plugin holds back what Core would claim, and spools the rest", async (
   rmSync(dir, { recursive: true });
 });
 
+const BRAVE = { chat: 222222, pattern: "(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{20,200}", form: "key", thread: 77 };
+const MADE_UP = "BSAmade-up_key0123456789abcdef"; // nobody's
+
+/** The owner is asked for web search's key, and for a password in the same chat too with `beside`. */
+function keyWaits(beside: boolean, more: Record<string, unknown> = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  const key = { since: now - 60, asked: now - 60, until: now + 1800, late: now + 88_200, ...BRAVE, ...more };
+  return { ...chatWaits(), chats: [...(beside ? chatWaits().chats : []), key] };
+}
+
+test("web search's key is held back in the System tab, whatever stands beside it (#1238)", async () => {
+  for (const beside of [false, true]) {
+    const dir = spoolDir();
+    await waiting(dir, keyWaits(beside), async ({ hooks, say, spooled }) => {
+      const tab = (content: string, thread = "77", id = String(Math.floor(Math.random() * 1e9))) =>
+        hooks.before_dispatch(
+          { messageId: id, senderId: "222222", sessionKey: `agent:main:telegram:direct:222222:thread:222222:${thread}`, content, timestamp: Date.now() },
+          { conversationId: `222222:topic:${thread}` },
+        );
+      for (const text of [MADE_UP, `the key: ${MADE_UP}`, `\u{200b}${MADE_UP}`, "some0other1service2token3abcd"]) assert.equal((await tab(text))?.handled, true, text);
+      assert.equal((await say(MADE_UP))?.handled, true); // in their own chat too: Core would delete it there
+      assert.equal(spooled(), 0);
+      const others = [`/start ${MADE_UP}`, "where do I click?"];
+      for (const text of others) assert.equal(await tab(text), undefined, text);
+      const theirs = beside ? [] : ["some0other1service2token3abcd is it", `see ${MADE_UP}?`]; // a password's own wait is wider
+      for (const text of theirs) assert.equal(await say(text), undefined, text);
+      assert.equal(await say(MADE_UP, "111111"), undefined);
+      assert.equal(spooled(), others.length + theirs.length + 1);
+      assert.equal((await say("abcd efgh"))?.handled, beside ? true : undefined);
+    });
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("without tabs a key of Brave's form is held back in the one chat, among other words too", async () => {
+  const dir = spoolDir();
+  await waiting(dir, keyWaits(false, { thread: null, everywhere: true }), async ({ say, spooled }) => {
+    for (const text of [MADE_UP, `some0other1service2token3abcd and ${MADE_UP}`]) assert.equal((await say(text))?.handled, true, text);
+    assert.equal(spooled(), 0);
+    for (const text of ["some0other1service2token3abcd", "where do I click?"]) assert.equal(await say(text), undefined, text);
+  });
+  rmSync(dir, { recursive: true });
+});
+
+test("while web search's key is waited for a picture goes on as ever", async () => {
+  const dir = spoolDir();
+  const folder = join(spoolDir(), "inbound");
+  mkdirSync(folder);
+  await waiting(dir, keyWaits(false), async ({ hooks, spooled }) => {
+    const { path, sent } = withFile(hooks, folder);
+    assert.deepEqual(await sent, { handled: true });
+    assert.ok(existsSync(path));
+    assert.equal(spooled(), 1);
+    const named = withFile(hooks, folder, "document", { content: MADE_UP });
+    assert.deepEqual(await named.sent, { handled: true, text: "SEND AGAIN" });
+    assert.ok(!existsSync(named.path));
+  });
+  rmSync(dir, { recursive: true });
+});
+
 test("in the day after a wait only what holds a whole secret is held back, and then nothing", async () => {
   const dir = spoolDir();
   const now = Math.floor(Date.now() / 1000);

@@ -181,17 +181,22 @@ flowchart TD
 
 ## Web search
 
-Klepa can look things up on the internet for the people you choose. It is off until you turn it on, at the Mac:
+Klepa can look things up on the internet for the people you choose. It is off until you turn it on.
 
-1. Make an account at [Brave Search API](https://brave.com/search/api/) and create a key. Set a monthly spending limit
-   there: it is the one that holds for money. Klepa herself stops at 1000 searches of the household in any 31 days
-   (`[web_search] month` in the config), and at 100 a day for one person.
-2. Store the key. It is not shown as you paste it; never send it in a chat.
+In the service chat press **Modules**, then **About: Web search**, then **Connect**. Klepa says there where to get a key
+from [Brave Search API](https://brave.com/search/api/) and waits three hours for it. Send it alone in a message: Klepa
+takes it out of the chat, tries it with one search, and shows a button for each person. After the first **Turn on** she
+restarts by herself, when she is talking to nobody, and writes when search is there. No model sees the key, but it passes
+through Telegram's servers. The same card turns search off, which counts at once, and takes a new key.
+
+If the key is not to pass through Telegram, do it at the Mac:
+
+1. Store the key. It is not shown as you paste it, and this way nobody tries whether it works.
 
    ```bash
    klepa web-search key --config PATH
    ```
-3. Turn search on for a person, by their `person_id` in the config, and restart Klepa.
+2. Turn search on for a person, by their `person_id` in the config, and restart Klepa.
 
    ```bash
    klepa web-search on --person ID --config PATH
@@ -199,6 +204,9 @@ Klepa can look things up on the internet for the people you choose. It is off un
    ```bash
    klepa service restart --config PATH
    ```
+
+Set a monthly spending limit at Brave: it is the one that holds for money. Klepa herself stops at 1000 searches of the
+household in any 31 days (`[web_search] month` in the config), and at 100 a day for one person.
 
 `klepa web-search status` says who has it, how many searches they made today, and how much of the month is used;
 `klepa web-search off --person ID` turns it off. A query goes to Brave with your Mac's address. Klepa refuses one with a Telegram id, username or last name

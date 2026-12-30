@@ -355,6 +355,8 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
     first = 1_000_000_000 + int(time.time()) % 1_000_000_000  # nobody the gateway has met
     ids = (first, first + 1)
     telegram, service = ExamTelegram(TEST_TOKEN), ExamTelegram(SERVICE_TOKEN, "klepa_service_test_bot")
+    # with one name for both the model took the writer for somebody else (#1252)
+    telegram.names = service.names = dict(zip(ids, PEOPLE.get(language, PEOPLE["en"]), strict=True))
     telegram.has_topics_enabled = True
     probed: list[str | None] = []
     failed: list[str] = []

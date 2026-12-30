@@ -74,7 +74,7 @@ def near(
     """The things of the next days, each once at its next time; what is left over and the open to-dos after them."""
     found: dict[int, Near] = {}
     unsaid = own.unsaid(person) if unsaid is None else unsaid
-    for one in week.items(person, today, today + timedelta(days=days), left=True, month=True):
+    for one in week.items(person, today, today + timedelta(days=days), left=True, month=True, for_all=True):
         row = _row_of(own.conn, one.id)
         if row is None or int(row["id"]) in found or (seen := own.item(person, row, unsaid)) is None:
             continue

@@ -39,6 +39,7 @@ from ..servicebot import (
     MODULE_PAGE,
     MODULES_ACTION,
     OWN_ACTION,
+    SEARCH_ACTION,
     Rows,
     ServiceBot,
 )
@@ -199,7 +200,7 @@ class ModuleDesk:
         self.events = events
         self.lister = lister
         self.clock = clock
-        self.searchers: tuple[str, ...] = cfg.searchers
+        self.searchers: Collection[str] = cfg.searchers  # who will have web search too, once Core started again
         self.names = {member.person_id: member.name for member in cfg.members}
         self.requests = store.root / REQUESTS
         # the hub stops what runs of a module, for one person or for all, before its files go
@@ -539,6 +540,10 @@ class ModuleDesk:
             title = self._say(f"module_{one}_button")
             parts.append((title, self._say(f"module_does_{one}"), self._on_for(self._have(one))))
             actions.append((title, f"{OWN_ACTION}{one}"))
+        if self.bot.on_search is not None:
+            title = self._say("module_web_search_title")
+            parts.append((title, self._say("module_does_web_search"), self._on_for(self.searchers)))
+            actions.append((title, f"{SEARCH_ACTION}card"))
         rows = [[(self._say("module_list_more_button", title=title), action)] for title, action in actions]
         rows += [
             [(self._say("module_list_add_button", title=bundle.title), f"{MODULES_ACTION}{ADD}{bundle.id}")]
@@ -680,11 +685,17 @@ class ModuleDesk:
 
     async def _asked(self, person_id: str, chat_id: int, row_id: int, attempt: str, args: dict[str, Any]) -> Said:
         which = str(args["which"])
-        if which != "all" and which not in self._own():
+        search = self.bot.on_search if which == "search" else None
+        if which != "all" and which not in self._own() and search is None:
+            if which == "search":
+                return Said("Web search cannot be set up from the chat in this home.")
             does = "looks at no links" if which == "links" else "does not write first"
             return Said(f"Klepa {does} in this home.")
         key = f"own_card:{which}:{row_id}"  # one card for a message, however often the model tries
-        text, rows = self._own_card(which) if which != "all" else await self._list()
+        if search is not None:
+            text, rows = await search(f"{SEARCH_ACTION}card")
+        else:
+            text, rows = self._own_card(which) if which != "all" else await self._list()
         if not self.bot.queued(key) and not (self.bot.ask(key, text, rows) if rows else self.bot.say(key, text)):
             return Said("There is no service chat yet, so the card cannot be shown.")
         if which == "all":
@@ -692,7 +703,11 @@ class ModuleDesk:
             titles = ", ".join(one.title for one in more)
             adds = f"They can add there: {titles}." if more else "There is nothing more to add."
             return Said(f"The card with the modules is in their service chat now, with buttons. {adds}")
-        return Said("The card is in their service chat now. Nothing has changed yet: they choose there with a button.")
+        there = f"The card \u201c{text.partition(chr(10))[0]}\u201d is in their service chat now."
+        if not rows:
+            return Said(f"{there} It has no buttons now, and nothing has changed.")
+        labels = ", ".join(f"\u201c{label}\u201d" for row in rows for label, _ in row)  # else she guesses them (#1238)
+        return Said(f"{there} Nothing has changed yet: they choose there with a button. Its buttons: {labels}.")
 
     async def own_pressed(self, action: str) -> tuple[str, Rows]:
         """The button beside the status, or one of the card's: `own:<entry>`, `own:<entry>:<on or off>:<person>`."""
@@ -1168,8 +1183,17 @@ class ModuleDesk:
             raise BundleRefused("the folder is of another module")
         return found
 
-    def _over(self, new: Sequence[Installed], people: Iterable[str], entry_id: str | None = None) -> dict[str, int]:
-        """Who would pass the budget with `new`, or with an entry of Core's own, and by how many tokens."""
+    def over_with_search(self, person_id: str) -> str | None:
+        """What to say when this person's prompt has no room for web search (#1238)."""
+        if not (over := self._over([], [person_id], search=True)):
+            return None
+        return self._say("module_full", title=self._say("module_web_search_title")) + "\n" + self._over_lines(over)
+
+    def _over(
+        self, new: Sequence[Installed], people: Iterable[str], entry_id: str | None = None, *, search: bool = False
+    ) -> dict[str, int]:
+        """Who would pass the budget with `new`, with an entry of Core's own or with web search, and by how many
+        tokens."""
         over = {}
         for person_id in people:
             modules = {module.id: module for module in (*self.store.of(person_id), *new)}
@@ -1182,7 +1206,7 @@ class ModuleDesk:
             told = self._by_word not in (None, person_id) and self.bot.on_own is not None
             if told and LINKS.id not in entries:
                 part += NO_LINKS
-            more = person_cost(search=person_id in self.searchers, modules=part) - TOKEN_BUDGET
+            more = person_cost(search=search or person_id in self.searchers, modules=part) - TOKEN_BUDGET
             if more > 0:
                 over[person_id] = more
         return over
