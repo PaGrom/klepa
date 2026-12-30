@@ -21,6 +21,7 @@ def test_the_instruction_names_exactly_cores_tools():
         FILING_TOOLS,
         FORGET_TOOLS,
         LINK_TOOLS,
+        NEWS_TOOLS,
         NUDGE_TOOLS,
         READER_TOOLS,
         REMINDER_TOOLS,
@@ -32,7 +33,7 @@ def test_the_instruction_names_exactly_cores_tools():
     assert all(name in text for name in TOOLS)
     assert "klepa__save_text" not in TOOLS
     background = {*WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS, *FILING_TOOLS, *NUDGE_TOOLS, *FORGET_TOOLS, MODULE}
-    every = {*TOOLS, *READER_TOOLS, *background, *LINK_TOOLS, *DAY_TOOLS}
+    every = {*TOOLS, *READER_TOOLS, *background, *LINK_TOOLS, *DAY_TOOLS, *NEWS_TOOLS}
     assert sorted(every) == sorted(f"klepa__{tool.name}" for tool in CORE_TOOLS)
     reader = reader_instruction()
     assert all(name in reader for name in READER_TOOLS)
@@ -294,6 +295,7 @@ def test_each_background_turn_stays_within_the_token_budget_too():
         (ins.extractor_instruction("en"), ins.BACKGROUND_TOOLS),
         (ins.week_instruction("en"), ins.BACKGROUND_TOOLS),
         (ins.nudge_instruction("en"), ins.BACKGROUND_TOOLS),
+        (ins.news_instruction("en"), ins.BACKGROUND_TOOLS),
         (ins.arrange_instruction(), ins.BACKGROUND_TOOLS),
         (ins.link_instruction("en"), ins.BACKGROUND_TOOLS),
         (ins.filing_instruction("en"), ins.BACKGROUND_TOOLS),

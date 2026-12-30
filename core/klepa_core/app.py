@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db, filing, keeping, next_value, periods, restore, retention, rounds, upgrade_job
+from . import botapi, db, filing, keeping, next_value, periods, restore, retention, rounds, upgrade_job, whatsnew
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
@@ -123,6 +123,7 @@ from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
 from .topics import CHAT, SERVICE, Topics, tab_of, threads_of
 from .week import WEEK_AT, Around, Week
+from .whatsnew import WhatsNew
 from .workflow_buttons import WorkflowButtons
 from .workflows import SUMMARY_AT, Runner, Workflows
 
@@ -2096,6 +2097,13 @@ async def run_service(
                     side_loops += _service_loops(cfg, service_bot, service_outbox)
                     news = upgrade_job.News(cfg, conn, service_outbox, events)
                     news.with_resume = service_bot.queue_with_resume
+                    if host is not None and host.reader is not None:  # #1148: the owner's reader says what is new
+                        installed = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
+                        owner = next(member.person_id for member in cfg.members if member.role == "owner")
+                        new = WhatsNew(conn, events, owner, functools.partial(whatsnew.is_on, installed))
+                        new.turns, new.limited = True, host.reader.limited
+                        host.reader.news = host.tools.news = news.whatsnew = new
+                        host.queue.news_text = new.turn_text
                     if supervisor is not None:
                         news.paused = functools.partial(getattr, supervisor, "paused")
                     side_loops.append(("upgrade_news", news.run))

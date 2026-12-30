@@ -405,6 +405,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         "week",
         "week_summary",
         "workflows",
+        "write_news",
         "write_nudge",
         "write_week",
     ]

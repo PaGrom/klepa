@@ -1314,8 +1314,10 @@ a newer release (the installer design, section 6).
   and the owner is told so.
 - **The report.** The upgrade tells the owner the outcome with the service bot's `sendMessage`, as the watchdog does,
   because Core is stopped or restarting meanwhile. The chat comes from the brief. The steps go to `logs/upgrade.log`.
-- **When Telegram does not take the report (#841).** The upgrade keeps it in `data_dir/upgrade_news.json`, readable by
-  the user only. Core looks for it every 30 seconds (`upgrade_job.News`), puts it into the service bot's outbox, which
+  That it is done is Core's to say, for Core runs by then and adds what is new (#1148, below); the upgrade says it
+  itself only when it cannot leave it to Core.
+- **What Core says for it (#841).** A report that Core is to say, or that Telegram did not take, is kept in
+  `data_dir/upgrade_news.json`, readable by the user only. Core looks for it every 5 seconds (`upgrade_job.News`), puts it into the service bot's outbox, which
   tries until Telegram takes it, and removes the file. It waits while an upgrade runs, since a rollback would put the
   outbox back too, and while the owner has no chat with the bot. A report that is true no more is dropped: another
   version runs by now, or it is a week old. `upgrade_stuck` is kept as `upgrade_rolled_back`, for Core can only say it
@@ -1323,16 +1325,43 @@ a newer release (the installer design, section 6).
 
 ```mermaid
 flowchart TD
-    E[the upgrade ends] --> P{Klepa is paused?}
-    P -->|yes: the text names Resume| F
+    E[the upgrade ends] --> P{it is done?}
+    P -->|yes: Core adds what is new,<br/>or, while Klepa is paused, the Resume button| F
     P -->|no| S{sendMessage works?}
     S -->|yes| D[told; an older kept report goes]
     S -->|no| F[upgrade_news.json]
     F --> C{Core runs, no upgrade does,<br/>the owner's chat is known}
     C -->|not yet| C
     C -->|yes| T{still true, and younger than a week?}
-    T -->|yes| O[service bot's outbox, once]
+    T -->|yes| N{it is done, and not paused?}
+    N -->|no| O[service bot's outbox, once]
+    N -->|yes| W[what is new, below] --> O
     T -->|no| X[dropped]
+```
+- **What is new (#1148).** Code: `whatsnew.py`, the unit in `host/reader.py`, `write_news` in `host/tools.py`; tables
+  `news_told` and `news_unit` (schema 72). The author of a change that a family notices writes one English sentence into
+  `core/klepa_core/news/<number of the pull request>.toml`; with `needs = "<module>"` it counts only where somebody has that
+  module. New is what ships and is not in `news_told`; the migration put in all that shipped with it, so a new install
+  begins with nothing new, and a rollback takes the marks back with the database.
+  - Core gives the 12 newest lines, and nothing of the family, to the owner's reader: one turn with `# Klepa's news` and
+    the one tool `write_news`. It picks one to three and says them in the family's language, or says that none is worth a
+    message. Core refuses ids it did not list, a digit that no told line holds, and whatever Telegram would make a link, a
+    mention, a command or a phone number of.
+  - There is one message, never a second one. It waits for the words at most 3 minutes from the upgrade's end. At once and
+    without them it goes when nothing is new, no reader runs, the usage limit is used up, or the turn failed; so does the
+    one that says Klepa is still paused.
+  - With the words, or with "nothing worth it", every line that ships is marked in the message's own transaction. Without
+    them the lines stay new for the next upgrade.
+
+```mermaid
+flowchart TD
+    K["upgrade_news.json: it is done"] --> L{"lines not in news_told<br/>that this family has?"}
+    L -->|none| P["the plain sentence, at once;<br/>all lines marked"]
+    L -->|"some, but no reader, or the limit is used up"| Q["the plain sentence, at once;<br/>the lines stay new"]
+    L -->|some| U["news_unit queued:<br/>the owner's reader, write_news"]
+    U -->|"failed, or 3 minutes over"| Q
+    U -->|"nothing worth it"| P
+    U -->|written| M["one message: the plain sentence<br/>and Klepa's words; all lines marked"]
 ```
 - **Pruning.** Only the old and the new venv are kept, and the last two copies aside. In the unnamed install's root,
   `PROGRAMS_HOME`, nothing but `venv` and `venv-<d>.<d>.<d>` is touched. Instance names have no dots, so an
@@ -1383,7 +1412,8 @@ sequenceDiagram
     L->>C: start
     C-->>U: brief: core_version X, beat, host RUNNING
     alt gate passed within 10 min
-        U->>O: upgrade_done (upgrade_done_paused while Klepa is paused)
+        U->>C: upgrade_news.json: upgrade_done (upgrade_done_paused while Klepa is paused)
+        C->>O: it is done, with what is new
         U->>U: prune old venvs, copies and gateway runtimes
     else no gate
         U->>L: bootout, copies back, old venv: [host install], service install
@@ -3613,6 +3643,7 @@ sequenceDiagram
   - **What Core itself puts into the turn says it too** (#752). A paper sent again comes with its text, and behind the files of that message one mark, `paid or done already`, names for each record what is paid, done and still open, as `get` does, with the same rule; the names of things stand in quotes there, for a mark is Core's voice and a name is not. `klepa__view_page` has the same beside the picture, for the just-sent list (#718) sends the model there when a photo has no text yet. A reading, an extraction or an arranging in the background gets the page as it is.
   - The written summaries and the bill messages read open items alone and need none of it. Code: `settled_*` in `klepa_core/periods.py`.
 - `klepa__ask_payment` and `klepa__say_filed` (bills PR 2a): a record's filing turn alone, with `matters`, `matter`, `plan` and `done`: one question about a payment the record shows, and the turn's own line of what it filed. Below under Filing documents.
+- `klepa__write_news` (#1148): the turn after an upgrade alone, and its only tool: what is new in Klepa's words, and the ids of the lines it told of. Above under Upgrade.
 - `klepa__write_nudge` (bills PR 2b): a morning's bill nudge's turn alone, and its only tool: the message, with every listed bill's id once. Below under Bill nudges.
 - `klepa__link_text` (#737): the only tool of a run that reads a page behind a link, and of nobody else. Below under Links.
 - `klepa__drop_note_lines` (#627): a look's turn alone, and its only tool: the lines of a member's notes that state a forgotten thing. Below under Forgetting a thing.

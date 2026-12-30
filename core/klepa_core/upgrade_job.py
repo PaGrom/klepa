@@ -30,6 +30,7 @@ from .instance import label
 from .keys import ensure_private_dir
 from .macos import Runner, _load, _runner
 from .watchdog import write_private_json
+from .whatsnew import WhatsNew
 
 log = logging.getLogger(__name__)
 
@@ -71,8 +72,9 @@ def running(cfg: Config) -> bool:
 
 
 NEWS_NAME = "upgrade_news.json"  # what an upgrade could not tell the owner itself (#841)
+NEWS_DONE = "upgrade_done"  # Core tells this one too, with what is new (#1148)
 NEWS_WITH_RESUME = "upgrade_done_paused"  # Core tells this one, not the upgrade: only Core can hang a button under it
-NEWS_SECONDS = 30.0
+NEWS_SECONDS = 5.0  # often: the word that an upgrade is done waits here too (#1148)
 NEWS_OLD_SECONDS = 7 * 86_400.0  # nobody could be told for a week: it is no news any more
 
 
@@ -95,6 +97,7 @@ class News:
         self._unread = False
         self.with_resume: Callable[[str, int, str], bool] | None = None  # as for an alert that names Resume (#904)
         self.paused: Callable[[], bool] = lambda: True  # whether Klepa still is, for the word that says so
+        self.whatsnew: WhatsNew | None = None  # #1148
 
     def tell(self) -> bool:
         """What was kept is queued now, and its file goes. Not while an upgrade runs: a rollback would undo it."""
@@ -116,13 +119,28 @@ class News:
             fresh = self.clock() - at < NEWS_OLD_SECONDS
             named = str(news["key"])
             if named == NEWS_WITH_RESUME and not self.paused():  # the owner pressed Resume meanwhile
-                named = "upgrade_done"
+                named = NEWS_DONE
             text = self._text(named, dict(news["values"])) if fresh else None
         except (ValueError, KeyError, TypeError, OverflowError) as exc:
             self.events.log("upgrade_news_unread", {"error": type(exc).__name__})
             self.path.unlink(missing_ok=True)
             return False
-        told = text is not None and self._queue(f"upgrade_news:{at}", chat, text, named == NEWS_WITH_RESUME)
+        key = f"upgrade_news:{at}"
+        if text is not None and named == NEWS_DONE and self.whatsnew is not None:
+            whatsnew, new = self.whatsnew, None
+            try:
+                new = whatsnew.words(at)
+            except Exception:  # the word that it is done goes, whatever ails the news
+                log.exception("what is new could not be found out")
+                self.whatsnew = None
+            if new is None and self.whatsnew is not None:
+                return False  # it is being written
+            with transaction(self.conn):
+                told = self.outbox.enqueue_text(key, chat, f"{text}\n\n{new}" if new else text)
+                if self.whatsnew is not None:
+                    whatsnew.done(at)
+        else:
+            told = text is not None and self._queue(key, chat, text, named == NEWS_WITH_RESUME)
         self.path.unlink(missing_ok=True)
         return told
 

@@ -38,6 +38,8 @@ from ..processing.jobs import BEING_READ, being_read
 from ..rounds import steps as rounds
 from ..rounds.steps import Steps
 from ..week import WEEK_TURN_SECONDS, Week
+from ..whatsnew import WAIT_SECONDS as NEWS_WAIT
+from ..whatsnew import WhatsNew
 from . import arrange, extraction
 from .jobs import JOB_SECONDS  # a job's end is reported, so its time only catches a lost end (#427)
 from .ledger import LOOKBACK_SECONDS
@@ -90,8 +92,8 @@ class _Current:
     peer: int
     running_seconds: float = 0.0
     reply: tuple[bool, str | None] | None = None
-    # "reading", "extraction", "week", "arrange" (#412), "filing" (bills PR 2a), "nudge" (2b), "forget" (#627), "day"
-    # (#1031), or a small step of the rounds (#638), which settles itself: "pick", "when"
+    # "reading", "extraction", "week", "arrange" (#412), "filing" (bills PR 2a), "nudge" (2b), "forget" (#627), "news"
+    # (#1148), "day" (#1031), or a small step of the rounds (#638), which settles itself: "pick", "when"
     kind: str = "reading"
 
     @property
@@ -100,6 +102,7 @@ class _Current:
             "extraction": "extraction",
             "week": "week_summary",
             "nudge": "bill_nudge",
+            "news": "news_unit",
             "arrange": "import_group",
             "filing": "filing",
             "forget": "note_look",
@@ -112,7 +115,7 @@ class _Current:
         return "extraction_id" if self.kind == "filing" else "id"
 
 
-ONE_CHANCE = ("week", "nudge")  # a turn with one chance: then Core's template goes
+ONE_CHANCE = {"week": WEEK_TURN_SECONDS, "nudge": NUDGE_TURN_SECONDS, "news": NEWS_WAIT}  # then Core's own words go
 
 
 class Reader:
@@ -155,6 +158,7 @@ class Reader:
         self.knowledge: Knowledge | None = None  # stage 3b: a done extraction retires its record's older facts
         self.week: Week | None = None  # stage 4b part 3: the Monday summary, written before anything else is read
         self.nudges: Nudges | None = None  # bills PR 2b: the morning's bill nudge, right after the week
+        self.news: WhatsNew | None = None  # #1148: what is new after an upgrade; its message waits for it
         self.forgetting: Forgetting | None = None  # #627: a forgotten thing's lines in the members' notes
         self.days: DayNotes | None = None  # #1031: a member's own sentences of a day
         self.steps: Steps | None = None  # #638: the rounds' small steps; None while they are switched off
@@ -263,6 +267,14 @@ class Reader:
             "WHERE state = 'running'",
             (self.clock(),),
         )
+        for row in self.conn.execute("SELECT host_message_id FROM news_unit WHERE state = 'running'").fetchall():
+            if row["host_message_id"] is not None:
+                self.queue.retire(int(row["host_message_id"]))
+        self.conn.execute(  # #1148: and so have the news
+            "UPDATE news_unit SET state = 'failed', host_message_id = NULL, ended_at = ?, error = 'restart' "
+            "WHERE state = 'running'",
+            (self.clock(),),
+        )
 
         for row in self.conn.execute("SELECT host_message_id FROM note_look WHERE state = 'running'").fetchall():
             if row["host_message_id"] is not None:
@@ -283,8 +295,8 @@ class Reader:
 
     def current_kind(self, peer: int | None, host_message_id: int | None = None) -> str | None:
         """What the peer's running background turn is: "reading", "extraction", "week", "arrange", "filing", "nudge",
-        "forget", "day", "pick", "when", or None; None too for a job of an earlier unit, by its message, when that is
-        known (#338)."""
+        "news", "forget", "day", "pick", "when", or None; None too for a job of an earlier unit, by its message, when
+        that is known (#338)."""
         if self.current is None or peer != self.current.peer:
             return None
         if host_message_id is not None and host_message_id != self.current.message_id:
@@ -428,7 +440,7 @@ class Reader:
             self._not_started(current)
             return
         if current.kind in ONE_CHANCE:  # one chance: written (closed above), or failed, and the template goes
-            limit = WEEK_TURN_SECONDS if current.kind == "week" else NUDGE_TURN_SECONDS
+            limit = ONE_CHANCE[current.kind]
             if current.reply is not None or current.running_seconds >= limit:
                 self._end(current, "failed")
             return
@@ -673,7 +685,7 @@ class Reader:
         return last is not None and self.clock() - last < self.album_quiet
 
     def _issue(self) -> None:
-        if self._issue_week() or self._issue_nudge():
+        if self._issue_week() or self._issue_nudge() or self._issue_news():
             return
         if self._issue_filing(fresh_only=True):  # bills PR 2a: what a person just sent is filed before the rest
             return
@@ -912,6 +924,35 @@ class Reader:
             self.events.log("nudge_issued", {})
             return True
         return False
+
+    def _issue_news(self) -> bool:
+        """What is new after an upgrade (#1148), on the owner's reader. True when it was issued."""
+        if self.news is None:
+            return False
+        row = self.conn.execute("SELECT id FROM news_unit WHERE state = 'queued' ORDER BY id LIMIT 1").fetchone()
+        if row is None:
+            return False
+        unit, space = int(row["id"]), f"personal:{self.news.owner}"
+        peer = next((p for p, s in self.queue.peers.reader_peers().items() if s == space), None)
+        if peer is None:
+            self.conn.execute(
+                "UPDATE news_unit SET state = 'cancelled', ended_at = ?, error = ? WHERE id = ?",
+                (self.clock(), NO_READER, unit),
+            )
+            return False
+        with transaction(self.conn):
+            self.conn.execute(
+                "INSERT INTO reader_peer(peer_id, needs_reset) VALUES (?, 1) "
+                "ON CONFLICT(peer_id) DO UPDATE SET needs_reset = 1",
+                (peer,),
+            )
+            self.conn.execute(
+                "UPDATE news_unit SET state = 'running', started_at = ? WHERE id = ?", (self.clock(), unit)
+            )
+        message = self.queue.add_news(unit, peer)
+        self.current = _Current(unit, message, peer, kind="news")
+        self.events.log("news_issued", {})
+        return True
 
     def _issue_forget(self) -> bool:
         """The next look through a member's notes for forgotten things (#627), on the shared reader: the asker need not

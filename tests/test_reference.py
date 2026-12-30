@@ -96,6 +96,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__week",
                 "klepa__week_summary",
                 "klepa__workflows",
+                "klepa__write_news",
                 "klepa__write_nudge",
                 "klepa__write_week",
             ],
@@ -133,6 +134,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__week",
                 "klepa__week_summary",
                 "klepa__workflows",
+                "klepa__write_news",
                 "klepa__write_nudge",
                 "klepa__write_week",
                 "web_search",
@@ -265,6 +267,7 @@ def test_cores_tools_come_through_the_adapters_mcp_server():
         FORGET_TOOLS,
         LINK_TOOLS,
         MODULE,
+        NEWS_TOOLS,
         NUDGE_TOOLS,
         READER_TOOLS,
         REMINDER_TOOLS,
@@ -274,7 +277,7 @@ def test_cores_tools_come_through_the_adapters_mcp_server():
     assert sorted(table["tools.alsoAllow"]) == sorted(
         {
             *(*TOOLS, *READER_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS),
-            *(*FILING_TOOLS, *NUDGE_TOOLS, *FORGET_TOOLS, *DAY_TOOLS, *LINK_TOOLS, MODULE),
+            *(*FILING_TOOLS, *NUDGE_TOOLS, *FORGET_TOOLS, *DAY_TOOLS, *LINK_TOOLS, *NEWS_TOOLS, MODULE),
         }
     )  # exact names (spec 4.3)
     # never through /tools/invoke, web search too: such a call has no turn (#63)
