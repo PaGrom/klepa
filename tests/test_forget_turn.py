@@ -396,6 +396,11 @@ def test_a_fact_a_new_reading_did_not_find_again_opens_nothing(fbox):
 
 
 def test_the_forget_tool_says_that_it_does_not_erase(fbox):
-    text = fbox.tools["forget"].description
-    assert "out of use, not erased" in text
-    assert "do not bring this up" in text
+    """In short in every prompt, for who asks days later; what to do with it, once something was forgotten."""
+    assert "out of use, not erased" in fbox.tools["forget"].description
+    fact(fbox)
+    issue(fbox.conn, OWNER, "run-1")
+    key = fbox.conn.execute("SELECT key FROM fact").fetchone()[0]
+    note = fbox.call("forget", signed("forget", {"item": f"fact:{key}"}))["note"]
+    assert "not erased" in note
+    assert "do not bring that up" in note

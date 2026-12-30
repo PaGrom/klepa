@@ -114,6 +114,7 @@ DAY_TOOLS = ("name_sentences",)  # what a member's day may call (#1031)
 REMINDER_TOOLS = ("say_reminder",)  # what a reminder message's turn may call (2026-12-18)
 LINK_TOOLS = ("link_text",)  # what a run that reads a page may call (#737)
 SAY_CHARS = 1000
+PAGES_NOTE = "parts of its text, no pages to the person: never mention them"
 READ_LATER = (
     "Not remembered: the page's text is still being read in the background and its facts are remembered from it "
     "then. You saw it: answer from what view_page showed, and never tell the person it is not read. A reminder for "
@@ -896,6 +897,8 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             result["version"] = version
         if record_id in pages:  # found by its text: which page, and the words around
             result |= {"page": pages[record_id].page, "snippet": _clean(pages[record_id].snippet)}
+            if _in_parts(box, record_id):
+                result["pages_note"] = PAGES_NOTE
             if not _snippet_told(box, told, record_id, pages[record_id]):
                 result |= {"snippet": NOT_TOLD, "not_told": HELD}
             elif _mail_stub(box, caller, "search", record_id) is not None:
@@ -1059,6 +1062,12 @@ def _unread_pages(box: ToolBox, evidence_id: str) -> list[int]:
     return [int(row[0]) for row in rows]
 
 
+def _in_parts(box: ToolBox, record_id: str) -> bool:
+    """A long text without pages of its own (a recording, a text, a table): the parts Core keeps it in are none."""
+    job = box.conn.execute("SELECT kind, pages FROM job WHERE evidence_id = ?", (record_id,)).fetchone()
+    return job is not None and int(job["pages"] or 0) > 1 and job["kind"] not in ("pdf", "image")
+
+
 def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _record(box, caller, params["id"], "get")
     told = _letter_for(box, caller, str(row["id"]))
@@ -1119,6 +1128,8 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         return record
     pages = int(job["pages"] or 0)
     record["pages"] = pages
+    if _in_parts(box, str(row["id"])):
+        record["pages_note"] = PAGES_NOTE
     if job["note"]:
         record["partial"] = clean(job["note"])  # what a limit left out of the text (finding I6)
     page = params.get("page", 1)
@@ -2487,7 +2498,8 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     done = {
         "status": "hidden",
         "item": params["item"],
-        "note": "out of use from now on; the notes are cleaned in the background"
+        "note": "out of use from now on, not erased: do not bring that up, but say so if the person asks whether the "
+        "text is erased; the notes are cleaned in the background"
         + (out_of_sight.OWN.format(items=", ".join(f"fact:{each}" for each in own)) if own else ""),
     }
     if fact is not None and fact["source_kind"] == "record":
@@ -2810,8 +2822,7 @@ TOOLS: tuple[Tool, ...] = (
         "search",
         "Find the family's stored records (files, photos, voice messages) by words in their names, captions and "
         "texts, a photo's and a voice message's too. A word matches by its beginning, so other forms of it are found. "
-        "A record found by its text names the page and quotes the words around. Without words: the latest records. "
-        "Facts Klepa remembered come first, each with its source.",
+        "A record found by its text names the page and quotes the words around. Without words: the latest records.",
         {
             "query": {"type": "string", "description": "A few key words"},
             "limit": {"type": "integer", "description": "1 to 50, else 10"},
@@ -2822,8 +2833,7 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "get",
         "Read one stored record by its id: what it is, and its text page by page (pages: how many; the first, "
-        "unless you ask for another). text_status and text_note say whether the text is there, partial what of the "
-        "original it leaves out.",
+        "unless you ask for another).",
         {
             "id": {"type": "string"},
             "page": {"type": "integer"},
@@ -2855,12 +2865,12 @@ TOOLS: tuple[Tool, ...] = (
         "Make a PDF of a person's photos of a document, or change one. Two or more photos sent at once make a "
         "draft: before you answer, do with it what Core's mark says. When the person asks to reorder, drop or add "
         "pages, or sends a missing page, call this with the draft: add lists records of more photos, numbered after "
-        "the draft's pages; order, the pages to keep in their new order. Without a draft, add starts a new one. Give "
-        "a short title naming the document by what it is. Core sends the PDF of the originals once you have "
-        "answered. A PDF over 50 MB is not made: if the person says so, split the pages into two drafts. Never show "
+        "the draft's pages; order, the pages to keep in their new order. Give a "
+        "short title naming the document by what it is. Core sends the PDF of the originals once you have "
+        "answered. A PDF over 50 MB is not made: if told so, split the pages into two drafts. Never show "
         "the draft's id.",
         {
-            "draft": {"type": "integer", "description": "None for a new one"},
+            "draft": {"type": "integer", "description": "None: add starts a new one"},
             "order": {
                 "type": "array",
                 "items": {"type": "integer"},
@@ -2961,8 +2971,7 @@ TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "label_record",
-        "Name a stored record in the person's own words, so search finds it by that name. Ask for every archive you "
-        "were given (offer_answers: your guesses from its folders and name, and No need), then use their answer.",
+        "Name a stored record in the person's own words, so search finds it by that name.",
         {"id": {"type": "string"}, "label": {"type": "string", "description": "Their words, one line"}},
         ("id", "label"),
         _label_record,
@@ -3119,8 +3128,7 @@ TOOLS: tuple[Tool, ...] = (
         "forget",
         "Stop using a fact or a habit Klepa remembers, by the id recall or remember gave (item); undo brings it back. "
         "Something that is only in the notes: by words, as the person said them in this message. It is "
-        "out of use, not erased: do not bring this up, but if the person asks whether the text is erased, say that it "
-        "is not.",
+        "out of use, not erased: say that only if asked.",
         {"item": {"type": "string"}, "words": {"type": "string"}, "undo": {"type": "boolean"}},
         (),
         _forget,

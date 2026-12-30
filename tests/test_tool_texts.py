@@ -2,6 +2,8 @@
 texts are in every turn of every person and have a budget (`modules/budget.py`); a rule goes back into one only
 when the model is seen to need it before its first call."""
 
+import re
+
 import pytest
 
 from klepa_core.host import tools
@@ -45,6 +47,13 @@ def test_make_pdf_still_says_how_to_change_one():
                  "split the pages into two drafts", "No two are pages of one paper",
                  "when unsure, make the PDF"):  # fmt: skip
         assert rule in TEXTS["make_pdf"].replace("\\'", "'")
+
+
+@pytest.mark.parametrize("tool", TOOLS, ids=lambda tool: tool.name)
+def test_a_tools_text_is_whole_sentences(tool):
+    """It is joined of many strings, and one cut out left half a sentence glued to the last."""
+    assert re.search(r"[.;,):][A-Za-z]", tool.description.replace("e.g.", "")) is None
+    assert tool.description.endswith((".", ")", "?"))
 
 
 def test_view_page_says_how_many_pictures_a_turn_may_have():

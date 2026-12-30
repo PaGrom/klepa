@@ -866,7 +866,7 @@ def test_a_person_with_search_and_the_shipped_modules_stays_in_the_budget(cfg_ho
     assert len(modules) == 2
     part = modules_part(modules, own=[*builtin_lines(LINKS), *builtin_lines(MODULES_CARD)])  # the owner has all
     part += accounts_room(modules)
-    assert person_cost(search=True, modules=part) <= TOKEN_BUDGET - 400  # room for the next module
+    assert person_cost(search=True, modules=part) <= TOKEN_BUDGET - 600  # room for the next module
 
 
 def test_what_reads_as_an_address(cfg_hosts):
