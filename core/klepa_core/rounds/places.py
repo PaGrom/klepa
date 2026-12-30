@@ -17,6 +17,7 @@ import contextlib
 import functools
 import hashlib
 import json
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -42,11 +43,12 @@ AHEAD_DAYS, BACK_DAYS = 60, 30  # of a paper's days: a ticket there may lie behi
 MOST_SAID, MOST_PLANS, MOST_PAPERS, MOST_HOMES = 60, 40, 40, 30
 LINE_CHARS = 200
 MOST_WHOSE, WHOSE_CHARS = 8, 100  # of what else one paper says
-# the facts of a paper that may name its people: a reading mostly gives a passenger no field at all (#1253)
-NAMING = (
-    "(f.field_kind IS NULL OR substr(f.field_kind, 1, instr(f.field_kind || ':', ':') - 1) "
-    "IN ('name', 'relation', 'other'))"
-)
+# The facts of a paper that may name its people (#1253). A reading mostly gives a passenger no field, but the name may
+# stand in the number of a ticket alone: "Nora's e-ticket number is ...". The likelier ones first.
+_FIELD = "substr(f.field_kind, 1, instr(f.field_kind || ':', ':') - 1)"
+NAMING = f"(f.field_kind IS NULL OR {_FIELD} IN ('name', 'relation', 'other', 'number', 'id'))"
+_LATER = {"name": 0, "number": 2, "id": 2}
+_LONG = re.compile(r"\S*\d{5,}\S*")  # a number to pay to, to call or to book with: the step needs none
 DATED = (  # a fact with one whole day
     "f.repeat IS NULL AND (f.field_kind = 'date' OR f.field_kind LIKE 'date:%') "
     "AND f.field_value GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]*'"
@@ -156,12 +158,10 @@ class Places:
         found: dict[str, list[str]] = {}
         where = f"f.source_kind = 'record' AND {NAMING} AND f.source_evidence_id IN (SELECT value FROM json_each(?))"
         rows = self.own.facts(person, where, json.dumps(sorted(papers))) if papers else []
-        for row in sorted(
-            rows, key=lambda row: not str(row["field_kind"]).startswith("name")
-        ):  # a name by its field first
+        for row in sorted(rows, key=lambda row: _LATER.get(str(row["field_kind"] or "").partition(":")[0], 1)):
             said = found.setdefault(str(row["source_evidence_id"]), [])
             if len(said) < MOST_WHOSE and (text := self._of_paper(person, row, unsaid)):
-                said.append(one_line(text, WHOSE_CHARS))
+                said.append(one_line(_LONG.sub("\u2026", text), WHOSE_CHARS))
         return {paper: tuple(said) for paper, said in found.items()}
 
     def _of_paper(self, person: str, row: sqlite3.Row, unsaid: Unsaid) -> str:

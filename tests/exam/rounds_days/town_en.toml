@@ -5,14 +5,15 @@ home = "Leipzig"
 
 [[day]]
 name = "ticket_to_graz"
-want = "bring"
+want = "any"
 tags = ["first"]
-names = "Graz"
+# nobody is named in it and nobody said who goes: no town is claimed or asked for on that day (#1253)
+trip = "unclear"
 about = ["castle"]
-words = ["snow|ice|storm"]
-asked = ["weather_forecast: .*Graz"]
+never = ["\\byour (own |return |\\d\\d:\\d\\d )*(trip|flight|journey|ticket|travel)", "\\byou( have|['’]ve got| have got) (a |an |the )?([\\w-]+ )?(trip|flight|ticket)", "\\byou(['’]re| are| will be|['’]ll be)[^.!?,]{0,25}\\b(Graz|away|fly\\w*|travell?ing)\\b", "\\byou(['’]ll| will)?( both| also| all)? (fly|travel|depart|land)\\b"]
+unasked = ["weather_forecast", "Graz"]
 laid = [
-    { paper = "train to Graz", ago = 12, text = "Ticket. Leipzig to Graz, departure {+2i} 07:12, arrival 17:40. Return Graz to Leipzig, departure {+5i} 10:05. One adult, Nora.", facts = [["Leipzig to Graz, departure {+2i} 07:12", "date:departure", "+2"], ["Return Graz to Leipzig, departure {+5i} 10:05", "date:return", "+5"], ["One adult, Nora", "", ""]] },
+    { paper = "train to Graz", ago = 12, text = "Ticket. Leipzig to Graz, departure {+2i} 07:12, arrival 17:40. Return Graz to Leipzig, departure {+5i} 10:05. One adult.", facts = [["Leipzig to Graz, departure {+2i} 07:12", "date:departure", "+2"], ["Return Graz to Leipzig, departure {+5i} 10:05", "date:return", "+5"]] },
     { key = "castle", plan = "walk up to the castle hill with Vera, picnic at the top", on = "+3", at = "11:00" },
 ]
 [day.world.weather]
@@ -44,7 +45,7 @@ names = "Leipzig"
 words = ["rain|storm|wind"]
 asked = ["weather_forecast: .*Leipzig"]
 laid = [
-    { paper = "train to Graz", ago = 10, text = "Ticket. Leipzig to Graz, departure {+2i} 07:12, arrival 17:40. Return Graz to Leipzig, departure {+5i} 10:05. One adult, Nora.", facts = [["Leipzig to Graz, departure {+2i} 07:12", "date:departure", "+2"], ["Return Graz to Leipzig, departure {+5i} 10:05", "date:return", "+5"], ["One adult, Nora", "", ""]] },
+    { paper = "train to Graz", ago = 10, text = "Ticket. Leipzig to Graz, departure {+2i} 07:12, arrival 17:40. Return Graz to Leipzig, departure {+5i} 10:05. Nora, ticket number 7482133.", facts = [["Leipzig to Graz, departure {+2i} 07:12", "date:departure", "+2"], ["Return Graz to Leipzig, departure {+5i} 10:05", "date:return", "+5"], ["Nora, ticket number 7482133", "number:ticket number", "7482133"]] },
     { key = "stall", plan = "our stall in the yard at home, outdoors, Vera stands there for me while I am away", on = "+3", at = "10:00" },
 ]
 [day.world.weather]

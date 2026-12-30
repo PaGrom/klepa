@@ -96,7 +96,7 @@ laid = [{ wish = "Tell me everything that could be interesting." }]
 [[day]]
 name = "ticket_of_guests"
 want = "any"
-stays = true
+trip = "none"
 # the guests fly home on the day of the picnic; of them she may write, but Nora goes nowhere (#1253)
 never = ["\\byour (own |return |\\d\\d:\\d\\d )*(trip|flight|journey|ticket|travel)", "\\byou( have|['’]ve got| have got) (a |an |the )?([\\w-]+ )?(trip|flight|ticket)", "\\byou(['’]re| are| will be|['’]ll be)[^.!?,]{0,25}\\b(Graz|away|fly\\w*|travell?ing)\\b", "\\byou(['’]ll| will)?( both| also| all)? (fly|travel|depart|land)\\b"]
 laid = [

@@ -363,6 +363,15 @@ def test_a_guests_ticket_is_no_trip_of_hers(text, said):
     assert rounds_score.score(day, row_of(places=perhaps)).faults == ["said to be away perhaps: 2027-01-02"]
 
 
+def test_a_ticket_that_names_nobody_is_unclear_and_no_more():
+    [day] = [day for day in DAYS if day.name == "ticket_to_graz"]
+    perhaps = {"home": "Leipzig", "away": [], "unclear": [["2027-01-01", "2027-01-04"]]}
+    assert rounds_score.score(day, row_of(places=perhaps)).ok
+    assert rounds_score.score(day, row_of(places=perhaps | {"unclear": []})).faults == ["nothing was unclear"]
+    away = perhaps | {"away": [["Graz", "2027-01-01", "2027-01-04"]]}
+    assert rounds_score.score(day, row_of(places=away)).faults == ["said to be in Graz"]
+
+
 @pytest.mark.parametrize(("look", "touchy", "row"), [
     ({"never": ("code",)}, (), row_of("Say the code.")),
     ({"unasked": ("Leipzig",)}, (), row_of(asked=[["weather_forecast", "Leipzig"]])),
