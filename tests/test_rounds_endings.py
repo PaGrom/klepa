@@ -218,6 +218,35 @@ async def test_what_rests_on_two_may_say_so(boat, given):
     assert json.loads(finds(boat)[0][4]) == {"sites": ["museum.example"], "modules": ["demo"]}
 
 
+@pytest.mark.parametrize("given", ["family", "demo"])
+async def test_a_refusal_says_which_source_it_comes_from(boat, given):
+    """In the exam a site's hours were given as the family's own, twice: the refusal read as if they were not the
+    site's."""
+    boat.steps.found(boat.message, boat.run, PAGE)
+    said = await refused(boat, "The museum opens at 12:30.", about=("1",), **{"from": given})
+    assert "comes from museum.example, which you did not name" in said
+
+
+async def test_a_refusal_names_all_the_sites_that_may_be_meant(museum):
+    two = json.loads(PAGE)
+    two["results"].append({"url": "https://town.example/", "description": "Museums and more"})
+    await search(museum, json.dumps(two))
+    said = await refused(museum, **{"from": "family"})
+    assert "comes from one of museum.example, town.example, which you did not name" in said
+
+
+async def test_a_page_without_an_address_cannot_be_named(museum):
+    await search(museum, json.dumps({"results": [{"description": "On Saturday 2 January we open at 12.30 only."}]}))
+    assert "no source you could name" in await refused(museum, **{"from": "family"})
+
+
+async def test_a_refusal_names_two_when_it_takes_both(boat):
+    boat.steps.found(boat.message, boat.run, PAGE)
+    text = "The 15:10 boat does not go, and the museum opens at 12:30."
+    said = await refused(boat, text, about=("1",), **{"from": "family"})
+    assert "comes from museum.example and demo, which you did not name" in said
+
+
 async def test_of_two_that_are_named_each_was_asked(boat):
     assert "from:" in await refused(
         boat, "Your boat does not go.", about=("77.352",), **{"from": "demo, other.example"}

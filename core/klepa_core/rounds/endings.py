@@ -281,10 +281,24 @@ class Endings:
                 raise Unfit(f"from: {one[:40]!r} is none of what it can rest on: {self._these(hosts, asked)}")
         of = {*modules, *([WEB] if sites else [])}
         if there - of and not rests(text, self.seen(look, of)):  # it was shown, but not by these
-            raise Unfit(f"from: a day, a time or a number of it is not from there: {self._these(hosts, asked)}")
+            raise Unfit(self._unnamed(look, text, of, there - of))
         for site in sites:
             self._not_muted(turn.person, site)
         return ({"sites": [*sites], "modules": [*modules]} if of else {}), of
+
+    def _unnamed(self, look: int, text: str, of: set[str], others: set[str]) -> str:
+        """Which source a find took its words from and did not name: said the other way round, it was read as if they
+        were not from there."""
+        one = [source for source in sorted(others) if rests(text, self.seen(look, {*of, source}))]
+        sites, modules = sorted(self.shown.hosts(look))[:20], [its for its in one or sorted(others) if its != WEB]
+        web = f"{'one of ' if len(sites) > 1 else ''}{', '.join(sites)}" if WEB in (one or others) and sites else ""
+        these = (" or " if one else " and ").join([web] * bool(web) + modules)
+        if not these:
+            return "from: a day, a time or a number in the text has no source you could name: say it without"
+        return (
+            f"from: a day, a time or a number in the text comes from {these}, which you did not name. "
+            "Name it in from as well (with commas, if it is several)"
+        )
 
     def _names_its_town(self, turn: Turn, text: str, of: Collection[str]) -> None:
         """What was asked for one town says which, so that the person sees a wrong one. Said once, and it
