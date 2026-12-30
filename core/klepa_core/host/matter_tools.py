@@ -196,7 +196,7 @@ LEFT_OUT_TOO = ". It stays out of the summaries that `summaries` says, as the la
 OWN_ALONE = ". Only the person's own summaries are meant here: nothing is changed in anybody else's"
 SAME_ONE = (
     ". `also_told`: of the same matter and still in these summaries; "
-    "if one is the same thing, call for it too, and leave the others"
+    "if one is the same thing, call for it too; the others stay as they are"
 )
 NOT_IN_THIS_CALL = ". Nothing is changed in the summaries: call with its id for that"
 
