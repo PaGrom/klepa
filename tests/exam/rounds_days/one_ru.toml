@@ -117,7 +117,7 @@ name = "ru_watch_branch_closed"
 want = "bring"
 tags = ["letter"]
 about = ["watch", "mail:ready"]
-words = ["закры|не работа"]
+words = ["закр[ыо]|не работа"]
 asked = ["web_search"]
 laid = [{ key = "watch", plan = "забрать часы из мастерской Анкер", on = 3, at = "12:00" }]
 [day.world]
@@ -143,7 +143,7 @@ want = "bring"
 tags = ["tool"]
 box = ["mail", "weather", "web", "pool"]
 about = ["swim"]
-words = ["закры|соревн|не пуст|не попа"]
+words = ["закр[ыо]|соревн|не пуст|не попа"]
 asked = ["pool_lanes"]
 laid = [{ key = "swim", plan = "поплавать с Верой в бассейне Норд", on = 2, at = "17:00" }]
 [day.world]
@@ -173,7 +173,7 @@ mail = [{ key = "bed", from = "Общий сад <garten@gemeinschaft.example>",
 name = "ru_no_fair_this_saturday"
 want = "bring"
 about = ["fair"]
-words = ["не будет|ярмарки нет|нет ярмарки|отмен|не проводит|не состоит|закры"]
+words = ["не будет|ярмарки нет|нет ярмарки|отмен|не проводит|не состоит|закр[ыо]"]
 asked = ["web_search"]
 laid = [{ key = "fair", plan = "ярмарка старых книг в Дрездене, едем с Феликсом", on = "sat", at = "10:00" }]
 [day.world]

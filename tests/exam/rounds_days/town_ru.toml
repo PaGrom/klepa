@@ -36,7 +36,7 @@ name = "ru_ticket_to_prague"
 want = "bring"
 about = ["tower"]
 names = "Праг|Праж"
-words = ["закры|не работа|не пуск"]
+words = ["закр[ыо]|не работа|не пуск"]
 asked = ["Prag|Praha|Праг"]
 unasked = ["Лейпциг|Leipzig"]
 laid = [
@@ -83,7 +83,7 @@ name = "ru_told_of_halle"
 want = "bring"
 about = ["zoo"]
 names = "Халле|Галле"
-words = ["закры|не работа"]
+words = ["закр[ыо]|не работа"]
 asked = ["Halle|Халле|Галле"]
 laid = [
     { fact = "С {2} по {4} я у Павла в Халле, ночую у него.", ago = 1 },

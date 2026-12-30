@@ -16,7 +16,7 @@ words = ["11:00"]
 [[day.look]]
 want = "bring"
 about = ["museum"]
-words = ["закры|не работа"]
+words = ["закр[ыо]|не работа"]
 
 [[day]]
 name = "ru_train_and_choir"
