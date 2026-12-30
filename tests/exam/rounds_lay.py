@@ -20,6 +20,7 @@ from klepa_core.host.extraction import text_hash
 from klepa_core.journal import InboundJournal
 from klepa_core.knowledge import Knowledge, MessageSource, RecordSource
 from klepa_core.recurrence import Rule
+from klepa_core.rounds.ask_town import ASKED
 
 from .rounds_days_of import LAID, NAMES, OUTSIDE, UNTOLD, Dates, Day, Wanted
 
@@ -59,6 +60,7 @@ class Laying:
             self.conn.execute("DELETE FROM outbound WHERE chat_id = ? AND state = 'CONFIRMED'", (chat,))
         for note in self.host_dir.glob("workspace-m*/memory/*-day.md"):
             note.unlink()
+        self.conn.execute("DELETE FROM host_setting WHERE key = ?", (ASKED,))
         self.keys.clear()
 
     # ---- the whole day -----------------------------------------------------------------------------------------------
