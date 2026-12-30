@@ -69,7 +69,7 @@ async def test_a_stop_between_the_two_sends_it_once(found, monkeypatch):
     await found.end()
     real = found.sending._disclose
     monkeypatch.setattr(found.sending, "_disclose", lambda *args: (_ for _ in ()).throw(Stop()))
-    found.conn.execute('UPDATE find SET source = \'{"site": "museum.example"}\'')
+    found.conn.execute('UPDATE find SET source = \'{"sites": ["museum.example"], "modules": []}\'')
     with pytest.raises(Stop):
         found.sending.send_pending()
     assert sent(found) == []  # both or neither
@@ -176,7 +176,7 @@ async def test_a_letter_of_a_module_they_took_off(looking):
 
 
 async def test_cores_own_line_stands_under_it(looking):
-    await letter(looking, module="demo", new=True, site="boats.example")
+    await letter(looking, modules=["demo"], new=True, sites=["boats.example"])
     looking.sending.send_pending()
     text = looking.cfg.locale.text
     line = text("find_from").format(source="boats.example, Demo")
