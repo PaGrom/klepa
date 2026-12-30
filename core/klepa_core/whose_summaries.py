@@ -55,7 +55,8 @@ def say(
     everybody: bool, decides: bool,
 ) -> list[str]:  # fmt: skip
     """A person's word that these people's summaries are to tell the thing or not. Whom it changed nothing for, because
-    only they can say so: a member decides for themself, and that counts before anybody else's word."""
+    only they can say so: a member decides for themself, and that counts before anybody else's word. One who decides for
+    nobody else hears it of every other, however it stands with them: else they would hear what those chose."""
     own = {
         str(row["person_id"]): bool(row["told"])
         for row in conn.execute("SELECT * FROM item_summary WHERE item_id = ? AND by_person = person_id", (item,))
@@ -76,7 +77,7 @@ def say(
                 "at = excluded.at",
                 (item, person, int(told), speaker, now),
             )
-        elif told_to(conn, item, person) != told:
+        elif not decides or own[person] != told:
             left.append(person)
     return left
 
@@ -85,15 +86,15 @@ def _words(text: str, months: Collection[str]) -> list[str]:
     return [word for word in re.findall(r"[^\W\d_]+", text.casefold()) if word not in months]
 
 
-def as_the_one_before(conn: sqlite3.Connection, item: int) -> None:
+def as_the_one_before(conn: sqlite3.Connection, item: int) -> bool:
     """A new thing to be paid keeps what was said of the last one of the same name in the same matter ("Internet
     (December)", "Internet, January"), also when that one is over. Other words take nothing over: rather shown once too
-    often than hidden unasked."""
+    often than hidden unasked. Whether there was such a one."""
     new = conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
     months = month_words().keys()
     name = _words(str(new["text"]), months)
     if new["matter_id"] is None or new["kind"] != "due" or not name:
-        return
+        return False
     for old in conn.execute(
         "SELECT * FROM item WHERE matter_id = ? AND kind = 'due' AND space_id = ? AND id < ? ORDER BY id DESC",
         (new["matter_id"], new["space_id"], item),
@@ -105,4 +106,5 @@ def as_the_one_before(conn: sqlite3.Connection, item: int) -> None:
                 "SELECT ?, person_id, told, by_person, at FROM item_summary WHERE item_id = ?",
                 (item, old["id"]),
             )
-            return
+            return True
+    return False

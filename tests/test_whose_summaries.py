@@ -212,12 +212,43 @@ def test_anothers_own_choice_is_not_shown_to_who_cannot_change_it(box, told):  #
     assert not {"in_summary", "not_in_summaries_of", "kept_out_by"} & seen(box, MEMBER).keys()
 
 
+@pytest.mark.parametrize("asks", [OUT, IN])
+def test_the_answer_does_not_tell_what_another_chose_for_themself(box, told, asks):  # noqa: F811
+    """The same whatever that is: else its note, there or not, would say it."""
+    a_bill(box, MINE)
+    answers = []
+    for own in (IN, OUT):
+        says(box, OWNER, "mine", **own)
+        answer = says(box, MEMBER, "Owner's", **asks, summaries_of="Owner")
+        answers.append((answer["say"], answer["summaries"]))
+    assert answers[0] == answers[1]
+    assert "Owner: not changed" in answers[0][0]
+
+
+# ---- a call that says nothing of them yet ------------------------------------------------------------------------
+def test_a_word_on_a_call_that_changes_nothing_is_said_to_be_lost(box, told):  # noqa: F811
+    a_bill(box)
+    answer = says(box, OWNER, "not in the summaries", **RENT | {"matter": "m1"}, in_summary=False, summaries_of="all")
+    assert (answer["status"], told()) == ("already there", {"owner", "member"})
+    assert "Nothing is changed in the summaries" in answer["say"]
+
+
+def test_a_person_is_told_that_a_new_thing_is_kept_out_as_the_last_one(box, told):  # noqa: F811
+    a_bill(box)
+    says(box, OWNER, "in nobody's", **OUT, summaries_of="all")
+    answer = says(box, OWNER, "the next one", **RENT | {"date": "2027-01-22", "matter": "m1"})
+    assert answer["summaries"] == {"tell_it": [], "leave_it_out": ["Owner", "Member"]}
+    assert "as the last one of this name" in answer["say"]
+    answer = says(box, OWNER, "another", **RENT | {"text": "wash the car", "date": "2027-01-22", "matter": "m1"})
+    assert "summaries" not in answer
+
+
 # ---- refused and ignored -----------------------------------------------------------------------------------------
 def test_whose_without_what_is_refused(box, told):  # noqa: F811
     a_bill(box, MINE)
     with pytest.raises(ToolRefused, match="summaries_of goes with in_summary"):
         says(box, OWNER, "not in Member's", id="i1", summaries_of="Member")
-    with pytest.raises(ToolRefused, match="no such member"):
+    with pytest.raises(ToolRefused, match=r"^no such member: summaries_of is me, all or one member .*: Owner, Member$"):
         says(box, OWNER, "not in Peter's", **OUT, summaries_of="Peter")
 
 
