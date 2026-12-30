@@ -135,6 +135,15 @@ def test_one_extra_beside_one_that_waits_has_no_buttons_of_its_own(box):  # noqa
     assert [buttons for *_, buttons in messages(box[0].conn)] == [[]]
 
 
+def test_one_beside_another_that_still_comes_again_has_no_buttons(box):  # noqa: F811
+    """The first has come and is over as a reminder, but it asks again within the hour."""
+    owner(box)
+    call(box, "plan", {"text": "pay the club", "date": "2027-01-16",
+                       "remind": [{"time": "10:00"}, {"time": "10:30", "comes_again": ONCE}]})  # fmt: skip
+    came(box, (16, 10, 0), (16, 10, 30))
+    assert [len(buttons) for *_, buttons in messages(box[0].conn)] == [2, 0]
+
+
 def test_one_whose_other_reminder_has_come_its_last_time_has_the_buttons(box):  # noqa: F811
     """Nothing else asks any more, and the buttons of the first are a week old."""
     owner(box)
@@ -162,6 +171,15 @@ def test_right_now_and_once_then_moved_is_once_at_its_new_time(box):  # noqa: F8
     [moved] = call(box, "plan", {"id": "i1", "date": "2027-01-18", "time": "10:00"})["reminders"]
     assert moved["comes_again"] == ONCE
     assert came(box, (18, 10, 0), (18, 11, 1), (18, 12, 2)) == 2
+
+
+def test_right_now_then_moved_and_made_a_to_do_comes_as_a_to_do_does(box):  # noqa: F811
+    """What just happens is told once: that was no word about how a to-do comes."""
+    turn(box, OWNER, "run-1", "tell me now", 10)
+    remind(box, {"text": "pay the club", "date": "2027-01-15", "time": "now", "until_done": False, "kind": "event"})
+    assert len(sent(box)) == 1
+    [moved] = call(box, "plan", {"id": "i1", "date": "2027-01-18", "time": "10:00", "todo": True})["reminders"]
+    assert moved["comes_again"] == {"every": "hour", "times": 3}
 
 
 def test_right_now_and_once_of_a_thing_with_reminders_of_its_own(box):  # noqa: F811
