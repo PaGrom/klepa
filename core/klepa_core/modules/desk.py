@@ -703,7 +703,11 @@ class ModuleDesk:
             titles = ", ".join(one.title for one in more)
             adds = f"They can add there: {titles}." if more else "There is nothing more to add."
             return Said(f"The card with the modules is in their service chat now, with buttons. {adds}")
-        return Said("The card is in their service chat now. Nothing has changed yet: they choose there with a button.")
+        there = f"The card \u201c{text.partition(chr(10))[0]}\u201d is in their service chat now."
+        if not rows:
+            return Said(f"{there} It has no buttons now, and nothing has changed.")
+        labels = ", ".join(f"\u201c{label}\u201d" for row in rows for label, _ in row)  # else she guesses them (#1238)
+        return Said(f"{there} Nothing has changed yet: they choose there with a button. Its buttons: {labels}.")
 
     async def own_pressed(self, action: str) -> tuple[str, Rows]:
         """The button beside the status, or one of the card's: `own:<entry>`, `own:<entry>:<on or off>:<person>`."""

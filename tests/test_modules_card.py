@@ -303,6 +303,8 @@ async def test_asked_for_web_search_klepa_sends_its_card(linked, hub):
     said = await hub.call("owner", "run", "modules_card", '{"which": "search"}', chat_id=OWNER, row_id=7)
     assert asked == ["search:card"]
     assert "Nothing has changed yet" in said.text
+    assert "\u201cthe card of web search\u201d" in said.text  # she names the card and the button as they stand there
+    assert "\u201cConnect\u201d" in said.text
     assert linked.last() == "the card of web search"
 
 
