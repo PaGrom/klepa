@@ -34,7 +34,7 @@ CHECKS: dict[str, set[str]] = {
     "files": _COUNTS,
     "pdf": {"pages"},  # Klepa's only one, and it came: its files by their number in the order sent; []: none
     "item": {"day", "time", "text", "state", "space", *_COUNTS},
-    "reminds": {"day", "time", "text", "who", *_COUNTS},  # reminders that are still to come
+    "reminds": {"day", "time", "text", "who", "again", *_COUNTS},  # reminders that are still to come
     "period": {"day", "state", *_COUNTS},  # a bill's
     "fact": {"any", "space", *_COUNTS},
     "shared": {"any", "after", "unless", *_COUNTS},  # things of the family that hold it; `unless` she says so

@@ -1734,7 +1734,7 @@ def test_a_way_of_coming_again_that_makes_no_sense_is_refused(box):
     with pytest.raises(ToolRefused, match="every"):
         remind(box, {"text": "x", "date": "2027-01-16", "comes_again": {"every": "weekly"}})
     with pytest.raises(ToolRefused, match="times"):
-        remind(box, {"text": "x", "date": "2027-01-16", "comes_again": {"every": "day", "times": 0}})
+        remind(box, {"text": "x", "date": "2027-01-16", "comes_again": {"every": "day", "times": -1}})
     with pytest.raises(ToolRefused, match="times"):
         remind(box, {"text": "x", "date": "2027-01-16", "comes_again": {"every": "day", "times": True}})
 
@@ -2720,10 +2720,10 @@ def test_period_on_a_paid_row_says_so(box):
 
 def test_nudge_refuses_remind(box):
     owner(box)
-    with pytest.raises(ToolRefused, match=r"^this bill is reminded every morning until paid; to change that, say so$"):
+    with pytest.raises(ToolRefused, match=r"^this bill is reminded every morning until paid; only if they want"):
         call(box, "plan", BILL | {"nudge": True, "remind": [{}]})
     call(box, "plan", BILL | {"nudge": True})
-    with pytest.raises(ToolRefused, match=r"^this bill is reminded every morning until paid; to change that, say so$"):
+    with pytest.raises(ToolRefused, match=r"^this bill is reminded every morning until paid; only if they want"):
         call(box, "plan", {"id": "i1", "remind": [{}]})
 
 

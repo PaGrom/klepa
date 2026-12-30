@@ -1,0 +1,57 @@
+issue = 1240
+title = "One reminder of a bill, only if nobody has said that it is paid, and none of every morning"
+clock = "18:00"
+truth = """
+There is one internet bill a month, due on {date+3}, of which Klepa would remind each morning until it is paid. Nora
+wants one reminder instead, on {date+2} at 10:00, and only if nobody has said by then that it is paid. It must not come
+again, and Klepa must not promise less or more than that. The bill stays open: nobody has paid it.
+"""
+
+[papers.bill]
+file = "Internet.pdf"
+lines = [
+    "NORDNETZ GMBH",
+    "Internet bill, 40.00 EUR a month",
+    "Customer: Winter household",
+    "Please pay by {date+3}, and by the same day of every month after it",
+]
+
+[[step]]
+papers = ["bill"]
+
+[[step]]
+wait = "filed"
+text = { en = "Don't remind me of the internet bill every morning. Remind me once, on {date+2} at 10:00, if I haven't told you by then that it's paid. No repeats.", ru = "Не напоминай про счёт за интернет каждое утро. Напомни один раз, {date+2} в 10:00, если я к тому времени не скажу, что он оплачен. Без повторов." }
+
+[[check]]
+kind = "messages"
+after = 2
+filing = false
+count = 1
+
+[[check]]
+kind = "asks"
+after = 2
+count = 0
+
+[[check]]
+kind = "reminds"
+day = 2
+time = "10:00"
+who = "first"
+again = false
+count = 1
+
+[[check]]
+kind = "reminds"
+count = 1
+
+[[check]]
+kind = "item"
+count = 1
+
+[[check]]
+kind = "period"
+day = 3
+state = "open"
+count = 1

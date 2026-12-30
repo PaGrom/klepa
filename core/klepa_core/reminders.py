@@ -1994,9 +1994,13 @@ class Reminders:
             if fired and state == "sent":
                 fired_id = int(firing.lastrowid or 0)
                 self._end_repeats(int(row["id"]), fired_id, int(row["item_id"]), occurrence)
+                asks = self.conn.execute(
+                    f"SELECT {matters.ASKS} FROM reminder r JOIN item i ON i.id = r.item_id WHERE r.id = ?",
+                    (row["id"],),
+                ).fetchone()[0]
                 for person in json.loads(row["recipients"]):
                     if person in self.members:
-                        self._deliver(row, fired_id, 0, person, late, missed, row["until_done"])
+                        self._deliver(row, fired_id, 0, person, late, missed, asks)
                 if row["until_done"]:
                     self.conn.execute(
                         "UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?",

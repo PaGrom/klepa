@@ -51,7 +51,7 @@ def database():
         "space_id TEXT DEFAULT 'shared', id INTEGER PRIMARY KEY, matter_id INTEGER, nudge INTEGER DEFAULT 0, "
         "source TEXT DEFAULT 'chat', created_by TEXT DEFAULT 'owner');"
         "CREATE TABLE reminder (id INTEGER PRIMARY KEY, item_id INTEGER, next_due REAL, recipients TEXT, state TEXT, "
-        "text TEXT);"
+        "text TEXT, until_done INTEGER DEFAULT 1);"
         "CREATE TABLE due_period (due_on TEXT, state TEXT);"
         "CREATE TABLE matter (title TEXT, notes TEXT, state TEXT, space_id TEXT);"
         "CREATE TABLE fact (space_id TEXT, statement TEXT, field_value TEXT, status TEXT, superseded_by INTEGER);"
@@ -366,7 +366,7 @@ def test_what_is_to_come_what_is_paid_and_what_the_family_can_see():
     put = "INSERT INTO item(on_date, state, text, space_id, id, matter_id, created_by) VALUES ('2026-05-05', 'open', "
     conn.execute(f"{put}'Visit, room 7', 'shared', 1, 1, 'first')")
     conn.execute(f"{put}'Room 7, a gift', 'personal:first', 2, NULL, 'first')")
-    conn.execute("INSERT INTO reminder VALUES (1, 1, ?, '[\"first\"]', 'active', 'x')", (at,))
+    conn.execute("INSERT INTO reminder VALUES (1, 1, ?, '[\"first\"]', 'active', 'x', 0)", (at,))
     conn.execute("INSERT INTO due_period VALUES ('2026-05-07', 'done'), ('2026-06-07', 'open')")
     conn.execute("INSERT INTO fact VALUES ('shared', 'Room 7', NULL, 'hidden', NULL)")
     conn.execute("INSERT INTO fact VALUES ('personal:first', 'Room 7', NULL, 'confirmed', NULL)")
@@ -376,6 +376,8 @@ def test_what_is_to_come_what_is_paid_and_what_the_family_can_see():
 
     assert ok(kind="reminds", day=1, time="07:00", who="first", text=["visit"], count=1)
     assert ok(kind="reminds", who="second", count=0)
+    assert ok(kind="reminds", again=False, count=1)
+    assert ok(kind="reminds", again=True, count=0)
     assert ok(kind="period", day=3, state="done", count=1)
     assert ok(kind="period", day=3, state="open", count=0)
     assert ok(kind="item", space="first", text=["gift"], count=1)

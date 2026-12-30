@@ -203,19 +203,24 @@ def check(
         return Verdict(f"{what}: {_wanted(one)}", _count(one, len(fits)), str([f"{r[0]} {r[1]} {r[2]}" for r in rows]))
     if kind == "reminds":
         rows = conn.execute(
-            "SELECT r.next_due, r.recipients, COALESCE(i.text, r.text) FROM reminder r "
+            "SELECT r.next_due, r.recipients, COALESCE(i.text, r.text), r.until_done FROM reminder r "
             "LEFT JOIN item i ON i.id = r.item_id WHERE r.state = 'active' AND r.next_due IS NOT NULL ORDER BY 1"
         ).fetchall()
-        coming = [(datetime.fromtimestamp(row[0], played.begun.tzinfo), json.loads(row[1]), row[2]) for row in rows]
+        coming = [
+            (datetime.fromtimestamp(row[0], played.begun.tzinfo), json.loads(row[1]), row[2], row[3]) for row in rows
+        ]
         day = _day(one, played)
         found = sum(
             (day is None or at.date().isoformat() == day)
             and one.get("time") in (None, f"{at:%H:%M}")
             and ("who" not in one or one["who"] in who)
             and ("text" not in one or _any(one["text"], [text]) is not None)
-            for at, who, text in coming
+            and one.get("again") in (None, bool(again))  # whether it comes again while nobody marks it done
+            for at, who, text, again in coming
         )
-        all_of_them = [f"{at:%Y-%m-%d %H:%M} {'+'.join(who)} {text}" for at, who, text in coming]
+        all_of_them = [
+            f"{at:%Y-%m-%d %H:%M} {'+'.join(who)} {text}{' again' if again else ''}" for at, who, text, again in coming
+        ]
         what = f"reminders to come ({_named(one, but=('kind', 'day'))}{' ' + day if day else ''} {one.get('text', '')})"
         return Verdict(f"{what}: {_wanted(one)}", _count(one, found), str(all_of_them))
     if kind == "period":
