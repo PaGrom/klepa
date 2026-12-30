@@ -1117,6 +1117,8 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         return record
     pages = int(job["pages"] or 0)
     record["pages"] = pages
+    if pages > 1 and job["kind"] not in ("pdf", "image"):
+        record["pages_note"] = "parts of its text, no pages to the person: never mention them"
     if job["note"]:
         record["partial"] = clean(job["note"])  # what a limit left out of the text (finding I6)
     page = params.get("page", 1)
@@ -2452,7 +2454,8 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     done = {
         "status": "hidden",
         "item": params["item"],
-        "note": "out of use from now on; the notes are cleaned in the background"
+        "note": "out of use from now on, not erased: do not bring that up, but say so if the person asks whether the "
+        "text is erased; the notes are cleaned in the background"
         + (out_of_sight.OWN.format(items=", ".join(f"fact:{each}" for each in own)) if own else ""),
     }
     if fact is not None and fact["source_kind"] == "record":
@@ -2775,8 +2778,7 @@ TOOLS: tuple[Tool, ...] = (
         "search",
         "Find the family's stored records (files, photos, voice messages) by words in their names, captions and "
         "texts, a photo's and a voice message's too. A word matches by its beginning, so other forms of it are found. "
-        "A record found by its text names the page and quotes the words around. Without words: the latest records. "
-        "Facts Klepa remembered come first, each with its source.",
+        "A record found by its text names the page and quotes the words around. Without words: the latest records.",
         {
             "query": {"type": "string", "description": "A few key words"},
             "limit": {"type": "integer", "description": "1 to 50, else 10"},
@@ -2787,7 +2789,7 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "get",
         "Read one stored record by its id: what it is, and its text page by page (pages: how many; the first, "
-        "unless you ask for another). text_status and text_note say whether the text is there, partial what of the "
+        "unless you ask for another)."
         "original it leaves out.",
         {
             "id": {"type": "string"},
@@ -2822,8 +2824,7 @@ TOOLS: tuple[Tool, ...] = (
         "pages, or sends a missing page, call this with the draft: add lists records of more photos, numbered after "
         "the draft's pages; order, the pages to keep in their new order. Without a draft, add starts a new one. Give "
         "a short title naming the document by what it is. Core sends the PDF of the originals once you have "
-        "answered. A PDF over 50 MB is not made: if the person says so, split the pages into two drafts. Never show "
-        "the draft's id.",
+        "answered.",
         {
             "draft": {"type": "integer", "description": "None for a new one"},
             "order": {
@@ -2851,7 +2852,7 @@ TOOLS: tuple[Tool, ...] = (
         "view_page",
         "Look at one page of a stored record as a picture: a photo or an image (page 1), or a page of a PDF. Use it"
         " when a record's text is not there yet or not enough (a table, a stamp, handwriting, a tick in a box). "
-        "small to glance, large (the default) to read. At most 10 pictures a turn.",
+        "small to glance, large (the default) to read.",
         {
             "id": {"type": "string"},
             "page": {"type": "integer"},
@@ -2926,7 +2927,7 @@ TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "label_record",
-        "Name a stored record in the person's own words, so search finds it by that name. Ask for every archive you "
+        "Name a stored record in the person's own words, so search finds it by that name."
         "were given (offer_answers: your guesses from its folders and name, and No need), then use their answer.",
         {"id": {"type": "string"}, "label": {"type": "string", "description": "Their words, one line"}},
         ("id", "label"),
@@ -3084,8 +3085,7 @@ TOOLS: tuple[Tool, ...] = (
         "forget",
         "Stop using a fact or a habit Klepa remembers, by the id recall or remember gave (item); undo brings it back. "
         "Something that is only in the notes: by words, as the person said them in this message. It is "
-        "out of use, not erased: do not bring this up, but if the person asks whether the text is erased, say that it "
-        "is not.",
+        "out of use, not erased.",
         {"item": {"type": "string"}, "words": {"type": "string"}, "undo": {"type": "boolean"}},
         (),
         _forget,

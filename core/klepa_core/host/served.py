@@ -30,6 +30,7 @@ GET = "klepa__get"
 VIEW_PAGE = "klepa__view_page"
 VIEW_DRAFT = "klepa__view_draft"
 MAKE_PDF = "klepa__make_pdf"
+OFFER_ANSWERS, LABEL_RECORD = "klepa__offer_answers", "klepa__label_record"
 RECORDINGS = frozenset({"voice", "video"})  # readers whose text is a transcript, kept in parts
 FILED = (  # #641: said with the file, for the same words in a tool's description were not followed
     "bills and dates · a bill, or a date within a year, in what was just sent: Klepa files it by itself in some "
@@ -142,6 +143,12 @@ def label(item: Item) -> str:
     return f"file{name}" + (f" ({item.mime})" if item.mime and _MIME.fullmatch(item.mime) else "")
 
 
+NAME_IT = (  # every archive gets a name of the person's, by which search finds it (part c of #137)
+    f"ask how to name it, with {OFFER_ANSWERS} (your guesses from its folders and name, and No need), then use their "
+    f"answer with {LABEL_RECORD}"
+)
+
+
 def _state(item: Item) -> str | None:
     """Why the file brings no text, or None when it was read."""
     if item.reader == "image" and item.state == _DONE and not any(text.strip() for text in item.texts):
@@ -196,6 +203,8 @@ def _body(item: Item, budget: int) -> tuple[str, str]:
         start = shown + 1 if shown else 1
         unit = "part" if recording else "page"
         head = f"the beginning of its {what}; read the rest with {GET}, from {unit} {start} of {count}"
+        if not recording and item.reader not in ("pdf", "image"):
+            head += " (parts of the text, no pages to the person: never mention them)"
     if item.note:
         head += f" (partial: {clean(item.note)})"
     return "\n".join(parts), head
@@ -237,18 +246,17 @@ def attachment_text(
         if item.kept_since:
             prefix += f" · kept since {item.kept_since}"
         why = _state(item)
+        named = f"; {NAME_IT}" if item.reader == "archive" else ""
         if why is not None:
-            lines.append(f"{OPEN}{prefix} · {why}{CLOSE}")
+            lines.append(f"{OPEN}{prefix} · {why}{named}{CLOSE}")
             continue
         if budget <= 0:
-            lines.append(f"{OPEN}{prefix} · its text is not shown here: read it with {GET}{CLOSE}")
+            lines.append(f"{OPEN}{prefix} · its text is not shown here: read it with {GET}{named}{CLOSE}")
             continue
         body, head = _body(item, budget)
         budget -= len(body)
-        if item.reader == "archive":  # part c of #137: its contents listed, never unpacked; the person names it
-            head += (
-                "; its table of contents, nothing unpacked: say what is in it, and ask how to name it (label_record)"
-            )
+        if item.reader == "archive":  # part c of #137: its contents listed, never unpacked
+            head += f"; its table of contents, nothing unpacked: say what is in it, and {NAME_IT}"
         if item.reader == "pdf" and item.reading:  # stage 2c-2: its scanned pages come later
             head += f"; {item.reading} scanned page(s) are being read in the background, {VIEW_PAGE} shows them now"
         lines += [f"{OPEN}{prefix} · {head}:{CLOSE}", body, f"{OPEN}end of the {label(item)}{CLOSE}"]

@@ -4,7 +4,7 @@ import pytest
 
 from helpers import MEMBER, OWNER
 from klepa_core.events import EventLog
-from klepa_core.gatekeeper.drafts import DraftRefused
+from klepa_core.gatekeeper.drafts import NOTE, DraftRefused
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.tools import GET_CHARS, TEXT_NOTES, Caller, Outside, ToolBox, ToolRefused, parse_call, signature
 from klepa_core.search import index_names, index_pages
@@ -529,11 +529,25 @@ def test_search_and_get_name_the_version_of_a_document_made_from_photos(box):
     assert (record["version"], record["pages"]) == (2, 2)
 
 
-def test_make_pdf_tells_the_model_of_the_50_mb_limit_and_the_way_round_it(box):
-    [spec] = [tool for tool in box.specs() if tool["name"] == "make_pdf"]
-    assert (
-        "A PDF over 50 MB is not made: if the person says so, split the pages into two drafts." in spec["description"]
-    )
+def test_make_pdfs_answer_tells_the_model_of_the_50_mb_limit_and_the_way_round_it():
+    """Needed only after a call, so not in every prompt."""
+    assert "a PDF over 50 MB is not made: if the person says so, split the pages into two drafts" in NOTE
+    assert "never show the draft's id" in NOTE
+
+
+@pytest.mark.parametrize(
+    ("kind", "texts", "told"),
+    [("voice", ("one", "two"), True), ("text", ("one", "two"), True), ("text", ("one",), False),
+     ("pdf", ("one", "two"), False)],
+)  # fmt: skip
+def test_get_says_that_the_pages_of_a_recording_or_a_long_text_are_no_pages_to_the_person(box, kind, texts, told):
+    issue(box.conn, MEMBER, "run-1")
+    store(box.conn, "ev-1", "member", "talk")
+    read_as(box.conn, "ev-1", *texts, kind=kind)
+    record = box.call("get", signed("get", {"id": "ev-1"}))
+    assert ("pages_note" in record) is told
+    if told:
+        assert "never mention them" in record["pages_note"]
 
 
 def test_make_pdf_takes_not_a_document_as_a_boolean_and_passes_it_on(box):

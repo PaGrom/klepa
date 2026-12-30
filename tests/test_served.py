@@ -55,6 +55,24 @@ def test_a_pdf_names_its_pages_and_a_long_one_gives_its_beginning():
     assert long.count("y") <= BEGINNING_CHARS
 
 
+@pytest.mark.parametrize("before", [(), ("y" * BEGINNING_CHARS,)])
+def test_every_archive_is_asked_its_name(before):
+    """Also one whose list finds no room beside other files."""
+    others = [item(f"ev{n}", kind="file", reader="text", name="n.txt", texts=before) for n in range(9) if before]
+    text = attachment_text([], [*others, item("zip", kind="file", reader="archive", name="a.zip", texts=("3 files",))])
+    mark = text[text.index("record zip") :]
+    assert "ask how to name it" in mark
+    assert "klepa__offer_answers" in mark
+    assert "klepa__label_record" in mark
+
+
+def test_the_pages_of_a_long_text_are_no_pages_to_the_person():
+    long = attachment_text([], [item(kind="file", reader="text", name="n.txt", texts=("y" * 2_000,) * 4)])
+    assert "from page 2 of 4 (parts of the text, no pages to the person: never mention them)" in long
+    pdf = attachment_text([], [item(kind="file", reader="pdf", name="a.pdf", texts=("y" * 2_000,) * 4)])
+    assert "never mention them" not in pdf
+
+
 def test_the_plugin_knows_a_files_text_by_its_marks():
     """#618: it takes a document's text out of what a memory flush is shown, and leaves a person's own voice. The
     plugin's test reads the same case."""
