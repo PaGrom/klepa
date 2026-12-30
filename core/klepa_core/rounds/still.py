@@ -29,6 +29,18 @@ def of_module(key: str) -> tuple[str, str] | None:
     return (module, number) if kind == MODULE and number else None
 
 
+def sender_of(conn: sqlite3.Connection, person: str, key: str) -> str | None:
+    """Who a letter is from, as the module said it."""
+    if (its := of_module(key)) is None:
+        return None
+    row = conn.execute(
+        "SELECT sender FROM module_seen WHERE person_id = ? AND module_id = ? AND number = ? "
+        "AND sender IS NOT NULL ORDER BY at DESC LIMIT 1",
+        (person, *its),
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
 def seen_now(own: Own, days: DayNotes, person: str, key: str, unsaid: Unsaid | None = None) -> Seen | None:
     """A plan, a fact or a sentence of a note as this person may see it now; None when they may not, or it is gone."""
     kind, _, ident = key.partition(":")
@@ -56,7 +68,7 @@ class Still:
 
     def against(self, person: str, key: str, since: float) -> str | None:
         """Why this one is no longer to be told to them, as one word; `since`: when it was found or set."""
-        if not self._there(person, key):
+        if not self.there(person, key):
             return GONE
         if key.startswith("item:") and (why := self._item(person, key, since)) is not None:
             return why
@@ -68,7 +80,7 @@ class Still:
         )
         return TOLD if self.conn.execute(told, (person, since, key)).fetchone() is not None else None
 
-    def _there(self, person: str, key: str) -> bool:
+    def there(self, person: str, key: str) -> bool:
         if (its := of_module(key)) is not None:
             of = split(its[1])
             return self.hub is None or (of is not None and of[0] in self.hub.accounts_of(person, its[0]))

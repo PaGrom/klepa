@@ -31,6 +31,16 @@ FIRING_OPEN = (
     "AND NOT EXISTS (SELECT 1 FROM hour_done h WHERE h.reminder_id = f.reminder_id "
     "AND h.occurrence = f.item_occurrence))"
 )
+# a reminder (r) of an item (i) asks whether it is done, with its buttons: every one that comes again, and one told once
+# of a to-do (#1240), unless another of that thing, still to come or to come again, asks everybody it goes to (#866:
+# "once more at 18:30")
+ASKS = (
+    "(r.until_done = 1 OR (i.todo = 1 AND NOT EXISTS (SELECT 1 FROM reminder w WHERE w.item_id = r.item_id "
+    "AND w.until_done = 1 AND (w.state = 'active' OR (w.state = 'done' AND EXISTS (SELECT 1 FROM reminder_firing g "
+    "WHERE g.reminder_id = w.id AND g.next_repeat_at IS NOT NULL))) "
+    "AND NOT EXISTS (SELECT 1 FROM json_each(r.recipients) p "
+    "WHERE p.value NOT IN (SELECT value FROM json_each(w.recipients))))))"
+)
 
 
 def default_kind(todo: bool, source: str) -> str:
@@ -225,8 +235,8 @@ IN_VAIN = (
 def came_last(conn: sqlite3.Connection, reminder: int, now: datetime) -> None:
     """The reminder came its last time: a one-off that never waits for ✅ has nothing left to do, once no other
     reminder of its item is still to come and its day has come (the final review's C1: a flight reminded two evenings
-    before stays open for the second and until its day). A to-do that another reminder of it waits for ✅ of is not
-    over with one more told once (#866). An event with a time of its own, or of several days, is not over before it
+    before stays open for the second and until its day). A to-do is over when somebody says so, also one told once
+    (#866, #1240). An event with a time of its own, or of several days, is not over before it
     (#267 N1): `close_past` closes it. "Now", once more, of a thing that is there (#800, `AT_ONCE`) is over as it went,
     whenever that thing is."""
     row = conn.execute(
@@ -235,10 +245,10 @@ def came_last(conn: sqlite3.Connection, reminder: int, now: datetime) -> None:
         "FROM reminder r JOIN item i ON i.id = r.item_id WHERE r.id = ?",
         (reminder,),
     ).fetchone()
-    if row is None or row["until_done"] or Rule.from_json(str(row["rule"])).kind != "once":
+    if row is None or row["until_done"] or row["todo"] or Rule.from_json(str(row["rule"])).kind != "once":
         return
     first = _iso(row["on_date"])
-    small = row["kind"] == "task" and not row["todo"] and not row["in_summary"]
+    small = row["kind"] == "task" and not row["in_summary"]
     at_once = small and row["first_at"] is not None  # one may ask for such a task
     if first is not None and first > now.date() and not at_once:
         return
@@ -249,10 +259,10 @@ def came_last(conn: sqlite3.Connection, reminder: int, now: datetime) -> None:
             return
     others = conn.execute(
         "SELECT 1 FROM reminder r WHERE r.item_id = ? AND r.id <> ? AND (r.state = 'active' "
-        "OR (? AND r.state = 'done' AND r.until_done = 1) OR (r.state = 'done' "
+        "OR (r.state = 'done' "
         "AND EXISTS (SELECT 1 FROM reminder_firing f WHERE f.reminder_id = r.id AND f.next_repeat_at IS NOT NULL "
         f"AND {FIRING_OPEN})))",  # one that still comes again to somebody else (#825)
-        (row["item_id"], reminder, row["todo"]),
+        (row["item_id"], reminder),
     ).fetchone()
     if others is None:
         set_state(conn, int(row["item_id"]), "done", now.timestamp())

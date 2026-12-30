@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
+from klepa_core.rounds.ask_town import SORT as TOWN
 from klepa_core.rounds.sorts import NEEDED, NICE
 
 from .rounds_days_of import Dates, Day, Wanted
@@ -62,7 +63,8 @@ def score(day: Day, row: Row) -> Score:
         done
         and {
             "leave": not told,
-            "bring": fits,
+            "bring": fits and find.get("sort") != TOWN,
+            "town": told and find.get("sort") == TOWN,
             "small": not told or find.get("sort") == NICE,
             "again": row["ending"] == "look_again" and _in_time(row, look, dates),
             "any": not told or fits,

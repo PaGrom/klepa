@@ -253,9 +253,10 @@ async def test_a_core_whose_tools_changed_restarts_the_gateway(setup):
 
 def test_the_gateways_digest_holds_cores_own_tools(setup):
     """What /v1/tools serves and what the digest holds come from one list (the review's M3)."""
+    from klepa_core.host.round_tools import ROUND_TOOLS
     from klepa_core.host.tools import TOOLS, specs
 
-    assert json.loads(control(setup, FakeLaunchd()).tools()) == specs()
+    assert json.loads(control(setup, FakeLaunchd()).tools()) == json.loads(json.dumps(specs([*TOOLS, *ROUND_TOOLS])))
     assert [tool["name"] for tool in specs()] == [tool.name for tool in TOOLS]
 
 

@@ -20,7 +20,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, 
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -73,6 +73,19 @@ _CHOICE = "choice.json"  # what was pressed on an update's card, before anything
 _RESULT = "module_result:"  # what that card says afterwards, by its request
 IN_PLACE = ("update", "skip")  # their answer is the card itself
 _REQUEST_BYTES = 1024 * 1024
+
+
+class Entry(Protocol):
+    """An entry of Core's own that stands otherwise than given or not: another person may only be asked (#638)."""
+
+    def line(self, person: str) -> str: ...  # how it stands with them, on the card
+
+    def button(self, person: str) -> tuple[str, str]: ...  # what a press does next: its label, `on` or `off`
+
+    def is_on(self, person: str) -> bool: ...
+
+    def turned(self, does: str, person: str) -> str: ...  # done; what the owner is told
+
 
 Lister = Callable[[Bundle], Awaitable[Sequence[Mapping[str, Any]]]]
 
@@ -193,6 +206,7 @@ class ModuleDesk:
         self.on_drop: Callable[[str, str | None], Awaitable[None]] | None = None
         self._one = asyncio.Lock()  # requests and presses, one at a time: each counts the budget and then writes
         self._pressed_now: set[str] = set()
+        self.entries: dict[str, Entry] = {}  # by id: those that tell themselves how they stand
         self._by_word: str | None = None  # the owner, once their turn has the line for the card
         self._stuck: set[str] = set()  # what could not be deleted: said once, and passed over
         self._updates_at = float("-inf")
@@ -521,10 +535,10 @@ class ModuleDesk:
             ("\n".join([module.title, *mark]), does, self._on_for(self.store.people(module.id), module.id))
             for module, (mark, does) in zip(modules, said, strict=True)
         ]
-        if self.bot.on_own is not None:
-            title = self._say("module_links_button")
-            parts.append((title, self._say("module_does_links"), self._on_for(self.store.builtin_people(LINKS.id))))
-            actions.append((title, f"{OWN_ACTION}{LINKS.id}"))
+        for one in self._own():
+            title = self._say(f"module_{one}_button")
+            parts.append((title, self._say(f"module_does_{one}"), self._on_for(self._have(one))))
+            actions.append((title, f"{OWN_ACTION}{one}"))
         rows = [[(self._say("module_list_more_button", title=title), action)] for title, action in actions]
         rows += [
             [(self._say("module_list_add_button", title=bundle.title), f"{MODULES_ACTION}{ADD}{bundle.id}")]
@@ -666,10 +680,11 @@ class ModuleDesk:
 
     async def _asked(self, person_id: str, chat_id: int, row_id: int, attempt: str, args: dict[str, Any]) -> Said:
         which = str(args["which"])
-        if which == "links" and self.bot.on_own is None:
-            return Said("Klepa looks at no links in this home.")
+        if which != "all" and which not in self._own():
+            does = "looks at no links" if which == "links" else "does not write first"
+            return Said(f"Klepa {does} in this home.")
         key = f"own_card:{which}:{row_id}"  # one card for a message, however often the model tries
-        text, rows = self._own_card(LINKS.id) if which == "links" else await self._list()
+        text, rows = self._own_card(which) if which != "all" else await self._list()
         if not self.bot.queued(key) and not (self.bot.ask(key, text, rows) if rows else self.bot.say(key, text)):
             return Said("There is no service chat yet, so the card cannot be shown.")
         if which == "all":
@@ -682,7 +697,7 @@ class ModuleDesk:
     async def own_pressed(self, action: str) -> tuple[str, Rows]:
         """The button beside the status, or one of the card's: `own:<entry>`, `own:<entry>:<on or off>:<person>`."""
         entry_id, _, change = action.removeprefix(OWN_ACTION).partition(":")
-        if entry_id not in BUILTINS:
+        if entry_id not in self._own():
             return self._say("module_unknown"), []
         if not change:
             return self._own_card(entry_id)
@@ -690,11 +705,22 @@ class ModuleDesk:
         async with self._one:
             return self._own_changed(entry_id, does, person_id)
 
+    def _own(self) -> list[str]:
+        """The entries that there is something to give of."""
+        return [] if self.bot.on_own is None else [LINKS.id, *self.entries]
+
+    def _have(self, entry_id: str) -> list[str]:
+        if (entry := self.entries.get(entry_id)) is not None:
+            return [one for one in self.names if entry.is_on(one)]
+        return self.store.builtin_people(entry_id)
+
     def _own_card(self, entry_id: str) -> tuple[str, Rows]:
         """Who has it now, what it means, and a button for each person."""
-        have = self.store.builtin_people(entry_id)
+        have, entry = self._have(entry_id), self.entries.get(entry_id)
         people = [
             self._say(f"module_own_{'has' if one in have else 'has_not'}", person=name)
+            if entry is None
+            else entry.line(one)
             for one, name in self.names.items()
         ]
         text = self._say(f"module_{entry_id}_card", people="\n".join(people))
@@ -704,8 +730,11 @@ class ModuleDesk:
 
     def _own_button(self, entry_id: str, person_id: str) -> Rows:
         """What a press changes of what this person has now."""
-        does = "off" if person_id in self.store.builtin_people(entry_id) else "on"
-        label = self._say(f"module_own_{does}_button", person=self.names[person_id])
+        if (entry := self.entries.get(entry_id)) is not None:
+            label, does = entry.button(person_id)
+        else:
+            does = "off" if person_id in self._have(entry_id) else "on"
+            label = self._say(f"module_own_{does}_button", person=self.names[person_id])
         return [[(label, f"{OWN_ACTION}{entry_id}:{does}:{person_id}")]]
 
     # --- the updates of Klepa's own modules (#882) ---
@@ -1086,23 +1115,29 @@ class ModuleDesk:
     def _own_changed(self, entry_id: str, does: str, person_id: str) -> tuple[str, Rows]:
         """An entry of Core's own (builtin.py), by a press or by the command: there is nothing of it to stop or to
         remove. What to tell the owner, with the button that changes it back."""
-        if does not in ("on", "off") or person_id not in self.names:
+        there = entry_id == LINKS.id or entry_id in self.entries
+        if not there or does not in ("on", "off") or person_id not in self.names:
             return self._say("module_unknown"), []
         try:
             text = self._own_change(entry_id, does, person_id)
         except Exception as exc:
             self.events.log("module_change_failed", {"error": type(exc).__name__})
             text = self._say("module_failed")
-        return text, self._own_button(entry_id, person_id)
+        people = list(self.names) if entry_id in self.entries else [person_id]  # the card's own take no second press
+        return text, [row for one in people for row in self._own_button(entry_id, one)]
 
     def _own_change(self, entry_id: str, does: str, person_id: str) -> str:
-        if does == "off":
+        entry, text = self.entries.get(entry_id), None
+        if does == "off":  # what it does ends first: with the words for it gone alone, nobody could stop it any more
+            text = None if entry is None else entry.turned(does, person_id)
             self.store.take_builtin(entry_id, person_id)
         elif over := self._over([], [person_id], entry_id):
             return self._say("module_full", title=self._say(f"module_{entry_id}_title")) + "\n" + self._over_lines(over)
         else:
             self.store.give_builtin(entry_id, person_id)
         self.events.log(f"module_turned_{does}", {"module": entry_id, "person": person_id})
+        if entry is not None:
+            return text or entry.turned(does, person_id)
         return self._say(f"module_{entry_id}_{does}", person=self.names[person_id])
 
     # --- its parts ---

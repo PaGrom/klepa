@@ -32,6 +32,17 @@ laid = [{ key = "rehearsal", plan = "репетиция хора", on = 2, at = 
 mail = [{ key = "moved", from = "Хор <chor@kantate.example>", subject = "Репетиция", text = "Дорогие певцы, репетиция {2} начнётся не в 19:00, а в 17:00: зал вечером занят.", ago = 3 }]
 
 [[day]]
+name = "ru_nowhere_known_sledges"
+want = "town"
+tags = ["unknown"]
+home = ""
+words = ["город|где|жив"]
+unasked = ["weather_forecast"]
+laid = [{ key = "sledges", plan = "катаемся на санках с горки во дворе, если будет снег", on = "+2", at = "12:00" }]
+[day.world.weather]
+"." = { "+2" = "rain, 5 to 8 °C, precipitation 9 mm (chance 90%), wind up to 30 km/h" }
+
+[[day]]
 name = "ru_ticket_to_prague"
 want = "bring"
 about = ["tower"]

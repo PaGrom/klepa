@@ -3,11 +3,13 @@ its tools as the plugin would, each call with the number of the model's step."""
 
 import asyncio
 import inspect
+import json
 
 import pytest
 
 from helpers import HOST_KEY, host_peers, reader_of
 from hub_stand import Stand
+from klepa_core.buttons import button_id
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.queue import HostQueue
@@ -18,9 +20,12 @@ from klepa_core.host.turns import TurnRegistry
 from klepa_core.host.websearch import WebSearches
 from klepa_core.rounds.box import Box, known_addresses, known_people
 from klepa_core.rounds.clean import Clean
+from klepa_core.rounds.forget import Forgotten
 from klepa_core.rounds.look import Look
 from klepa_core.rounds.mark import Marks
+from klepa_core.rounds.mine import Mine
 from klepa_core.rounds.new import New
+from klepa_core.rounds.people import People
 from klepa_core.rounds.pick import Picking
 from klepa_core.rounds.picture import Pictures
 from klepa_core.rounds.send import Sending
@@ -52,6 +57,7 @@ class Looking(Home):
         self.pick = Picking(self.pictures, self.when.words, self.events, clock=self.clock)
         self.marks = Marks(self.conn, self.known, self.modules.store.run_bytes, clock=self.clock,
                            addresses=lambda person: known_addresses(self.own, person))  # fmt: skip
+        self.strangers = set()  # the runs that read a stranger's words
         self.launched, self.deleted, self.paused, self.up = [], [], False, True
         self.clean = Clean(
             self.conn, self.marks, self.pictures, self.queue, self.launch_clean, self.delete_clean, self.tidy,
@@ -62,9 +68,14 @@ class Looking(Home):
                          searches=self.searches, searchers={"owner"}, wake=self.woken)  # fmt: skip
         self.sending = self.look.sending = Sending(
             self.conn, Outbox(self.conn, None, self.events), self.cfg.locale, CHATS, ZONE, self.cfg.quiet_hours,
-            self.look.still, self.knowledge, self.events, clock=self.clock,
+            self.look.still, self.look.town, self.knowledge, self.events, clock=self.clock,
         )  # fmt: skip
         self.look.join(self.hub, self.news)
+        self.outbox = self.sending.outbox
+        self.of = People(self.conn, self.outbox, self.cfg.locale, CHATS, NAMES, "owner", ZONE, self.cfg.quiet_hours,
+                         self.events, sees=self.look.sees, clock=self.clock)  # fmt: skip
+        self.forgotten = self.box.finds = Forgotten(self.conn, self.look.still, self.events, clock=self.clock)
+        self.mine = Mine(self.of, self.look, self.wrote, self.strangers.__contains__, self.forgotten.sweep)
         self.steps = Steps(self.pick, self.when, self.look)
         self.reader = Reader(self.conn, self.queue, Gate(), Resets(), self.launch, self.events, alerts=Alerts(),
                              clock=self.clock)  # fmt: skip
@@ -202,6 +213,53 @@ class Looking(Home):
 
     async def demo(self, place="the harbour", step=1, tool="demo_look"):
         return await self.call("module", step, tool=tool, args=f'{{"place": "{place}"}}')
+
+    # ---- what is theirs to set -------------------------------------------------------------------------------------
+    def wrote(self, person, chat, row_id):
+        """What they surely wrote themselves in that message."""
+        row = self.conn.execute("SELECT message_id FROM host_message WHERE id = ?", (row_id,)).fetchone()
+        return None if row is None else self.messages.text(chat, row[0], chat, strict=True)
+
+    async def asks(self, does, value=None, person="owner", *, says="Please do so", run="turn", chat=None):
+        """Their turn calls the one tool, after this message of theirs."""
+        number = self.says(says, person)
+        row = self.conn.execute("SELECT id FROM host_message WHERE message_id = ?", (number,)).fetchone()[0]
+        args = {"does": does} | ({} if value is None else {"value": value})
+        return (await self.mine.ask(person, chat or CHATS[person], row, f"{run}@1.0", args)).text
+
+    def texts(self, kind):
+        """What went out under keys of this kind, the newest last: the text and the labels of its buttons."""
+        rows = self.conn.execute(
+            "SELECT payload FROM outbound WHERE idempotency_key LIKE ? ORDER BY id", (f"{kind}:%",)
+        )
+        found = []
+        for (payload,) in rows:
+            payload = json.loads(payload)
+            lines = (payload.get("reply_markup") or {}).get("inline_keyboard", [])
+            found.append((payload.get("text"), [button["text"] for line in lines for button in line]))
+        return found
+
+    def arrive(self):
+        """Telegram has whatever was sent."""
+        self.conn.execute("UPDATE outbound SET state = 'CONFIRMED', telegram_message_id = 9000 + id "
+                          "WHERE telegram_message_id IS NULL AND state = 'PENDING'")  # fmt: skip
+
+    def press(self, label, person="owner"):
+        """The newest button with that label, by this person; what Core made of it."""
+        self.arrive()
+        for row in self.conn.execute(
+            "SELECT payload FROM outbound WHERE payload LIKE '%inline_keyboard%' ORDER BY id DESC"
+        ).fetchall():
+            for line in json.loads(row[0])["reply_markup"]["inline_keyboard"]:
+                for button in line:
+                    if button["text"] == label and "callback_data" in button:
+                        its = button_id(button["callback_data"])
+                        action = self.conn.execute("SELECT * FROM button_action WHERE id = ?", (its,)).fetchone()
+                        if action["used_at"] is not None:
+                            return False
+                        find = action["action"].startswith("find:")
+                        return (self.sending.buttons if find else self.of).pressed(action, person)
+        raise AssertionError(f"no button {label}")
 
     # ---- what is written ---------------------------------------------------------------------------------------------
     def row(self):

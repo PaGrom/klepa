@@ -2,13 +2,16 @@
 
 import asyncio
 import dataclasses
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from helpers import MEMBER, OWNER
+from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.tools import ToolRefused
 from klepa_core.modules import desk as desk_module
 from klepa_core.modules.hub import ModuleHub
+from klepa_core.rounds.people import People
 from test_module_desk import Stand, stand  # noqa: F401  the fixture
 
 pytestmark = pytest.mark.usefixtures("core_db")
@@ -112,6 +115,13 @@ def hub(own):
     return hub
 
 
+async def test_when_it_cannot_be_turned_off_they_can_still_say_so_themselves(rounds, monkeypatch):
+    rounds.desk._own_changed("rounds", "on", "owner")
+    monkeypatch.setattr(rounds.desk.entries["rounds"], "take", lambda person: 1 / 0)
+    rounds.desk._own_changed("rounds", "off", "owner")
+    assert rounds.store.builtin_people("rounds") == ["owner"]
+
+
 async def test_a_sentence_of_the_owners_brings_the_card_and_changes_nothing(own, hub):
     assert "modules_card(" in hub.part("owner")
     for _ in range(2):  # the model tries the same message again: one card
@@ -199,3 +209,46 @@ async def test_a_pinned_card_from_before_gets_the_button_by_itself(stand, servic
     await stand.outbox.send_due()
     await stand.bot.tend_card()
     assert len(stand.sent()) == after  # once
+
+
+# ---- an entry that tells itself how it stands (#638) -----------------------------------------------------------------
+@pytest.fixture
+def rounds(own):
+    names = {member.person_id: member.name for member in own.cfg.members}
+    own.desk.entries["rounds"] = People(
+        own.conn, Outbox(own.conn, None, own.events), own.cfg.locale, {"owner": OWNER, "member": MEMBER}, names,
+        "owner", ZoneInfo(own.cfg.timezone), own.cfg.quiet_hours, own.events, clock=lambda: own.now,
+    )  # fmt: skip
+    return own
+
+
+async def test_the_rounds_stand_in_the_list_and_have_a_card_of_their_own(rounds, service_tg, service_api):
+    rounds.bot.on_modules = rounds.desk.list_pressed
+    await rounds.bot.send_status("s1")
+    await pressed(rounds, service_tg, service_api, "Modules")
+    assert "Writing first\nKlepa looks by herself" in rounds.last()
+    await pressed(rounds, service_tg, service_api, "About: Writing first")
+    assert "\u2022 Owner: off\n\u2022 Member: off" in rounds.last()
+    assert set(rounds.buttons()) == {"Turn on: Owner", "Offer it: Member"}
+    await pressed(rounds, service_tg, service_api, "Offer it: Member")
+    assert "asks in their own chat" in rounds.last()
+    assert set(rounds.buttons()) == {"Turn on: Owner", "Take it back: Member"}  # the other may come next
+    assert rounds.store.builtin_people("rounds") == ["member"]  # so that a word of theirs can turn it on
+    await pressed(rounds, service_tg, service_api, "Turn on: Owner")
+    assert "writing first is on" in rounds.last()
+    text, _ = await rounds.desk._list()
+    assert text.split("Writing first")[1].splitlines()[2] == "On for: Owner"  # the other is only asked so far
+
+
+async def test_a_sentence_of_the_owners_brings_that_card(rounds, hub):
+    said = await hub.call("owner", "run", "modules_card", '{"which": "rounds"}', chat_id=OWNER, row_id=7)
+    assert "Nothing has changed yet" in said.text
+    assert "to whom should Klepa write first?" in rounds.last()
+
+
+async def test_where_there_are_none_the_model_and_the_command_hear_so(own, hub):
+    said = await hub.call("owner", "run", "modules_card", '{"which": "rounds"}', chat_id=OWNER, row_id=7)
+    assert "does not write first" in said.text
+    own.do(action="on", module="rounds", person="member")
+    await own.desk.look()
+    assert own.store.builtin_people("rounds") == []

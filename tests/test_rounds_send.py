@@ -221,6 +221,14 @@ async def test_the_loop_sends_first_then_queues_and_wakes_the_reader(monkeypatch
         def send_pending(self):
             seen.append("sent")
 
+    class People:
+        def tell_restored(self):
+            seen.append("told")
+
+    class Forgotten:
+        def sweep(self):
+            seen.append("swept")
+
     class Ticks:
         async def tick(self):
             seen.append("ticked")
@@ -230,5 +238,5 @@ async def test_the_loop_sends_first_then_queues_and_wakes_the_reader(monkeypatch
         stop.set()
 
     monkeypatch.setattr(run, "sleep_or_stop", pause)
-    await run.keep(Ticks(), Sends(), lambda: seen.append("woken"), asyncio.Event())
-    assert seen == ["sent", "ticked", "woken"]
+    await run.keep(Ticks(), Sends(), People(), Forgotten(), lambda: seen.append("woken"), asyncio.Event())
+    assert seen == ["told", "swept", "sent", "ticked", "woken"]
