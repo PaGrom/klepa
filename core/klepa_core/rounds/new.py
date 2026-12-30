@@ -111,11 +111,11 @@ class New:
 
     def known(self, person: str, number: int, module: str, text: str) -> str:
         """Core's line above what a module returned: which of it is not new to them, or to her."""
-        found: dict[str, set[str]] = {"turn": set(), "round": set(), "passed": set()}
+        found: dict[str, set[str]] = {"turn": set(), "told": set(), "round": set(), "passed": set()}
         for row in self.conn.execute(  # of a look that failed nothing counts as looked at
-            "SELECT s.number, CASE WHEN r.ending = 'bring' AND NOT EXISTS (SELECT 1 FROM round_matter m WHERE "
-            "m.round_id = r.id AND m.came = 'told' AND m.key = ? || ':' || s.module_id || ':' || s.number) "
-            "THEN 'passed' ELSE s.seen_by END AS how "
+            "SELECT s.number, CASE WHEN EXISTS (SELECT 1 FROM round_matter m WHERE m.round_id = r.id "
+            "AND m.came = 'told' AND m.key = ? || ':' || s.module_id || ':' || s.number) THEN 'told' "
+            "WHEN r.ending = 'bring' THEN 'passed' ELSE s.seen_by END AS how "
             "FROM module_seen s JOIN module_seen now ON now.person_id = s.person_id "
             "AND now.module_id = s.module_id AND now.number = s.number AND now.round_id = ? "
             "LEFT JOIN round r ON r.id = s.round_id WHERE s.person_id = ? AND s.module_id = ? AND s.round_id != ? "
@@ -125,9 +125,11 @@ class New:
             if str(row["number"]) in text:
                 found[str(row["how"])].add(str(row["number"]))
         said = [f"read together with them already: {', '.join(sorted(found['turn']))}"] if found["turn"] else []
-        if earlier := sorted(found["round"] - found["turn"]):
+        if told := sorted(found["told"] - found["turn"]):
+            said.append(f"you told them of it already: {', '.join(told)}")
+        if earlier := sorted(found["round"] - found["told"] - found["turn"]):
             said.append(f"seen in an earlier look: {', '.join(earlier)}")
-        if passed := sorted(found["passed"] - found["round"] - found["turn"]):
+        if passed := sorted(found["passed"] - found["round"] - found["told"] - found["turn"]):
             said.append(f"{PASSED}: {', '.join(passed)}")
         return f"[Klepa: {'; '.join(said)}]\n" if said else ""
 

@@ -304,7 +304,7 @@ async def test_after_a_find_what_she_only_saw_in_the_list_stays_new(ferry):
     await show(ferry, 2, new=True)
     line = ferry.new.known("member", 2, "demo", "11.40 11.39")
     assert line == (
-        "[Klepa: seen in an earlier look: 11.40; "
+        "[Klepa: you told them of it already: 11.40; "
         "only passed by in a look that ended with another find, so not weighed yet: 11.39]\n"
     )
     ended(ferry, 2, "running")
