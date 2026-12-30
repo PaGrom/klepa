@@ -1251,6 +1251,16 @@ def _own_message(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Messag
     return MessageSource(caller.chat_id, message, text)
 
 
+def _no_wish_for_looks(box: ToolBox, source: MessageSource, quote: str) -> None:
+    """A wish for the looks (#638) is this person's alone, and what they stop watching for goes: no fact beside it."""
+    for (words,) in box.conn.execute(
+        "SELECT words FROM round_interest WHERE chat_id = ? AND message_id = ? AND ended_at IS NULL",
+        (source.chat_id, source.message_id),
+    ):
+        if normalize(str(words)) in normalize(quote):
+            raise ToolRefused("that sentence is a wish for your looks already, and theirs alone: nothing to remember")
+
+
 KEPT_BY_CORE = (
     "kept for this person alone, as {why}: in the line tell them first that "
     "it is theirs alone, only then that they can write that it is for everyone (a button does not count); "
@@ -1641,6 +1651,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 by_word = by_word and kept is not None
     else:
         source, external = _own_message(box, caller, params), False
+        _no_wish_for_looks(box, source, params["quote"])
         private = params.get("private", False)
         for_all = not private and params.get("for_everyone", False) and _for_everyone(box, caller, source.message_id)
         by_core = not private and knowledge.saw_own_personal(
@@ -2222,6 +2233,7 @@ def _learn_habit(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     source = _own_message(box, caller, params)
     if params["kind"] == NOTES:
         return _notes_of_days(box, caller, params, source)
+    _no_wish_for_looks(box, source, params["quote"])
     try:
         habit = knowledge.learn_habit(
             person=caller.person_id, kind=params["kind"], value=params["value"], quote=params["quote"], source=source

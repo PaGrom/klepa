@@ -225,7 +225,7 @@ async def test_the_rounds_stand_in_the_list_and_have_a_card_of_their_own(rounds,
     assert set(rounds.buttons()) == {"Turn on: Owner", "Offer it: Member"}
     await pressed(rounds, service_tg, service_api, "Offer it: Member")
     assert "asks in their own chat" in rounds.last()
-    assert set(rounds.buttons()) == {"Take it back: Member"}
+    assert set(rounds.buttons()) == {"Turn on: Owner", "Take it back: Member"}  # the other may come next
     assert rounds.store.builtin_people("rounds") == ["member"]  # so that a word of theirs can turn it on
     await pressed(rounds, service_tg, service_api, "Turn on: Owner")
     assert "writing first is on" in rounds.last()

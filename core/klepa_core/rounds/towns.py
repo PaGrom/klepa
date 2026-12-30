@@ -68,16 +68,22 @@ class Place:
 @dataclass(frozen=True)
 class Where:
     """`home`: None when nothing says it, or what does contradicts itself. `last`: the day up to which trips are
-    known."""
+    known. `nothing`: these lines were read, and none of them nor the config says anything of a home."""
 
     home: str | None = None
     away: tuple[Place, ...] = ()
     unclear: tuple[tuple[date, date], ...] = ()
     last: date = date.max
+    nothing: bool = False
 
     @property
     def towns(self) -> list[str]:
         return list(dict.fromkeys([*([self.home] if self.home else []), *(one.town for one in self.away)]))
+
+    def quiet_day(self, first: date, last: date) -> bool:
+        """One day, on which nothing says that they are away or may be."""
+        days = [(one.since, one.until) for one in self.away] + [*self.unclear]
+        return first == last <= self.last and not any(since <= first <= until for since, until in days)
 
     def at(self, first: date, last: date) -> tuple[str | None, list[str]]:
         """The home town and those they are in on these days. Neither when that is not clear: a matter of several days

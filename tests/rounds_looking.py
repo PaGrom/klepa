@@ -68,7 +68,7 @@ class Looking(Home):
                          searches=self.searches, searchers={"owner"}, wake=self.woken)  # fmt: skip
         self.sending = self.look.sending = Sending(
             self.conn, Outbox(self.conn, None, self.events), self.cfg.locale, CHATS, ZONE, self.cfg.quiet_hours,
-            self.look.still, self.knowledge, self.events, clock=self.clock,
+            self.look.still, self.look.town, self.knowledge, self.events, clock=self.clock,
         )  # fmt: skip
         self.look.join(self.hub, self.news)
         self.outbox = self.sending.outbox

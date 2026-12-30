@@ -19,6 +19,7 @@ from ..host.tools import ToolRefused
 from ..host.websearch import WEB_SEARCH
 from . import sorts
 from .again import Again, Unfit, moment_of
+from .ask_town import SORT, AskTown
 from .box import Box, Turn
 from .mark import OVER
 from .question import named_in
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
     from .new import New
 
 ENDINGS = ("bring", "leave", "look_again")
+ASK_TOWN = "ask_town"  # ends it too, where it is offered (ask_town.py)
 DO = ("put it down", "remind me", "show it")
 LEAVE = ("nothing new", "known already", "not important", "unsure")
 FAMILY = "family"  # `from` of a find that rests on what they have themselves
@@ -46,8 +48,8 @@ SAY_DONE = "This look has ended. Answer with the one word: done."
 
 
 class Endings:
-    def __init__(self, box: Box, shown: Shown, again: Again, events: EventLog) -> None:
-        self.box, self.shown, self.again, self.events = box, shown, again, events
+    def __init__(self, box: Box, shown: Shown, again: Again, town: AskTown, events: EventLog) -> None:
+        self.box, self.shown, self.again, self.town, self.events = box, shown, again, town, events
         self.pictures, self.marks, self.still = box.pictures, box.marks, again.still
         self.conn: sqlite3.Connection = box.conn
         self._town_said: set[int] = set()
@@ -77,6 +79,36 @@ class Endings:
             self._end(turn, "look_again", None, keep=[key])
             self._came(turn.number, key, "waiting")
             self.again.put(turn.number, turn.person, key, at, params["because"], self.pictures.clock())
+        return {"status": "noted", "say": SAY_DONE}
+
+    def ask_town(self, turn: Turn, params: Mapping[str, Any]) -> dict[str, Any]:
+        """The question goes the way of a find: it is this look's one message."""
+        self._on(turn)
+        try:
+            [key] = self._keys(turn, [params["about"]], "about")
+            _, seen = self.box.matter(turn, str(params["about"]))
+            if not seen.own or seen.kept:
+                raise Unfit("about: a matter in the family's own words, which nobody keeps")
+            if (why := self.town.why_not(turn.person, key)) is not None:
+                raise Unfit(why)
+            self._not_muted(turn.person, key, "matter")
+            text = tidy(clean(str(params["text"])))
+            if "?" not in text:
+                raise Unfit("text: the question itself, to them")
+            if (why := wrong(text, self.seen(turn.number, of=()))) is not None:
+                raise Unfit(why)
+        except Unfit as why:
+            raise self._refuse(turn, str(why)) from None
+        now = self.pictures.clock()
+        with transaction(self.conn):
+            self._end(turn, "bring", None, keep=[key])
+            self._came(turn.number, key, "told")
+            self.conn.execute(
+                "INSERT INTO find(round_id, person_id, about, sort, text, state, made_at) "
+                "VALUES (?, ?, ?, ?, ?, 'waiting', ?)",
+                (turn.number, turn.person, key, SORT, text, now),
+            )
+        self.events.log("find_made", {"sort": SORT})
         return {"status": "noted", "say": SAY_DONE}
 
     async def bring(
@@ -316,9 +348,9 @@ class Endings:
         these = ", ".join([*sorted(hosts)[:20], *sorted(modules)])
         return f"{these} (with commas, if it is several); or {FAMILY}, when nothing in it is from outside"
 
-    def _not_muted(self, person: str, site: str) -> None:
-        muted = "SELECT 1 FROM taste WHERE person_id = ? AND kind = 'sender' AND value = ? AND undone_at IS NULL"
-        if self.conn.execute(muted, (person, site)).fetchone() is not None:
+    def _not_muted(self, person: str, value: str, kind: str = "sender") -> None:
+        muted = "SELECT 1 FROM taste WHERE person_id = ? AND kind = ? AND value = ? AND undone_at IS NULL"
+        if self.conn.execute(muted, (person, kind, value)).fetchone() is not None:
             raise Unfit("they asked not to hear of this: leave it")
 
     def _wish(self, turn: Turn, params: Mapping[str, Any], about: Sequence[str]) -> int | None:

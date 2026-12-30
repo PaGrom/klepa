@@ -171,6 +171,8 @@ class Recent:
         keys = self.conn.execute(
             "SELECT key FROM round_matter WHERE round_id = ? AND came = 'told' ORDER BY at, key", (row["round_id"],)
         )
+        if row["sort"] == "home town":
+            return f"{key}, asks where they live (an answer: remember it for the family in their words; else let it be)"
         about = [one for (key_,) in keys if (one := _by_id(str(key_))) is not None]
         pressed = [f"pressed: {row['pressed']}"] if row["pressed"] else []
         return ", ".join([key, *([f"about {' '.join(about)}"] if about else []), *pressed])

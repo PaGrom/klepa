@@ -6,6 +6,7 @@ Twice a day Core looks at what is near for one person, and a run of its own may 
 # Core's tools that nobody but the rounds' agent is shown: what the small steps answer with, and those of a look alone
 TOOLS = (
     "places", "pick", "when_it_matters", "questions", "remembered", "ask_outside", "bring", "leave", "look_again",
+    "ask_town",
 )  # fmt: skip
 # and those of a person's turn that a look has too, each in a way of its own (box.py)
 BOX = ("matters", "recall", "search", "get", "module")

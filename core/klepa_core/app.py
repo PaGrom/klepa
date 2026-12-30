@@ -1273,8 +1273,8 @@ def _rounds(
                 language=LANGUAGES.get(cfg.locale.code, "English"),
                 web_title=cfg.locale.text("rounds_search"))  # fmt: skip
     clock = Clock(conn, own.members, zone, cfg.quiet_hours, limit.used, events, again=look.again)
-    look.sending = Sending(conn, outbox, cfg.locale, own.members, zone, cfg.quiet_hours, look.still, tools.knowledge,
-                           events)  # fmt: skip
+    look.sending = Sending(conn, outbox, cfg.locale, own.members, zone, cfg.quiet_hours, look.still,
+                           look.town, tools.knowledge, events)  # fmt: skip
     steps = Steps(picking, words, look)
     reader.steps = tools.steps = steps
     tools.tools |= {tool.name: tool for tool in ROUND_TOOLS}

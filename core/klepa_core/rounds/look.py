@@ -23,9 +23,11 @@ from ..host.websearch import WEB_SEARCH, WebSearches
 from ..modules.released import RELEASED
 from . import BOX
 from .again import Again
+from .ask_town import INSTRUCTION as TOWN_QUESTION
+from .ask_town import AskTown
 from .box import Box, Turn
 from .clean import Clean, canonical, texts, web_line
-from .endings import ENDINGS, SAY_DONE, Endings
+from .endings import ASK_TOWN, ENDINGS, SAY_DONE, Endings
 from .instruction import look_instruction
 from .mark import NOT_NOW, Marks
 from .pick import UNSERVED_SECONDS, Picking
@@ -41,7 +43,7 @@ if TYPE_CHECKING:
     from .send import Sending
 
 OWN = ("matters", "recall", "remembered", "search", "get")
-LOOK_TOOLS = frozenset({*BOX, "remembered", "ask_outside", *ENDINGS})
+LOOK_TOOLS = frozenset({*BOX, "remembered", "ask_outside", *ENDINGS, ASK_TOWN})
 NO_SEARCH = "The web cannot be searched in this look. Go on without it, and guess nothing."
 NO_ENDING = "no ending"  # `round.why` of a run that said nothing
 NO_TOOL = "There is no such tool in this look. {these}"
@@ -79,7 +81,8 @@ class Look:
         self.shown, self.language, self.web_title = Shown(), language, web_title
         self.still = Still(own_box.own, own_box.days, own_box.paper, clock=self.pictures.clock)
         self.again = Again(self.pictures, self.marks, self.still, quiet)
-        self.endings = Endings(own_box, self.shown, self.again, events)
+        self.town = AskTown(self.conn, self.pictures.places, clock=self.pictures.clock)
+        self.endings = Endings(own_box, self.shown, self.again, self.town, events)
         self.sending: Sending | None = None  # what takes a find to its person
 
     def join(self, hub: ModuleHub, news: New) -> None:
@@ -215,7 +218,11 @@ class Look:
         names += ["klepa__ask_outside"] if "query" in found.values() else []
         names += [f"klepa__{name}" for name in ENDINGS]
         part = "" if self.hub is None else self.hub.round_part(person, without(self.conn, person))
-        return look_instruction(self.language) + part, names
+        town = ""
+        if self.town.may(person):
+            names.append(f"klepa__{ASK_TOWN}")
+            town = TOWN_QUESTION.format(language=self.language)
+        return look_instruction(self.language) + town + part, names
 
     def called(self, turn: Turn, name: str, params: dict[str, Any]) -> Any:
         """One call of one of Core's tools."""
@@ -223,7 +230,7 @@ class Look:
             raise ToolRefused(NO_TOOL.format(these=f"It has: {', '.join(sorted(LOOK_TOOLS))}."), reason="round tool")
         if name == "bring":
             return self.endings.bring(turn, params, old=self._old.get(turn.number, ()), hub=self.hub, news=self.news)
-        if name in ENDINGS:  # it may always end, however many calls it had
+        if name in (*ENDINGS, ASK_TOWN):  # it may always end, however many calls it had
             return getattr(self.endings, name)(turn, params)
         if self.marks.over(turn.number):
             raise ToolRefused(SAY_DONE, reason="round over")

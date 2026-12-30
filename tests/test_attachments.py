@@ -8,7 +8,7 @@ import re
 import pytest
 
 from helpers import MEMBER, OWNER, Clock, host_peers, issue_waiting, job_of, record, told
-from klepa_core.buttons import DOUBLE_TAP_SECONDS, button_id
+from klepa_core.buttons import DOUBLE_TAP_SECONDS, button_id, callback_data
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.attachments import Attachments
 from klepa_core.gatekeeper.intake import Classified
@@ -1236,8 +1236,10 @@ async def test_a_press_under_what_she_wrote_first_goes_to_the_rounds(setup):
         button, key = f"{number}" * 32, f"find:{number}"
         markup = {"inline_keyboard": [[{"text": "x", "callback_data": callback_data(button)}]]}
         attachments.outbox.enqueue_text(key, OWNER, "text", reply_markup=markup)
-        conn.execute("INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, 9e12)",
-                     (button, action, OWNER, key))  # fmt: skip
+        conn.execute(
+            "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, 9e12)",
+            (button, action, OWNER, key),
+        )
         confirm(conn, key, 700 + number)
         await attachments.press(press_of(conn, key, 700 + number))
     assert [action for action, _ in taken] == ["find:1:useful", "rounds:on:owner"]

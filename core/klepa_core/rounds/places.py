@@ -6,8 +6,8 @@ the next weeks (a ticket, a stay), and answers with towns and days. It runs only
 
 Core holds the answer in memory alone, and uses it only while these lines are as they were: when one has changed, was
 forgotten or is kept since, no town is known until the step has read them anew. What somebody keeps to themselves is
-never among the lines: on the days of a trip that this person keeps, no town is known. Nobody is asked about it: a find
-names its town, and a wrong one is corrected in words.
+never among the lines: on the days of a trip that this person keeps, no town is known. A find names its
+town, and a wrong one is corrected in words; the home is asked for once, when nothing at all says it (`ask_town.py`).
 """
 
 from __future__ import annotations
@@ -175,7 +175,7 @@ class Places:
             return Where(last=date.min)
         homes: dict[bool, list[str]] = {True: [], False: []}
         for one in said:
-            if one.what == "home":
+            if one.what == "home" and one.town:
                 homes[any(sources[key].own and named_in(sources[key].text, one.town) for key in one.keys)].append(
                     one.town
                 )
@@ -190,7 +190,9 @@ class Places:
             if one.seen.kept and one.how == "" and one.until is not None and one.until > one.day
         ]
         ordered = sorted(away, key=lambda one: (one.since, one.until, one.town))
-        return Where(home, tuple(ordered), tuple(sorted(set(unclear))), today + timedelta(days=AHEAD_DAYS))
+        nothing = not self.town and not any(one.what == "home" for one in said)
+        last = today + timedelta(days=AHEAD_DAYS)
+        return Where(home, tuple(ordered), tuple(sorted(set(unclear))), last, nothing)
 
     def at(self, look: int, person: str, key: str) -> tuple[str | None, list[str]]:
         """The home town and those they are in on the days of a look's matter; for a remark, of the plan it was laid
@@ -198,9 +200,9 @@ class Places:
         row = self.conn.execute(
             "SELECT plan FROM round_pick WHERE round_id = ? AND kind || ':' || ref = ?", (look, key)
         ).fetchone()
-        return self.where(person).at(*self._days_of(person, key if row is None else str(row["plan"])))
+        return self.where(person).at(*self.days_of(person, key if row is None else str(row["plan"])))
 
-    def _days_of(self, person: str, key: str) -> tuple[date, date]:
+    def days_of(self, person: str, key: str) -> tuple[date, date]:
         """Today for what has no day, or one that is over."""
         today, (kind, _, ident) = self.today(), key.partition(":")
         first = last = today
@@ -283,7 +285,8 @@ class Places:
             self._refused.add(number)
             raise Refused('each line is "home: Town (3)", "away: Town, 2027-05-04 to 2027-05-09 (7, 12)" or '
                           '"unclear: 2027-06-01 to 2027-06-03 (9)", with numbers of the lines above')  # fmt: skip
-        self._answers[number] = tuple(one for one in found if one.town or one.what == "unclear")
+        # a home without a town stays: something says it, though not what could be asked with, so nobody is asked for it
+        self._answers[number] = tuple(found)
         return {"status": "noted", "places": len(self._answers[number])}
 
     def over(self, number: int, how: str) -> None:

@@ -5,7 +5,7 @@ import json
 import pytest
 
 from helpers import MEMBER, OWNER
-from klepa_core.host.tools import ToolRefused
+from klepa_core.host.tools import Caller, ToolRefused, _learn_habit, _remember
 from klepa_core.modules.builtin import ROUNDS
 from klepa_core.rounds import store
 from rounds_home import at
@@ -218,6 +218,22 @@ async def test_a_wish_is_their_own_sentence(has):
 async def test_a_wish_while_it_is_off_says_so(has):
     await has.asks("off")
     assert "is off for them" in await has.asks("wish", "Say when it opens", says="Say when it opens")
+
+
+async def test_a_wishs_sentence_becomes_no_fact_and_no_habit(has):
+    said = "Tell me when the ice rink opens"
+    whole = f"{said}. We skate every winter."
+    await has.asks("wish", said, says=whole)
+    has.box.messages = has.messages
+    number = has.conn.execute("SELECT message_id FROM round_interest").fetchone()[0]
+    caller = Caller("run", "owner", OWNER, ("shared", "personal:owner"), message_id=number)
+    fact = {"statement": "Tom waits for the ice rink", "quote": said, "what": "wish"}
+    with pytest.raises(ToolRefused, match="theirs alone"):
+        _remember(has.box, caller, fact)
+    with pytest.raises(ToolRefused, match="theirs alone"):
+        _learn_habit(has.box, caller, {"kind": "note", "value": "waits for the rink", "quote": whole})
+    other = {"statement": "The family skates every winter", "quote": "We skate every winter"}
+    assert _remember(has.box, caller, other)["status"] == "remembered"
 
 
 async def test_a_sort_can_be_muted_and_heard_of_again(has):

@@ -1123,7 +1123,8 @@ class ModuleDesk:
         except Exception as exc:
             self.events.log("module_change_failed", {"error": type(exc).__name__})
             text = self._say("module_failed")
-        return text, self._own_button(entry_id, person_id)
+        people = list(self.names) if entry_id in self.entries else [person_id]  # the card's own take no second press
+        return text, [row for one in people for row in self._own_button(entry_id, one)]
 
     def _own_change(self, entry_id: str, does: str, person_id: str) -> str:
         if does == "off":

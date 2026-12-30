@@ -96,4 +96,9 @@ def after_restore(conn: sqlite3.Connection, now: float) -> None:
     conn.execute("UPDATE round_again SET state = 'dropped' WHERE state = 'waiting'")
     conn.execute("UPDATE round_again SET because = '', questions = '[]'")
     conn.execute("DELETE FROM when_words")
+    conn.execute(  # whether the question for the home town went out since is not known: it is never asked twice
+        "INSERT OR IGNORE INTO host_setting(key, value) SELECT 'rounds_town_asked', ? WHERE EXISTS "
+        "(SELECT 1 FROM round_pref WHERE told_at IS NOT NULL OR on_since IS NOT NULL OR off_why IS NOT NULL)",
+        (str(now),),
+    )
     conn.execute("UPDATE when_run SET state = 'failed', ended_at = ? WHERE state IN ('queued', 'running')", (now,))

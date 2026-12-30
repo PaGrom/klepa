@@ -20,6 +20,7 @@ from ..gatekeeper.outbox import Outbox
 from ..host.answers import ANSWER
 from ..host.answers import TTL_SECONDS as ANSWER_SECONDS
 from ..locale import Locale
+from .ask_town import SORT as TOWN
 from .endings import ASKED_FOR
 from .mine import QUIET_SORTS, mute, told_keys
 from .still import sender_of
@@ -58,6 +59,8 @@ class FindButtons:
     # ---- under a find ------------------------------------------------------------------------------------------------
     def under(self, row: sqlite3.Row) -> list[Row]:
         say, number = self.locale.text, row["id"]
+        if row["sort"] == TOWN:  # she asks, and it takes an answer in words
+            return [[(say("find_rather_not"), ANSWER + say("find_rather_not"))]]
         label = DO_LABELS.get(str(row["do"]))
         return [
             *([[(say(label), ANSWER + say(label))]] if label is not None else []),

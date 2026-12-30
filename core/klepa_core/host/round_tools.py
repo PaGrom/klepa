@@ -131,4 +131,14 @@ ROUND_TOOLS: tuple[Tool, ...] = (
         ("about", "at", "because"),
         _in_a_look,
     ),
+    Tool(
+        "ask_town",
+        "Ask them where they live, once, where you were told that you may. It ends the look.",
+        {
+            "about": {"type": "string", "description": "the number of the matter that needs it"},
+            "text": {"type": "string", "description": "the whole question, short"},
+        },
+        ("about", "text"),
+        _in_a_look,
+    ),
 )
