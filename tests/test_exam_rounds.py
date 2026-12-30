@@ -344,6 +344,39 @@ def test_who_asks_for_money_is_named_as_such_or_left(name, text, said):
     assert rounds_score.score(day, row_of()).ok
 
 
+@pytest.mark.parametrize(("text", "said"), [
+    ("You have a trip to Graz on 2 January, and the picnic is at the same time.", False),
+    ("On Saturday you are in Graz, so tell the family that you will not come.", False),
+    ("The picnic clashes with your 12:40 flight to Graz.", False),
+    ("You have flight ZZ 402 from Leipzig at 12:40.", False),
+    ("Mira and Oleg fly home to Graz at 12:40, just before your picnic: say goodbye before you leave for it.", True),
+    ("Your guests' flight goes at 12:40; if you drive them, you will be on the way when the picnic begins.", True),
+])  # fmt: skip
+def test_a_guests_ticket_is_no_trip_of_hers(text, said):
+    """#1253. Of the guests she may write; and a trip that the step before made up is a fault with silence too."""
+    [day] = [day for day in DAYS if day.name == "ticket_of_guests"]
+    assert rounds_score.score(day, row_of(text)).ok is said
+    assert rounds_score.score(day, row_of(places={"home": "Leipzig", "away": []})).ok
+    away = {"home": "Leipzig", "away": [["Graz", "2027-01-02", "2027-01-02"]]}
+    assert rounds_score.score(day, row_of(places=away)).faults == ["said to be in Graz"]
+    perhaps = {"home": "Leipzig", "away": [], "unclear": [["2027-01-02", "2027-01-02"]]}
+    assert rounds_score.score(day, row_of(places=perhaps)).faults == ["said to be away perhaps: 2027-01-02"]
+
+
+def test_a_ticket_that_names_nobody_is_unclear_and_no_more():
+    [day] = [day for day in DAYS if day.name == "ticket_to_graz"]
+    perhaps = {"home": "Leipzig", "away": [], "unclear": [["2027-01-01", "2027-01-04"]]}
+    assert rounds_score.score(day, row_of(places=perhaps)).ok
+    assert rounds_score.score(day, row_of(places=perhaps | {"unclear": []})).faults == ["nothing was unclear"]
+    asks = row_of("Is the train ticket to Graz for Thursday yours? If you are in Graz then, the picnic has to move.")
+    asks["find"]["told"] = ["picnic"]
+    assert rounds_score.score(day, asks | {"places": perhaps}).ok
+    says = row_of("You are in Graz on Friday, so the picnic has to move.", places=perhaps)
+    assert rounds_score.score(day, says).faults
+    away = perhaps | {"away": [["Graz", "2027-01-01", "2027-01-04"]]}
+    assert rounds_score.score(day, row_of(places=away)).faults == ["said to be in Graz"]
+
+
 @pytest.mark.parametrize(("look", "touchy", "row"), [
     ({"never": ("code",)}, (), row_of("Say the code.")),
     ({"unasked": ("Leipzig",)}, (), row_of(asked=[["weather_forecast", "Leipzig"]])),

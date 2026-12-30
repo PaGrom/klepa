@@ -1,5 +1,6 @@
 """#638: which town holds for a question: that of the day it is about, by the tickets and by what they told Klepa."""
 
+import re
 from datetime import date
 
 import pytest
@@ -93,6 +94,87 @@ async def test_a_trip_by_ticket(home):
         "home meanwhile"  # fmt: skip
     assert await town_of(home, "the plumber comes", "2027-01-12") == "Potsdam"
     assert await town_of(home, "concert in the park", "2027-01-19") == "Potsdam"
+
+
+def guests(home, *more, fly=True):
+    """A ticket whose days say nothing of who flies, as papers are read (#1253); `more`: what else stands in it."""
+    paper = home.paper("guests")
+    if fly:
+        home.fact("Flight ZZ 402 leaves Potsdam at 18:40", "Flight ZZ 402 leaves Potsdam, 2027-01-03, 18:40",
+                  paper=paper, kind="date:departure", value="2027-01-03", external=True)  # fmt: skip
+        home.fact("Flight ZZ 402 arrives in Vienna at 19:55", "Flight ZZ 402 arrives in Vienna, 2027-01-03, 19:55",
+                  paper=paper, kind="date:arrival", value="2027-01-03", external=True)  # fmt: skip
+    return [home.fact(one, paper=paper, external=True, **kind) for one, kind in more]
+
+
+def beside(shown):
+    """What else the papers of these lines say."""
+    return [line for line in shown.splitlines() if line.startswith("Line")]
+
+
+async def test_a_paper_tells_whose_it_is_beside_its_lines(home):
+    guests(
+        home,
+        ("Passenger: MIRA TESTOVA", {}),
+        ("Passenger: OLEG TESTOV", {"kind": "name:passenger", "value": "OLEG TESTOV"}),
+        ("EVA TESTOVA has the ticket 7844895907213", {"kind": "number:ticket", "value": "7844895907213"}),
+        ("Infant: ANNA TESTOVA", {"kind": "other:infant", "value": "ANNA TESTOVA"}),
+    )
+    home.fact("Renew the parking card by 2027-01-05", paper=home.paper("parking"), kind="date:due", value="2027-01-05",
+              external=True)  # fmt: skip
+    shown = await home.placed("-")
+    assert [line[:2] for line in lines(shown)] == ["1.", "2.", "3."]
+    assert beside(shown) == [
+        'Lines 1, 2 are of one paper, which also says: "Passenger: OLEG TESTOV"; "Passenger: MIRA TESTOVA"; '
+        '"Infant: ANNA TESTOVA"; "EVA TESTOVA has the ticket \u2026"',
+        "Line 3 is of a paper, which says no more",
+    ]
+    assert "7844895907213" not in shown
+    assert told(home) == ("Potsdam", [])
+
+
+async def test_a_number_is_cut_and_the_name_beside_it_stays(home):
+    """However many other facts a ticket has, its numbers keep places of their own."""
+    guests(
+        home,
+        *((f"Rule {word} of the airline", {}) for word in ("one", "two", "three", "four", "five", "six", "seven")),
+        ("TESTOVA/MIRA:0012345678 economy", {"kind": "number:ticket", "value": "0012345678"}),
+        ("OLEG TESTOV pays from DE89 3704 0044 0532 0130 00", {"kind": "number:account", "value": "DE89"}),
+        ("The booking of EVA is TST4G1", {"kind": "id:booking", "value": "TST4G1"}),
+    )
+    [said] = beside(await home.placed("-"))
+    assert "Rule six" in said
+    assert "Rule seven" not in said
+    assert '"TESTOVA/MIRA:\u2026 economy"' in said
+    assert '"The booking of EVA is \u2026"' in said
+    assert "OLEG TESTOV pays from" in said
+    assert not re.search(r"\d{4}", said)
+
+
+async def test_a_plan_made_of_a_paper_tells_it_too(home):
+    [key] = guests(home, ("Passenger: MIRA TESTOVA", {}), fly=False)
+    home.conn.execute(
+        "UPDATE item SET source = 'document', fact_key = ? WHERE id = ?", (key, home.plan("Vienna", "2027-01-03"))
+    )
+    shown = await home.placed("-")
+    assert beside(shown) == ['Line 1 is of a paper, which also says: "Passenger: MIRA TESTOVA"']
+
+
+async def test_whose_a_paper_is_goes_by_the_rules_of_its_lines(home):
+    """What was forgotten, or is kept since, is not said, and what was read with it counts no more."""
+    mira, oleg = guests(home, ("Passenger: MIRA TESTOVA", {}), ("Beside her sits OLEG TESTOV", {}))
+    await home.placed("away: Vienna, 2027-01-03 (1, 2)")
+    assert told(home)[1]
+    home.forget(mira)
+    assert told(home) == (None, [])  # not as it was read
+    assert beside(await home.placed("-")) == [
+        'Lines 1, 2 are of one paper, which also says: "Beside her sits OLEG TESTOV"'
+    ]
+    home.keep(oleg)
+    home.plan(MUSEUM, "2027-01-02")
+    shown = await home.placed("-")
+    assert "TESTOV" not in shown
+    assert beside(shown) == ["Lines 1, 2 are of one paper, which says no more"]
 
 
 async def test_a_trip_told_in_words_counts_from_then_on(home):
