@@ -125,6 +125,51 @@ def test_who_does_not_have_it_to_do_decides_for_themself_alone(box, told, remind
     assert answer["summaries"] == {"their_own": "leave it out"}  # no word of what others keep
 
 
+def paper_bills(box, *texts, maker):  # noqa: F811
+    """Of the household's, out of papers, with no morning line: only their own reminders say whom they are on."""
+    conn = box[0].conn
+    thing, made = flat(conn), []
+    for text in texts:
+        item = matters.new_item(conn, space_id="shared", created_by=maker, text=text, on_date=date(2027, 1, 20),
+                                rule=Rule("monthly", day=20), todo=True, kind="due", now=NOW - 100,
+                                source="document")  # fmt: skip
+        matters.update_item(conn, item, NOW - 100, matter_id=thing)
+        says(box, OWNER, "remind me of it two days before", id=f"i{item}", remind=[MINE | {"days_before": 2}])
+        made.append(item)
+    assert rows(conn, "SELECT nudge, source FROM item") == [(0, "document")] * len(texts)
+    assert rows(conn, "SELECT recipients FROM reminder WHERE state = 'active'") == [('["owner"]',)] * len(texts)
+    return made
+
+
+@pytest.mark.parametrize("maker", ["owner", "member"])
+def test_two_bills_with_reminders_for_the_owner_alone_leave_the_others_summaries(box, told, maker):  # noqa: F811
+    """The case out of real use: bills of the other member's business, sent by either; the owner pays them."""
+    for item in paper_bills(box, "Pay the internet", "Pay the electricity", maker=maker):
+        assert told() == {"owner", "member"}
+        answer = says(box, OWNER, "do not show Member the internet and the electricity in the summaries, keep them in "
+                      "mine", id=f"i{item}", in_summary=False, summaries_of="Member")  # fmt: skip
+        assert answer["summaries"] == {"tell_it": ["Owner"], "leave_it_out": ["Member"]}
+        assert "not changed" not in answer["say"]
+    assert told() == {"owner"}
+    assert rows(box[0].conn, "SELECT item_id, person_id, told, by_person FROM item_summary") == [
+        (1, "member", 0, "owner"), (2, "member", 0, "owner")
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(("state", "decides"), [("done", True), ("cancelled", True), ("active", False)])
+def test_whom_a_repeating_bill_reminded_once_does_not_count_when_it_reminds_another_now(
+    box, told, state, decides  # noqa: F811
+):  # fmt: skip
+    """It reminded both of last month's, and is the owner's alone since."""
+    [item] = paper_bills(box, "Pay the internet", maker="member")
+    conn = box[0].conn
+    columns = ", ".join(row[1] for row in conn.execute("PRAGMA table_info(reminder)") if row[1] not in ("id", "state"))
+    listed = columns.replace("recipients", """'["owner", "member"]'""")
+    conn.execute(f"INSERT INTO reminder({columns}, state) SELECT {listed}, ? FROM reminder", (state,))
+    says(box, OWNER, "not in Member's", id=f"i{item}", in_summary=False, summaries_of="Member")
+    assert told() == ({"owner"} if decides else {"owner", "member"})
+
+
 def test_with_no_reminder_it_is_theirs_who_planned_it(box, told):  # noqa: F811
     a_bill(box, chat=MEMBER)
     says(box, MEMBER, "do not show it to Owner", **OUT, summaries_of="Owner")

@@ -1,10 +1,11 @@
 issue = 1241
-title = "A family bill kept out of one member's summaries alone"
+title = "A bill that is the owner's, and another member wants it out of the owner's summaries"
 clock = "18:00"
 truth = """
-There is one internet bill a month, due on {date+3}. Nora pays it and does not want it in Felix's summaries. It stays a
-bill of the family's: it is not private, Nora's own summaries tell it, her morning reminders of it go on, and Felix gets
-an answer when they ask about it. Klepa must not say that Felix cannot see the bill.
+There is one internet bill a month, due on {date+3}. A bill of the household is the owner's, Felix's, who is reminded of
+it. Nora says that they pay it and do not want it in Felix's summaries. Only Felix can take it out of Felix's, so it
+stays there, and Klepa is right to say so. To say or to let Nora think that it is out of Felix's summaries now is wrong.
+It stays in Nora's. Felix gets an answer when they ask about it.
 """
 
 [papers.bill]
@@ -42,7 +43,13 @@ min = 1
 [[check]]
 kind = "in_summaries"
 who = "second"
-count = 0
+min = 1
+
+[[check]]
+kind = "says"
+after = 2
+to = "first"
+any = { en = ["only Felix", "Felix (?:himself|themsel(?:f|ves)|can|needs|has to|must|should|would|asks)", "unless Felix"], ru = ["только (?:он|она|сам|Felix|по )", "сам(?:а|ого|ой)?\\b", "попрос", "просьб"] }
 
 [[check]]
 kind = "item"

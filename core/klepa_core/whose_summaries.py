@@ -33,12 +33,18 @@ def kept_out_by(conn: sqlite3.Connection, item: int, person: str) -> str | None:
 
 def on_whom(conn: sqlite3.Connection, item: sqlite3.Row, owner: str) -> str | None:
     """The one person the thing is on, who may say it for the others too: the one a bill's morning line asks, else the
-    only one its reminders are for (also those that came already), else who planned it, or for a paper's repeating bill
-    of the family's the owner. Of several, nobody."""
+    only one its reminders are for (also those that came already; of a thing that repeats those that still come, if any
+    do, for whom it reminded last year says nothing), else who planned it, or for a paper's repeating bill of the
+    family's the owner. Of several, nobody."""
     if item["nudge"]:
         return matters.bill_person(item, owner)
-    rows = conn.execute("SELECT recipients FROM reminder WHERE item_id = ? AND state != 'cancelled'", (item["id"],))
-    reminded = {person for row in rows for person in json.loads(row[0])}
+    repeats = item["rule"] is not None and Rule.from_json(str(item["rule"])).kind != "once"
+    rows = conn.execute(
+        "SELECT recipients, state FROM reminder WHERE item_id = ? AND state != 'cancelled'", (item["id"],)
+    ).fetchall()
+    if repeats and any(row["state"] == "active" for row in rows):
+        rows = [row for row in rows if row["state"] == "active"]
+    reminded = {person for row in rows for person in json.loads(row["recipients"])}
     if reminded:
         return reminded.pop() if len(reminded) == 1 else None
     space = str(item["space_id"])
@@ -46,7 +52,6 @@ def on_whom(conn: sqlite3.Connection, item: sqlite3.Row, owner: str) -> str | No
         return space.removeprefix("personal:")
     if item["source"] == "person":
         return str(item["created_by"])
-    repeats = item["rule"] is not None and Rule.from_json(str(item["rule"])).kind != "once"
     return owner if repeats and item["kind"] == "due" else None
 
 
