@@ -1327,7 +1327,7 @@ a newer release (the installer design, section 6).
 flowchart TD
     E[the upgrade ends] --> P{it is done?}
     P -->|yes: Core adds what is new,<br/>or, while Klepa is paused, the Resume button| F
-    F -.->|yes, but it cannot be kept| S
+    P -.->|yes, but it cannot be kept for Core| S
     P -->|no| S{sendMessage works?}
     S -->|yes| D[told; an older kept report goes]
     S -->|no| F[upgrade_news.json]
