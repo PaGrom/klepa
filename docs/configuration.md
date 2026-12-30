@@ -106,7 +106,7 @@ Optional (#63). [Architecture](architecture.md#web-search) says what a search ma
 
 | Key | Default | Meaning |
 |---|---|---|
-| `people` | `[]` | The `person_id`s of the members who may search the web through Klepa. `klepa web-search on` and `off` write it. Search needs Brave's key too, in `keys/brave.key` (`klepa web-search key`); without it nobody searches. The gateway may then reach `api.search.brave.com:443` besides `egress_allow`. |
+| `people` | `[]` | The `person_id`s of the members who may search the web through Klepa. The card in the service chat (Modules, About: Web search) and `klepa web-search on` and `off` write it. Search needs Brave's key too, in `keys/brave.key` (sent in the service chat, or `klepa web-search key`); without it nobody searches. The gateway may then reach `api.search.brave.com:443` besides `egress_allow`. |
 | `month` | `1000` | How many searches the household may make in any 31 days, all people together (#638). A whole number, at least 1. Used up, Klepa says so, and from when she can search again. |
 
 ## `[rounds]`
@@ -221,7 +221,7 @@ klepa host login --config PATH                   # give the gateway the model's 
 klepa host models --config PATH                  # the models the signed-in account offers: one of them goes in host.model
 klepa host status --config PATH                  # the runtime, the launchd agent, model access, Core's view
 klepa host uninstall --config PATH               # unload the gateway; refused while Core runs, which would load it again
-klepa web-search key --config PATH               # store Brave's Search API key: pasted without echo, or piped in
+klepa web-search key --config PATH               # store Brave's Search API key: pasted without echo, or piped in; not tried. The service chat does it without a command
 klepa web-search on --person ID --config PATH    # web search for a member (off: no longer); counts from the next restart
 klepa web-search status --config PATH            # who has it, their searches today, the household's month, whether there is a key
 klepa module check MODULE --config PATH          # start a module once with no network and print the card you would get, with its details; MODULE is its folder, or `weather` or `mail`, which come with Klepa

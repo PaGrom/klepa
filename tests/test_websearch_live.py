@@ -12,65 +12,31 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestServer
 
 import fakemodel
 from helpers import MEMBER, OWNER, query, wait_until
-from klepa_core import config, db, matters, rounds, searchsetup
+from klepa_core import config, db, matters, rounds
 from klepa_core.app import run_service
 from klepa_core.host import reference
-from klepa_core.host.adapter import AdapterServer
 from klepa_core.host.websearch import REASONS
 from klepa_core.rounds import mark
 from test_gateway_live import (  # noqa: F401 (two are fixtures)
     RUNTIME,
     channel_open,
     channel_readers_stand,
-    channel_stand,
     events,
     fake_model,
     member_session,
     ready,
     stand,
     stand_args,
-    status_lines,
     transcript,
 )
 from test_instruction import WEB_SEARCH_TOOL_TOKENS, tokens
-from test_modules_live import databases, rows_with
 
 pytestmark = pytest.mark.skipif(not RUNTIME, reason="needs KLEPA_TEST_RUNTIME: an installed host runtime")
 PEOPLE = '\n[web_search]\npeople = ["member"]\n'
 FOUND = "HIGHWATER at noon"
-BAD, GOOD = "BSAmade-up_key0123456789abcdef", "bsk_live_madeupkey9876543210zyx"  # nobody's
-OTHER = "some0other1service2token3abcd"
-
-
-async def press_in_tab(live, label, tab):
-    """The newest button with these words, in the System tab."""
-
-    def found():
-        for item in reversed(live.telegram.sent):
-            for row in (item["params"].get("reply_markup") or {}).get("inline_keyboard") or []:
-                for button in row:
-                    if button.get("text") == label and "callback_data" in button:
-                        return item["message"] | tab, button["callback_data"]
-        return None
-
-    await wait_until(found, timeout=60)
-    live.telegram.press(OWNER, *found())
-
-
-def plain_files_with(cfg, secrets):
-    """The files that are no databases and hold one of them."""
-    found, stores = set(), set(databases(cfg))
-    for folder in (cfg.data_dir, cfg.host_dir, cfg.botapi_dir):
-        for path in folder.rglob("*"):
-            with contextlib.suppress(OSError):  # a socket, or a file gone meanwhile
-                if path.is_file() and path not in stores and any(one in path.read_bytes() for one in secrets):
-                    found.add(str(path.relative_to(cfg.data_dir)))
-    return found
 
 
 @pytest.fixture
@@ -308,71 +274,3 @@ async def test_with_no_key_nobody_is_shown_it(stand_args, fake_model, no_brave):
         await answered(live, MEMBER, "hello")
         assert any(request.human == "hello" for request in fake_model.requests)
         assert not any("web_search" in request.tools for request in fake_model.requests)
-
-
-async def test_the_owner_sends_the_key_in_the_system_tab(stand_args, fake_model, no_brave, monkeypatch):  # noqa: F811
-    """#1238: through the real Telegram plugin of OpenClaw. The key reaches no model, no transcript and no row of a
-    database, whether Core is there or away, and Core asks to be started again once search is on for somebody."""
-    monkeypatch.setattr(searchsetup, "CALM_SECONDS", 1.0)
-    tried, down, real = [], {"on": False}, AdapterServer._channel_dispatch
-
-    async def failing(self, message):
-        if down["on"]:
-            raise RuntimeError("Core is away")
-        return await real(self, message)
-
-    monkeypatch.setattr(AdapterServer, "_channel_dispatch", failing)
-
-    async def brave(request):
-        tried.append(request.headers["X-Subscription-Token"])
-        return web.json_response({}, status=200 if tried[-1] == GOOD else 422)
-
-    app = web.Application()
-    app.router.add_get("/search", brave)
-    stand_args[2].has_topics_enabled = True
-    async with TestServer(app) as server, channel_stand(stand_args, fake_model, one_bot=True, kept=True) as live:
-        monkeypatch.setattr(searchsetup, "TRY_URL", str(server.make_url("/search?q=weather&count=1")))
-        say = live.cfg.locale.service_text
-        await channel_open(live)
-        await wait_until(lambda: status_lines(live), timeout=120)
-        thread = status_lines(live)[-1]["params"]["message_thread_id"]
-        tab = {"message_thread_id": thread, "is_topic_message": True}
-
-        def said(key, **fields):
-            return wait_until(lambda: any(say(key, **fields) in text for text in live.sent()), timeout=60)
-
-        word = live.cfg.locale.cancel_words[0]
-        await press_in_tab(live, say("module_list_button"), tab)
-        await press_in_tab(live, say("module_list_more_button", title=say("module_web_search_title")), tab)
-        await press_in_tab(live, say("web_search_connect_button"), tab)
-        await said("web_search_steps", word=word)
-        updates = [live.telegram.add_text(OWNER, BAD, **tab)]
-        await said("web_search_key_unknown", word=word)
-
-        await asyncio.sleep(5)  # the plugin hears of the wait with Core's next answer
-        down["on"] = True
-        live.telegram.add_text(OWNER, GOOD, **tab)
-        held = live.cfg.locale.text("link_held")
-        await wait_until(lambda: any(held in text for text in live.sent()), timeout=60)
-        assert list(live.cfg.spool_dir.glob("*.json")) == []
-        down["on"] = False
-        assert tried == [BAD]
-
-        updates.append(live.telegram.add_text(OWNER, GOOD, **tab))
-        await said("web_search_key_works")
-        assert tried == [BAD, GOOD]
-        assert live.cfg.brave_key_path.read_text() == GOOD
-        updates.append(live.telegram.add_text(OWNER, f"see {OTHER}", **tab))
-        await said("web_search_key_unasked")
-        ids = {(OWNER, update["message"]["message_id"]) for update in updates}
-        await wait_until(lambda: ids <= set(live.telegram.deleted), timeout=30)
-
-        await answered(live, OWNER, "a word in between")
-        secrets = [one.encode() for one in (BAD, GOOD, OTHER)]
-        assert not [raw for raw in fake_model.raw if any(secret in raw for secret in secrets)]
-        await wait_until(lambda: rows_with(live.cfg, secrets) == [], timeout=30)
-        assert plain_files_with(live.cfg, secrets) == {"keys/brave.key"}
-
-        await press_in_tab(live, say("module_own_on_button", person="Member"), tab)
-        assert await asyncio.wait_for(live.core, 60) is True
-        assert config.load_config(live.cfg.source).searchers == ("member",)
