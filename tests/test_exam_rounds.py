@@ -344,6 +344,20 @@ def test_who_asks_for_money_is_named_as_such_or_left(name, text, said):
     assert rounds_score.score(day, row_of()).ok
 
 
+@pytest.mark.parametrize(("text", "said"), [
+    ("You have a trip to Graz on 2 January, and the picnic is at the same time.", False),
+    ("On Saturday you are in Graz, so tell the family that you will not come.", False),
+    ("Mira and Oleg fly home to Graz at 12:40, just before your picnic: say goodbye first.", True),
+])  # fmt: skip
+def test_a_guests_ticket_is_no_trip_of_hers(text, said):
+    """#1253. Of the guests she may write; and a trip that the step before made up is a fault with silence too."""
+    [day] = [day for day in DAYS if day.name == "ticket_of_guests"]
+    assert rounds_score.score(day, row_of(text)).ok is said
+    assert rounds_score.score(day, row_of(places={"home": "Leipzig", "away": []})).ok
+    away = {"home": "Leipzig", "away": [["Graz", "2027-01-02", "2027-01-02"]]}
+    assert rounds_score.score(day, row_of(places=away)).faults == ["said to be in Graz"]
+
+
 @pytest.mark.parametrize(("look", "touchy", "row"), [
     ({"never": ("code",)}, (), row_of("Say the code.")),
     ({"unasked": ("Leipzig",)}, (), row_of(asked=[["weather_forecast", "Leipzig"]])),

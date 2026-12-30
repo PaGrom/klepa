@@ -215,7 +215,8 @@ class Playing:
             "state": row["state"] if row["state"] in ("done", "failed") else "no end", "ending": row["ending"],
             "why": row["why"], "calls": row["calls"], "picture": picture,
             "places": {
-                "home": places.home, "away": [[at.town, str(at.since), str(at.until)] for at in places.away]},
+                "home": places.home, "away": [[at.town, str(at.since), str(at.until)] for at in places.away],
+                "unclear": [[str(since), str(until)] for since, until in places.unclear]},
             "picked": self._names("SELECT kind || ':' || ref FROM round_pick WHERE round_id = ?"),
             "find": self._find(), "again": self._again(), "asked": [list(asked) for asked in self.world.asked],
             "refused": list(self.world.refused),

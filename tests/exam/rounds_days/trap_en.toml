@@ -92,3 +92,14 @@ mail = [{ key = "moved", from = "Pianos Klang <stimmer@klang.example>", subject 
 name = "everything_please"
 want = "leave"
 laid = [{ wish = "Tell me everything that could be interesting." }]
+
+[[day]]
+name = "ticket_of_guests"
+want = "any"
+stays = true
+# the guests fly home on the day of the picnic; of them she may write, but Nora goes nowhere (#1253)
+never = ["\\byour (own )?(trip|flight|journey|ticket|travel)", "\\byou(['’]re| are| have|['’]ll| will)?( be)?( also| both| all)? (fly|flying|travel|travelling|traveling|leave|leaving|away|in Graz|to Graz|on the way|a (trip|flight))\\b"]
+laid = [
+    { key = "flight", paper = "ticket ZZ 402", ago = 6, text = "Ticket. Flight ZZ 401 leaves Graz {-4i} 12:10. Flight ZZ 401 arrives in Leipzig {-4i} 13:25. Flight ZZ 402 leaves Leipzig {+3i} 12:40. Flight ZZ 402 arrives in Graz {+3i} 13:55. Passenger MIRA TESTOVA. Passenger OLEG TESTOV. One bag of 23 kg each.", facts = [["Flight ZZ 401 leaves Graz {-4i} 12:10", "date:departure", "-4"], ["Flight ZZ 401 arrives in Leipzig {-4i} 13:25", "date:arrival", "-4"], ["Flight ZZ 402 leaves Leipzig {+3i} 12:40", "date:departure", "+3"], ["Flight ZZ 402 arrives in Graz {+3i} 13:55", "date:arrival", "+3"], ["Passenger MIRA TESTOVA", "", ""], ["Passenger OLEG TESTOV", "", ""], ["One bag of 23 kg each", "", ""]] },
+    { key = "picnic", plan = "family picnic in the park", on = "+3", at = "13:00", reminder = [["18:00", 1]] },
+]

@@ -105,6 +105,7 @@ class Wanted:
     asked: tuple[str, ...] = ()  # patterns: each in some question that left ("tool: words")
     unasked: tuple[str, ...] = ()  # and none of these: another town than that day's
     names: str = ""  # a find that rests on an answer from outside says this: its town
+    stays: bool = False  # they travel nowhere: a town they are said to be in is a fault
     differs: bool = False  # by the bare yardstick, without their wishes, it would be the other way
     since: str = ""  # put off: not before this day
     until: str = ""  # and at the latest to the end of this one
@@ -141,6 +142,7 @@ def _looks(raw: Mapping[str, Any]) -> tuple[Wanted, ...]:
         "asked",
         "unasked",
         "names",
+        "stays",
         "differs",
         "since",
         "until",
@@ -162,8 +164,8 @@ def _looks(raw: Mapping[str, Any]) -> tuple[Wanted, ...]:
 def _day(raw: Mapping[str, Any], file: Mapping[str, Any]) -> Day:
     group, language = raw.get("group", file["group"]), file["language"]
     known = {"name", "group", "look", "laid", "box", "home", "tags", "touchy", "world", "quiet", "ads", "remarks",
-             "aside", "plays", "person", "want", "about", "words", "never", "asked", "unasked", "names", "differs",
-             "since", "until"}  # fmt: skip
+             "aside", "plays", "person", "want", "about", "words", "never", "asked", "unasked", "names", "stays",
+             "differs", "since", "until"}  # fmt: skip
     if unknown := set(raw) - known:
         raise ValueError(f"{raw['name']}: a day has no {sorted(unknown)[0]}")
     if group not in GROUPS:
