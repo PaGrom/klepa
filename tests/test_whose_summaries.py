@@ -7,7 +7,7 @@ from datetime import date
 import pytest
 
 from helpers import MEMBER, OWNER
-from klepa_core import matters
+from klepa_core import matters, whose_summaries
 from klepa_core.host.tools import ToolRefused
 from klepa_core.recurrence import Rule
 from test_filing_turn import fb, fcall, filing_run  # noqa: F401  (fb is a fixture)
@@ -241,6 +241,43 @@ def test_a_person_is_told_that_a_new_thing_is_kept_out_as_the_last_one(box, told
     assert "as the last one of this name" in answer["say"]
     answer = says(box, OWNER, "another", **RENT | {"text": "wash the car", "date": "2027-01-22", "matter": "m1"})
     assert "summaries" not in answer
+
+
+NEXT = RENT | {"date": "2027-01-22", "matter": "m1"}
+
+
+@pytest.mark.parametrize("whose", ["me", "Owner", "all"])
+@pytest.mark.parametrize("asks", [True, False])
+def test_who_plans_the_next_one_for_another_does_not_hear_what_that_one_chose(box, told, asks, whose):  # noqa: F811
+    """What was taken over was there before the call: making the next one decides it for nobody else."""
+    a_bill(box, MINE)
+    answers, last = [], "i1"
+    for own, day in ((True, 22), (False, 23)):
+        says(box, OWNER, "mine", id=last, in_summary=own)
+        answer = says(box, MEMBER, "the next one is the Owner's, too", **NEXT | {"date": f"2027-01-{day}"},
+                      remind=[{"for": "Owner"}], in_summary=asks, summaries_of=whose)  # fmt: skip
+        assert answer["status"] == "planned"
+        last = answer["id"]
+        assert whose_summaries.told_to(box[0].conn, int(last[1:]), "owner") is own
+        answers.append((answer["say"], answer["summaries"]))
+    assert answers[0] == answers[1]
+    assert ("Owner: not changed" in answers[0][0]) is (whose != "me")
+
+
+def test_who_plans_the_next_one_for_themself_decides_for_the_others_too(box, told):  # noqa: F811
+    a_bill(box, MINE)
+    says(box, OWNER, "in nobody's", **OUT, summaries_of="all")
+    answer = says(box, OWNER, "the next one, in all of them", **NEXT, remind=[MINE], in_summary=True,
+                  summaries_of="all")  # fmt: skip
+    assert answer["summaries"] == {"tell_it": ["Owner", "Member"], "leave_it_out": []}
+    assert told() == {"owner", "member"}
+
+
+def test_a_next_one_for_nobody_we_know_is_not_made(box, told):  # noqa: F811
+    a_bill(box)
+    with pytest.raises(ToolRefused, match="no such member"):
+        says(box, OWNER, "the next one", **NEXT, in_summary=False, summaries_of="Peter")
+    assert box[0].conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == 1
 
 
 # ---- refused and ignored -----------------------------------------------------------------------------------------

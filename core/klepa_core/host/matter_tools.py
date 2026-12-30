@@ -500,7 +500,8 @@ def _others_who_see(box: ToolBox, caller: Caller, item: sqlite3.Row) -> list[str
 
 def _say_whose_summaries(box: ToolBox, caller: Caller, item: int, params: dict[str, Any], made: bool) -> dict[str, Any]:
     """The person's word about whose summaries tell the thing (#1241), and what it came to: `summaries`, and in `say`
-    whom it changed nothing for. Who makes a thing says it for all: nobody had it before."""
+    whom it changed nothing for. Who makes a thing says it for all: nobody had it before. Of one that took the choice
+    of the one before it over that is not so, and whom it is on is known once its reminders are set."""
     if "in_summary" not in params:
         return {}
     whose, told = _whose(params), bool(params["in_summary"])
@@ -2115,7 +2116,11 @@ def _planned(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             nudge=int(bool(params.get("nudge", False))),
         )  # fmt: skip
         as_before = whose_summaries.as_the_one_before(box.conn, item) and caller.filing is None
-        whose = _say_whose_summaries(box, caller, item, params, True)
+        whose = {}
+        if not as_before:
+            whose = _say_whose_summaries(box, caller, item, params, True)
+        elif "in_summary" in params:
+            _summaries_meant(box, caller, params)  # a name nobody has is refused before anything is made
         _said_by(box, caller, item)
         if caller.filing is not None and (came := matters.came_at(box.conn, caller.filing[1])):
             # a paper's words are as old as the paper: what was forgotten or kept while it was read is not in them
@@ -2125,8 +2130,10 @@ def _planned(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         added = None if caller.filing is None else _filed(box, caller, "added", item, None)  # with the item (#602)
     periods.ensure_rows(box.conn, reminders.zone_now().date(), reminders.zone, box.clock())  # schema 46
     answers = [_add(box, caller, item, text, rule, entry, private) for entry in entries] + skipped
-    if as_before and not whose:
-        whose = _kept_as_before(box, caller, item)
+    if as_before:
+        with transaction(box.conn):
+            whose = _say_whose_summaries(box, caller, item, params, False)
+        whose = whose or _kept_as_before(box, caller, item)
     say = SAID_SET + tools.of_recording(box, recording, caller.message_id) + whose.pop("say", "")
     planned: dict[str, Any] = {"status": "planned", "reminders": answers, "say": say, "id": f"i{item}",
                                "matter": None if matter is None else f"m{matter['id']}"}  # fmt: skip
