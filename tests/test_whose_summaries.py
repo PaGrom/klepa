@@ -297,7 +297,7 @@ def test_a_second_thing_for_the_same_bill_is_named_until_it_is_out_too(box, told
     out = {"in_summary": False, "summaries_of": "Member"}
     answer = says(box, OWNER, "not in Member's", id=f"i{bill}", **out)
     assert answer["also_told"] == [{"id": twin, "text": "Pay for the net by the 20th", "to": ["Member"]}]
-    assert "if one is the same thing, call for it too" in answer["say"]
+    assert "if one is the same thing, call for it too, and leave the others" in answer["say"]
     answer = says(box, OWNER, "not in Member's", id=twin, **out)
     assert "also_told" not in answer
     assert "the same thing" not in answer["say"]

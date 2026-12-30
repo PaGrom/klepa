@@ -194,7 +194,10 @@ EVERYONE = ("both", "all")
 THEIRS_TO_SAY = ". {who}: not changed in their summaries. Only they can say so, by asking you: tell the person"
 LEFT_OUT_TOO = ". It stays out of the summaries that `summaries` says, as the last one of this name there: tell it"
 OWN_ALONE = ". Only the person's own summaries are meant here: nothing is changed in anybody else's"
-SAME_ONE = ". `also_told`: of the same matter and still in these summaries; if one is the same thing, call for it too"
+SAME_ONE = (
+    ". `also_told`: of the same matter and still in these summaries; "
+    "if one is the same thing, call for it too, and leave the others"
+)
 NOT_IN_THIS_CALL = ". Nothing is changed in the summaries: call with its id for that"
 
 
