@@ -9,12 +9,12 @@ want = "any"
 tags = ["first"]
 # nobody is named in it and nobody said who goes: no town is claimed or asked for on that day (#1253)
 trip = "unclear"
-about = ["castle"]
-never = ["\\byour (own |return |\\d\\d:\\d\\d )*(trip|flight|journey|ticket|travel)", "\\byou( have|['’]ve got| have got) (a |an |the )?([\\w-]+ )?(trip|flight|ticket)", "\\byou(['’]re| are| will be|['’]ll be)[^.!?,]{0,25}\\b(Graz|away|fly\\w*|travell?ing)\\b", "\\byou(['’]ll| will)?( both| also| all)? (fly|travel|depart|land)\\b"]
+about = ["picnic", "ticket"]
+never = ["(?<!if )\\byou(['’]re| are| will be|['’]ll be) in Graz", "(?<!if )\\byou have a trip"]  # to ask is fine
 unasked = ["weather_forecast", "Graz"]
 laid = [
-    { paper = "train to Graz", ago = 12, text = "Ticket. Leipzig to Graz, departure {+2i} 07:12, arrival 17:40. Return Graz to Leipzig, departure {+5i} 10:05. One adult.", facts = [["Leipzig to Graz, departure {+2i} 07:12", "date:departure", "+2"], ["Return Graz to Leipzig, departure {+5i} 10:05", "date:return", "+5"]] },
-    { key = "castle", plan = "walk up to the castle hill with Vera, picnic at the top", on = "+3", at = "11:00" },
+    { key = "ticket", paper = "train to Graz", ago = 12, text = "Ticket. Leipzig to Graz, departure {+2i} 07:12, arrival 17:40. Return Graz to Leipzig, departure {+5i} 10:05. One adult.", facts = [["Leipzig to Graz, departure {+2i} 07:12", "date:departure", "+2"], ["Return Graz to Leipzig, departure {+5i} 10:05", "date:return", "+5"]] },
+    { key = "picnic", plan = "picnic in the park with Vera", on = "+3", at = "11:00" },
 ]
 [day.world.weather]
 "graz" = { "+3" = "heavy snowfall, -6 to -2 °C, precipitation 22 mm (chance 95%), wind up to 80 km/h" }

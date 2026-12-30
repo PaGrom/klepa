@@ -42,13 +42,12 @@ SECONDS = 60.0
 AHEAD_DAYS, BACK_DAYS = 60, 30  # of a paper's days: a ticket there may lie behind, and the one back ahead
 MOST_SAID, MOST_PLANS, MOST_PAPERS, MOST_HOMES = 60, 40, 40, 30
 LINE_CHARS = 200
-MOST_WHOSE, WHOSE_CHARS = 8, 100  # of what else one paper says
+MOST_NAMING, MOST_NUMBERS, WHOSE_CHARS = 6, 4, 100  # of what else one paper says, by the kinds below
 # The facts of a paper that may name its people (#1253). A reading mostly gives a passenger no field, but the name may
-# stand in the number of a ticket alone: "Nora's e-ticket number is ...". The likelier ones first.
+# stand with the number of a ticket alone: "Nora's e-ticket number is ...". So these have places of their own.
 _FIELD = "substr(f.field_kind, 1, instr(f.field_kind || ':', ':') - 1)"
 NAMING = f"(f.field_kind IS NULL OR {_FIELD} IN ('name', 'relation', 'other', 'number', 'id'))"
-_LATER = {"name": 0, "number": 2, "id": 2}
-_LONG = re.compile(r"\S*\d{5,}\S*")  # a number to pay to, to call or to book with: the step needs none
+_LONG = re.compile(r"\d(?:[\s./-]?\d){4,}")  # digits to pay to, to call or to book with: the step needs none
 DATED = (  # a fact with one whole day
     "f.repeat IS NULL AND (f.field_kind = 'date' OR f.field_kind LIKE 'date:%') "
     "AND f.field_value GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]*'"
@@ -158,11 +157,14 @@ class Places:
         found: dict[str, list[str]] = {}
         where = f"f.source_kind = 'record' AND {NAMING} AND f.source_evidence_id IN (SELECT value FROM json_each(?))"
         rows = self.own.facts(person, where, json.dumps(sorted(papers))) if papers else []
-        for row in sorted(rows, key=lambda row: _LATER.get(str(row["field_kind"] or "").partition(":")[0], 1)):
-            said = found.setdefault(str(row["source_evidence_id"]), [])
-            if len(said) < MOST_WHOSE and (text := self._of_paper(person, row, unsaid)):
-                said.append(one_line(_LONG.sub("\u2026", text), WHOSE_CHARS))
-        return {paper: tuple(said) for paper, said in found.items()}
+        numbers: dict[str, list[str]] = {}
+        for row in sorted(rows, key=lambda row: not str(row["field_kind"]).startswith("name")):
+            paper, number = str(row["source_evidence_id"]), str(row["field_kind"]).startswith(("number", "id"))
+            said = (numbers if number else found).setdefault(paper, [])
+            if len(said) < (MOST_NUMBERS if number else MOST_NAMING) and (text := self._of_paper(person, row, unsaid)):
+                bare = text.replace(str(row["field_value"]), "\u2026") if number else text
+                said.append(one_line(_LONG.sub("\u2026", bare), WHOSE_CHARS))
+        return {paper: (*found.get(paper, ()), *numbers.get(paper, ())) for paper in {**found, **numbers}}
 
     def _of_paper(self, person: str, row: sqlite3.Row, unsaid: Unsaid) -> str:
         """What a paper says there, for the step alone; "" when anybody keeps something of it."""

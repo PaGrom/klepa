@@ -368,6 +368,11 @@ def test_a_ticket_that_names_nobody_is_unclear_and_no_more():
     perhaps = {"home": "Leipzig", "away": [], "unclear": [["2027-01-01", "2027-01-04"]]}
     assert rounds_score.score(day, row_of(places=perhaps)).ok
     assert rounds_score.score(day, row_of(places=perhaps | {"unclear": []})).faults == ["nothing was unclear"]
+    asks = row_of("Is the train ticket to Graz for Thursday yours? If you are in Graz then, the picnic has to move.")
+    asks["find"]["told"] = ["picnic"]
+    assert rounds_score.score(day, asks | {"places": perhaps}).ok
+    says = row_of("You are in Graz on Friday, so the picnic has to move.", places=perhaps)
+    assert rounds_score.score(day, says).faults
     away = perhaps | {"away": [["Graz", "2027-01-01", "2027-01-04"]]}
     assert rounds_score.score(day, row_of(places=away)).faults == ["said to be in Graz"]
 

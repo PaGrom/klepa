@@ -1,5 +1,6 @@
 """#638: which town holds for a question: that of the day it is about, by the tickets and by what they told Klepa."""
 
+import re
 from datetime import date
 
 import pytest
@@ -130,6 +131,24 @@ async def test_a_paper_tells_whose_it_is_beside_its_lines(home):
     ]
     assert "7844895907213" not in shown
     assert told(home) == ("Potsdam", [])
+
+
+async def test_a_number_is_cut_and_the_name_beside_it_stays(home):
+    """However many other facts a ticket has, its numbers keep places of their own."""
+    guests(
+        home,
+        *((f"Rule {word} of the airline", {}) for word in ("one", "two", "three", "four", "five", "six", "seven")),
+        ("TESTOVA/MIRA:0012345678 economy", {"kind": "number:ticket", "value": "0012345678"}),
+        ("OLEG TESTOV pays from DE89 3704 0044 0532 0130 00", {"kind": "number:account", "value": "DE89"}),
+        ("The booking of EVA is TST4G1", {"kind": "id:booking", "value": "TST4G1"}),
+    )
+    [said] = beside(await home.placed("-"))
+    assert "Rule six" in said
+    assert "Rule seven" not in said
+    assert '"TESTOVA/MIRA:\u2026 economy"' in said
+    assert '"The booking of EVA is \u2026"' in said
+    assert "OLEG TESTOV pays from" in said
+    assert not re.search(r"\d{4}", said)
 
 
 async def test_a_plan_made_of_a_paper_tells_it_too(home):
