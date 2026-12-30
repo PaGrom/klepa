@@ -32,10 +32,14 @@ FIRING_OPEN = (
     "AND h.occurrence = f.item_occurrence))"
 )
 # a reminder (r) of an item (i) asks whether it is done, with its buttons: every one that comes again, and one told once
-# of a to-do (#1240), unless another of that thing asks (#866: "once more at 18:30")
+# of a to-do (#1240), unless another of that thing, still to come or to come again, asks everybody it goes to (#866:
+# "once more at 18:30")
 ASKS = (
     "(r.until_done = 1 OR (i.todo = 1 AND NOT EXISTS (SELECT 1 FROM reminder w WHERE w.item_id = r.item_id "
-    "AND w.until_done = 1 AND w.state != 'cancelled')))"
+    "AND w.until_done = 1 AND (w.state = 'active' OR (w.state = 'done' AND EXISTS (SELECT 1 FROM reminder_firing g "
+    "WHERE g.reminder_id = w.id AND g.next_repeat_at IS NOT NULL))) "
+    "AND NOT EXISTS (SELECT 1 FROM json_each(r.recipients) p "
+    "WHERE p.value NOT IN (SELECT value FROM json_each(w.recipients))))))"
 )
 
 

@@ -914,16 +914,17 @@ def test_a_mail_makes_an_item_no_quieter(box, tmp_path, quiet):
     call(box, "plan", {"id": "i1"} | quiet, run_id="run-4")  # it is so already
 
 
-def test_a_reminder_that_comes_again_less_after_a_mail_is_named(box, tmp_path):
+@pytest.mark.parametrize("less", [{"every": "hour", "times": 1}, {"times": 0}])  # once, too (#1240)
+def test_a_reminder_that_comes_again_less_after_a_mail_is_named(box, tmp_path, less):
     turn(box, OWNER, "run-1", "remind me of gas until I pay", 10)
     until_done = {"every": "hour", "until_done": True}
     gas = {"text": "pay for gas", "date": "2027-01-20", "remind": [{"time": "18:00", "comes_again": until_done}]}
     call(box, "plan", gas)
     turn(box, OWNER, "run-2", "what is new in my mail?", 20)
     module_said(box, tmp_path, "read", run="run-2")
-    once = {"id": "i1", "remind": [{"time": "18:00", "comes_again": {"every": "hour", "times": 1}}]}
+    once = {"id": "i1", "remind": [{"time": "18:00", "comes_again": less}]}
     assert call(box, "plan", once, run_id="run-2")["days_moved"] == {
-        "how it comes again for Owner": {"was": [until_done], "now": [{"every": "hour", "times": 1}]}
+        "how it comes again for Owner": {"was": [until_done], "now": [less]}
     }
 
 

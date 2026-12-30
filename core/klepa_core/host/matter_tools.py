@@ -2502,7 +2502,7 @@ def _days_of(box: ToolBox, item: int) -> dict[str, Any]:
     """The days an item stands on, its repeat, the days its open bills are due, and when each person hears of it next
     and how that comes again."""
     reminders = _reminders(box)
-    row = box.conn.execute("SELECT on_date, end_date, rule FROM item WHERE id = ?", (item,)).fetchone()
+    row = box.conn.execute("SELECT on_date, end_date, rule, todo FROM item WHERE id = ?", (item,)).fetchone()
     if row is None:  # `_change` says so
         return {}
     rule = Rule.from_json(row["rule"]) if row["rule"] else Rule("once")
@@ -2518,8 +2518,8 @@ def _days_of(box: ToolBox, item: int) -> dict[str, Any]:
             continue
         for who in reminders.names(json.loads(reminder["recipients"])):
             days.setdefault(f"reminders of {who}", []).append(str(reminders.moment(moment)["date"]))
-            if reminder["until_done"]:
-                comes = _again_as_given(reminder["again_every"], reminder["again_times"])
+            comes = _again_shown(reminder["until_done"], reminder["again_every"], reminder["again_times"], row["todo"])
+            if comes is not None:
                 days.setdefault(f"{_HOW_AGAIN}{who}", []).append(comes)
     return days
 
@@ -2667,8 +2667,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             only = _nobody_else_reminds([*(entry for _, entry in moves), *alone],
                                         json.loads(reminder["recipients"]), at_its)  # fmt: skip
             if only and "remind" not in params:
+                repeats = todo and bool(reminder["until_done"] or not row["todo"])  # told once, it is so there (#1240)
                 instead = _at_the_things_time(reminders, caller, text, rule, day, item_clock, reminder, only,
-                                              bool(params.get("night", False)), todo, until)  # fmt: skip
+                                              bool(params.get("night", False)), repeats, until)  # fmt: skip
                 alone += instead
                 alone_of += [(reminder, entry) for entry in instead]
             continue
@@ -3075,7 +3076,7 @@ def _nobody_else_reminds(
 
 def _at_the_things_time(
     reminders: Reminders, caller: Caller, text: str, rule: Rule, day: date, clock: _Clock | None, was: sqlite3.Row,
-    people: list[str], night: bool, todo: bool, until: date | None,
+    people: list[str], night: bool, again: bool, until: date | None,
 ) -> list[_Entry]:  # fmt: skip
     """A thing only a "now" reminded of, moved: it is reminded of at its new time (#824). One of another day was never
     asked for at the thing's hour, so it stops no move: none for an hour that is past or at night."""
@@ -3084,7 +3085,7 @@ def _at_the_things_time(
         start, at, exact, first_at = _first(reminders, rule, day, 0, asked.at, asked.exact, int(was["item_id"]), own)
         if asked.now and day == reminders.zone_now().date():
             first_at = _right_now(reminders, rule, day, 0)
-        entry = _Entry(0, people, start, at, exact, first_at, todo, str(was["again_every"]), was["again_times"], night,
+        entry = _Entry(0, people, start, at, exact, first_at, again, str(was["again_every"]), was["again_times"], night,
                        allowed=True)  # fmt: skip
         _checked(reminders, caller, text, rule, entry, until)
     except ToolRefused:

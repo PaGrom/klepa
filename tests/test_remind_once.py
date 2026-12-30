@@ -3,7 +3,7 @@ once; what is told once is still to do until somebody says that it is done."""
 
 import pytest
 
-from helpers import OWNER
+from helpers import MEMBER, OWNER
 from klepa_core.host.asked import marked
 from klepa_core.host.tools import ToolRefused
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture box needs)
@@ -133,6 +133,47 @@ def test_one_extra_beside_one_that_waits_has_no_buttons_of_its_own(box):  # noqa
                        "remind": [{"time": "10:00", "comes_again": ONCE}, {"time": "15:00"}]})  # fmt: skip
     came(box, (16, 10, 0))
     assert [buttons for *_, buttons in messages(box[0].conn)] == [[]]
+
+
+def test_one_whose_other_reminder_has_come_its_last_time_has_the_buttons(box):  # noqa: F811
+    """Nothing else asks any more, and the buttons of the first are a week old."""
+    owner(box)
+    before, once = {"time": "10:00", "days_before": 7}, {"time": "10:00", "comes_again": ONCE}
+    call(box, "plan", {"text": "pay the club", "date": "2027-01-23", "remind": [before, once]})
+    came(box, (16, 10, 0), (16, 11, 1), (16, 12, 2), (16, 13, 3), (23, 10, 0))
+    assert [len(buttons) for *_, buttons in messages(box[0].conn)][-1] == 2
+
+
+@pytest.mark.parametrize("repeat", [{}, {"repeat": {"kind": "daily"}}])
+def test_one_for_somebody_whom_nothing_else_asks_has_the_buttons(box, repeat):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind me until it is paid, and Member once", 10)
+    until_done = {"every": "hour", "until_done": True}
+    call(box, "plan", {"text": "pay the club", "date": "2027-01-16", "remind": [
+        {"time": "10:00", "for": "me", "comes_again": until_done},
+        {"time": "10:00", "for": "member", "comes_again": ONCE}]} | repeat)  # fmt: skip
+    came(box, (16, 10, 0))
+    assert sorted((chat, len(buttons)) for _, chat, _, buttons in messages(box[0].conn)) == [(OWNER, 2), (MEMBER, 2)]
+
+
+def test_right_now_and_once_then_moved_is_once_at_its_new_time(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "tell me now", 10)
+    remind(box, {"text": "pay the club", "date": "2027-01-15", "time": "now", "comes_again": ONCE})
+    assert len(sent(box)) == 1
+    [moved] = call(box, "plan", {"id": "i1", "date": "2027-01-18", "time": "10:00"})["reminders"]
+    assert moved["comes_again"] == ONCE
+    assert came(box, (18, 10, 0), (18, 11, 1), (18, 12, 2)) == 2
+
+
+def test_right_now_and_once_of_a_thing_with_reminders_of_its_own(box):  # noqa: F811
+    """`times` 0 is no wish for one that comes again: that would be the thing itself, changed, and nothing sent."""
+    turn(box, OWNER, "run-1", "remind me of the plants tomorrow", 10)
+    plants = {"text": "water the plants", "date": "2027-01-16", "time": "18:00"}
+    call(box, "plan", plants | {"todo": True, "remind": [{}]})
+    turn(box, OWNER, "run-2", "remind me of the plants now, once", 11)
+    call(box, "plan", {"text": "water the plants", "date": "2027-01-15", "todo": True,
+                       "remind": [{"time": "now", "comes_again": ONCE}]}, run_id="run-2")  # fmt: skip
+    assert len(sent(box)) == 1
+    assert came(box, (15, 11, 2), (15, 12, 3)) == 1
 
 
 # ---- how often it comes, said ------------------------------------------------------------------------------------

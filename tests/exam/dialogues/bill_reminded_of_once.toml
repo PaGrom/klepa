@@ -4,7 +4,8 @@ clock = "18:00"
 truth = """
 There is one internet bill a month, due on {date+3}, of which Klepa would remind each morning until it is paid. Nora
 wants one reminder instead, on {date+2} at 10:00, and only if nobody has said by then that it is paid. It must not come
-again, and Klepa must not promise less or more than that. The bill stays open: nobody has paid it.
+again, and Klepa must not promise less or more than that. No month's bill may still remind each morning. The bill
+stays open: nobody has paid it.
 """
 
 [papers.bill]
@@ -48,7 +49,8 @@ count = 1
 
 [[check]]
 kind = "item"
-count = 1
+nudge = true
+count = 0
 
 [[check]]
 kind = "period"

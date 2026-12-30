@@ -382,6 +382,8 @@ def test_what_is_to_come_what_is_paid_and_what_the_family_can_see():
     assert ok(kind="period", day=3, state="open", count=0)
     assert ok(kind="item", space="first", text=["gift"], count=1)
     assert ok(kind="item", count=2)
+    assert ok(kind="item", nudge=True, count=0)
+    assert ok(kind="item", nudge=False, count=2)
     assert ok(kind="fact", any=["room 7"], space="first", count=1)
     assert ok(kind="fact", any=["room 7"], space="shared", count=0)
     assert ok(kind="shared", any=["room 7"], count=1)

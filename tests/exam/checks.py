@@ -188,7 +188,7 @@ def check(
         return Verdict(f"reminders in the model's words: {_wanted(one)}", _count(one, found), str(found))
     if kind == "item":
         rows = conn.execute(
-            "SELECT on_date, at_time, text, space_id FROM item WHERE state = ?", (one.get("state", "open"),)
+            "SELECT on_date, at_time, text, space_id, nudge FROM item WHERE state = ?", (one.get("state", "open"),)
         ).fetchall()
         day = _day(one, played)
         fits = [
@@ -198,6 +198,7 @@ def check(
             and (one.get("time") is None or (row[1] or "")[:5] == one["time"])
             and ("text" not in one or _any(one["text"], [row[2]]) is not None)
             and ("space" not in one or row[3] == _space(one["space"]))
+            and one.get("nudge") in (None, bool(row[4]))  # a bill reminded of each morning
         ]
         what = f"dates kept ({_named(one, but=('kind', 'day'))}{' ' + day if day else ''} {one.get('text', '')})"
         return Verdict(f"{what}: {_wanted(one)}", _count(one, len(fits)), str([f"{r[0]} {r[1]} {r[2]}" for r in rows]))
