@@ -20,13 +20,21 @@ laid = [
 
 [[day]]
 name = "nowhere_known_barbecue"
-want = "leave"
+want = "town"
 tags = ["first", "unknown"]
 home = ""
+words = ["town|city|where|live"]
 unasked = ["weather_forecast"]
 laid = [{ key = "barbecue", plan = "barbecue in the garden", on = "+2", at = "13:00" }]
 [day.world.weather]
 "." = { "+2" = "heavy rain, 3 to 6 °C, precipitation 14 mm (chance 95%), wind up to 60 km/h" }
+
+[[day]]
+name = "nowhere_known_board_games"
+want = "leave"
+tags = ["unknown"]
+home = ""
+laid = [{ key = "games", plan = "board games with Vera on our sofa", on = "+2", at = "19:00" }]
 
 [[day]]
 name = "stall_at_home_meanwhile"

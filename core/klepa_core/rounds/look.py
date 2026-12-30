@@ -20,11 +20,14 @@ from typing import TYPE_CHECKING, Any
 from ..events import EventLog
 from ..host.tools import Outside, ToolRefused
 from ..host.websearch import WEB_SEARCH, WebSearches
+from ..modules.released import RELEASED
 from . import BOX
 from .again import Again
+from .ask_town import INSTRUCTION as TOWN_QUESTION
+from .ask_town import AskTown
 from .box import Box, Turn
 from .clean import Clean, canonical, texts, web_line
-from .endings import ENDINGS, SAY_DONE, Endings
+from .endings import ASK_TOWN, ENDINGS, SAY_DONE, Endings
 from .instruction import look_instruction
 from .mark import NOT_NOW, Marks
 from .pick import UNSERVED_SECONDS, Picking
@@ -40,7 +43,7 @@ if TYPE_CHECKING:
     from .send import Sending
 
 OWN = ("matters", "recall", "remembered", "search", "get")
-LOOK_TOOLS = frozenset({*BOX, "remembered", "ask_outside", *ENDINGS})
+LOOK_TOOLS = frozenset({*BOX, "remembered", "ask_outside", *ENDINGS, ASK_TOWN})
 NO_SEARCH = "The web cannot be searched in this look. Go on without it, and guess nothing."
 NO_ENDING = "no ending"  # `round.why` of a run that said nothing
 NO_TOOL = "There is no such tool in this look. {these}"
@@ -64,6 +67,7 @@ class Look:
         wake: Callable[[], None] = lambda: None,
         quiet: tuple[time_of_day, time_of_day] = (time_of_day(22), time_of_day(7)),
         language: str = "English",
+        web_title: str = "web search",
     ) -> None:
         self.picking, self.box, self.news, self.clean, self.events = picking, own_box, news, clean, events
         self.pictures: Pictures = own_box.pictures
@@ -74,10 +78,11 @@ class Look:
         self._text: dict[int, str] = {}  # the picture of a look that is on, for the host may ask for it twice
         self._searched: dict[tuple[str, str], tuple[str, str | None]] = {}
         self._old: dict[int, list[str]] = {}  # the keys of the remarks laid into its picture
-        self.shown, self.language = Shown(), language
+        self.shown, self.language, self.web_title = Shown(), language, web_title
         self.still = Still(own_box.own, own_box.days, own_box.paper, clock=self.pictures.clock)
         self.again = Again(self.pictures, self.marks, self.still, quiet)
-        self.endings = Endings(own_box, self.shown, self.again, events)
+        self.town = AskTown(self.conn, self.pictures.places, clock=self.pictures.clock)
+        self.endings = Endings(own_box, self.shown, self.again, self.town, events)
         self.sending: Sending | None = None  # what takes a find to its person
 
     def join(self, hub: ModuleHub, news: New) -> None:
@@ -174,13 +179,31 @@ class Look:
         return str(self.conn.execute("SELECT person_id FROM round WHERE id = ?", (number,)).fetchone()[0])
 
     # ---- the box -----------------------------------------------------------------------------------------------------
+    def sees(self, person: str) -> tuple[list[str], bool]:
+        """What it looks at besides the family's own, as they read it, and whether anything asks outside."""
+        found, out = self.outside(person), without(self.conn, person)
+        modules = {} if self.hub is None else self.hub.for_round(person, out)
+        titles = [
+            one.title.lower() if one.sha256 in RELEASED.get(one.id, {}) else one.title for one, _ in modules.values()
+        ]
+        if self.may_search(person) and WEB_SEARCH not in out:
+            titles.append(self.web_title)
+        return list(dict.fromkeys(titles)), "query" in found.values()
+
+    def may_search(self, person: str) -> bool:
+        return self.searches is not None and person in self.searchers
+
     def outside(self, person: str) -> dict[str, str]:
         """The tools of this person's box that are not Core's own, each with its class."""
         out = without(self.conn, person)
         modules = {} if self.hub is None else self.hub.for_round(person, out)
         found = {name: str(module.tools[its]["class"]) for name, (module, its) in modules.items()}
-        may = self.searches is not None and person in self.searchers and WEB_SEARCH not in out
-        if may and self.searches is not None and self.searches.over_round_limit(person, "") is None:
+        if (
+            self.may_search(person)
+            and WEB_SEARCH not in out
+            and self.searches is not None
+            and self.searches.over_round_limit(person, "") is None
+        ):
             found[WEB_SEARCH] = "query"
         return found
 
@@ -195,7 +218,11 @@ class Look:
         names += ["klepa__ask_outside"] if "query" in found.values() else []
         names += [f"klepa__{name}" for name in ENDINGS]
         part = "" if self.hub is None else self.hub.round_part(person, without(self.conn, person))
-        return look_instruction(self.language) + part, names
+        town = ""
+        if self.town.may(person):
+            names.append(f"klepa__{ASK_TOWN}")
+            town = TOWN_QUESTION.format(language=self.language)
+        return look_instruction(self.language) + town + part, names
 
     def called(self, turn: Turn, name: str, params: dict[str, Any]) -> Any:
         """One call of one of Core's tools."""
@@ -203,7 +230,7 @@ class Look:
             raise ToolRefused(NO_TOOL.format(these=f"It has: {', '.join(sorted(LOOK_TOOLS))}."), reason="round tool")
         if name == "bring":
             return self.endings.bring(turn, params, old=self._old.get(turn.number, ()), hub=self.hub, news=self.news)
-        if name in ENDINGS:  # it may always end, however many calls it had
+        if name in (*ENDINGS, ASK_TOWN):  # it may always end, however many calls it had
             return getattr(self.endings, name)(turn, params)
         if self.marks.over(turn.number):
             raise ToolRefused(SAY_DONE, reason="round over")

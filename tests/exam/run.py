@@ -17,7 +17,7 @@ from .checks import Verdict, as_told, check
 from .dialogue import Dialogue, filled
 from .judge import Ask, Judged, answers, judge
 from .pace import Pace, paces, summary
-from .player import Player
+from .player import ROUNDS, Player
 from .stand import PEOPLE, Home, Turn, stand
 
 AGAIN = 2  # a failed dialogue is played this often once more: how often it fails is worth knowing, a pass is no pardon
@@ -129,8 +129,9 @@ class Exam:
         dialogue, one, begun = result.dialogue, Try(), time.monotonic()
         try:
             async with stand(
-                self.home, language=self.language, clock=dialogue.clock, model=self.model, turn=self.turn
-            ) as made:
+                self.home, language=self.language, clock=dialogue.clock, model=self.model, turn=self.turn,
+                extra=ROUNDS if dialogue.rounds else "",
+            ) as made:  # fmt: skip
                 real = isinstance(self.model, str)
                 if real:
                     self._usage(await made.usage())

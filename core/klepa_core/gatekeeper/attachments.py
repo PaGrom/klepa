@@ -26,7 +26,15 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
-from ..buttons import BILL_ACTION, MAIL_ACTION, SERVER_ACTION, callback_data, used_lately
+from ..buttons import (
+    BILL_ACTION,
+    FIND_ACTION,
+    MAIL_ACTION,
+    ROUNDS_ACTION,
+    SERVER_ACTION,
+    callback_data,
+    used_lately,
+)
 from ..db import transaction
 from ..events import EventLog, utc_now_iso
 from ..fact_moves import ACTION as BACK_ACTION
@@ -123,6 +131,8 @@ class Attachments:
         self.workflow_buttons: WorkflowButtons | None = None  # stage 5: approval cards, offers and rollbacks
         self.server_pressed: Callable[[sqlite3.Row, str | None], bool] | None = None  # #880: a mailbox's server
         self.whose_pressed: Callable[[sqlite3.Row, str | None], bool] | None = None  # #986: a paper out of a mail
+        self.find_pressed: Callable[[sqlite3.Row, str | None], bool] | None = None  # #638: under what she wrote first
+        self.rounds_pressed: Callable[[sqlite3.Row, str | None], bool] | None = None  # and whether she may
         self.answers: QuickAnswers | None = None  # quick answers under the model's question (the owner, 2026-12-04)
         # the channel's: a file sent in the chat and topic before this message has no batch yet (host/intake.py)
         self.coming: Callable[[int, int, int | None], bool] = lambda chat, message, thread: False
@@ -462,6 +472,16 @@ class Attachments:
                 and self.whose_pressed(row, c.person_id)
             ):
                 answer = None  # #986: whose a paper out of their mail is
+            elif (
+                action.startswith(FIND_ACTION) and self.find_pressed is not None and self.find_pressed(row, c.person_id)
+            ):
+                answer = None  # #638: of use to them or not, and what not to write about
+            elif (
+                action.startswith(ROUNDS_ACTION)
+                and self.rounds_pressed is not None
+                and self.rounds_pressed(row, c.person_id)
+            ):
+                answer = None  # #638: she may write first, or not now
             elif action.startswith(_GONE):  # bills PR 2a: the digest's offers and the fact-change question are gone
                 self._gone(row)
             elif (

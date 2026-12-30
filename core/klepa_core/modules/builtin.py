@@ -14,6 +14,7 @@ from ..links.sent import ENTRY
 from ..papers import DEBITED, KINDS
 from .schema import one_line
 
+DOES = ("show", "on", "off", "times", "days", "without", "with", "wish", "quiet", "undo")  # of rounds_mine
 SAYS = ("mine", "everyone", "household", "unsure")  # whose the model takes a paper to be
 
 # person, chat, the ledger row of the message the turn answers, the turn's attempt, the checked arguments -> what the
@@ -50,7 +51,32 @@ LINKS = Builtin(
         }
     },
 )
-BUILTINS: Mapping[str, Builtin] = {LINKS.id: LINKS}
+# Whether Klepa writes to a person first (#638): what they set of it themselves, in words (rounds/mine.py).
+ROUNDS = Builtin(
+    "rounds",
+    "Writing first",
+    "You look by yourself, at their times, whether there is something they should know, and write first: all they ask "
+    "or change of that goes through rounds_mine. times: 09:00, 20:00. days: 1, 2 (1 is Monday). without, with: mail, "
+    "weather, web_search. wish: they want to hear when something outside happens or is known (tickets go on sale, a "
+    "rink opens) and name no day; else it is a reminder. Their sentence, word for word. quiet, no more about it: this "
+    "(your last one) or a sort. undo: w3, m5 from show.",
+    {
+        "mine": {
+            "class": "builtin",
+            "description": "How you write to them first. show: how it is set, what you looked at and wrote.",
+            "logged": ("does",),
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "does": {"type": "string", "enum": list(DOES)},
+                    "value": {"type": "string"},
+                },
+                "required": ["does"],
+            },
+        }
+    },
+)
+BUILTINS: Mapping[str, Builtin] = {LINKS.id: LINKS, ROUNDS.id: ROUNDS}
 
 # Of who has the mail module that came with Klepa, once a mailbox is linked (#986).
 MAIL_KEEP = Builtin(
@@ -90,12 +116,12 @@ MODULES_CARD = Builtin(
     {
         "card": {
             "class": "builtin",
-            "description": "A card in their service chat. all: they ask what modules there are, or for a new one. "
-            "links: on or off for a member. Only a press changes it.",
+            "description": "A card in their service chat. all: what modules there are, or a new one. "
+            "links, rounds (you write first): on, off. A press changes it.",
             "logged": ("which",),
             "schema": {
                 "type": "object",
-                "properties": {"which": {"type": "string", "enum": ["all", "links"]}},
+                "properties": {"which": {"type": "string", "enum": ["all", "links", "rounds"]}},
                 "required": ["which"],
             },
         }

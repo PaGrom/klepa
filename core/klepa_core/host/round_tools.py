@@ -1,5 +1,5 @@
-"""What the rounds' small steps answer with (#638), and the tools that only a look has. They are no tools of anybody's
-while the rounds are switched off."""
+"""What the rounds' small steps answer with (#638), and the tools that only a look has. Nobody else is shown
+them."""
 
 from __future__ import annotations
 
@@ -129,6 +129,16 @@ ROUND_TOOLS: tuple[Tool, ...] = (
             "because": {"type": "string", "enum": list(BECAUSE)},
         },
         ("about", "at", "because"),
+        _in_a_look,
+    ),
+    Tool(
+        "ask_town",
+        "Ask them where they live, once, where you were told that you may. It ends the look.",
+        {
+            "about": {"type": "string", "description": "the number of the matter that needs it"},
+            "text": {"type": "string", "description": "the whole question, short"},
+        },
+        ("about", "text"),
         _in_a_look,
     ),
 )

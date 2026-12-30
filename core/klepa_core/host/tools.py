@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from ..knowledge import Knowledge
     from ..links.reader import LinkReader
     from ..modules.hub import ModuleHub
+    from ..rounds.forget import Forgotten
     from ..rounds.steps import Steps
     from ..workflow_buttons import WorkflowButtons
     from ..workflows import Workflows
@@ -335,7 +336,8 @@ class ToolBox:
         self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
         self.links: LinkReader | None = None  # #737: the runs that read a page
         self.modules: ModuleHub | None = None  # #635: None where Core runs no modules
-        self.steps: Steps | None = None  # #638: the rounds' small steps; None while they are switched off
+        self.finds: Forgotten | None = None  # #638: what she wrote first, which can be forgotten too
+        self.steps: Steps | None = None  # #638: the rounds' small steps
         self.tools = {tool.name: tool for tool in TOOLS}
 
     @property
@@ -1249,6 +1251,16 @@ def _own_message(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Messag
     return MessageSource(caller.chat_id, message, text)
 
 
+def _no_wish_for_looks(box: ToolBox, source: MessageSource, quote: str) -> None:
+    """A wish for the looks (#638) is this person's alone, and what they stop watching for goes: no fact beside it."""
+    for (words,) in box.conn.execute(
+        "SELECT words FROM round_interest WHERE chat_id = ? AND message_id = ? AND ended_at IS NULL",
+        (source.chat_id, source.message_id),
+    ):
+        if normalize(str(words)) in normalize(quote):
+            raise ToolRefused("that sentence is a wish for your looks already, and theirs alone: nothing to remember")
+
+
 KEPT_BY_CORE = (
     "kept for this person alone, as {why}: in the line tell them first that "
     "it is theirs alone, only then that they can write that it is for everyone (a button does not count); "
@@ -1639,6 +1651,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 by_word = by_word and kept is not None
     else:
         source, external = _own_message(box, caller, params), False
+        _no_wish_for_looks(box, source, params["quote"])
         private = params.get("private", False)
         for_all = not private and params.get("for_everyone", False) and _for_everyone(box, caller, source.message_id)
         by_core = not private and knowledge.saw_own_personal(
@@ -2220,6 +2233,7 @@ def _learn_habit(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     source = _own_message(box, caller, params)
     if params["kind"] == NOTES:
         return _notes_of_days(box, caller, params, source)
+    _no_wish_for_looks(box, source, params["quote"])
     try:
         habit = knowledge.learn_habit(
             person=caller.person_id, kind=params["kind"], value=params["value"], quote=params["quote"], source=source
@@ -2353,6 +2367,8 @@ def _forget_words(box: ToolBox, caller: Caller, words: str) -> str:
             "what to forget"
         )
     with transaction(box.conn):
+        if box.finds is not None:
+            box.finds.words(caller.person_id, wanted)
         return box.forgetting.open_words(words.strip(), caller.person_id)
 
 
@@ -2400,6 +2416,23 @@ def _comes_without(
     return COMES_WITHOUT.format(things=", ".join(things)) if things else ""
 
 
+def _forget_find(box: ToolBox, caller: Caller, item: str, *, undo: bool) -> dict[str, Any]:
+    """What she once wrote to them first goes out of use; nothing of it is erased."""
+    if (person := _in_own_chat(box, caller)) is None or box.finds is None:
+        raise ToolRefused("only in their own chat with you")
+    try:
+        if undo:
+            box.finds.back(person, item)
+            return {"status": "restored", "item": item}
+        watched = box.finds.find(person, item)
+    except Refused as exc:
+        raise ToolRefused(str(exc)) from None
+    say = "you do not come back to it and use it no more; nothing is deleted, the message stays in the chat"
+    if watched:
+        say += "; the wish it was found for stands: ask whether to go on watching for it"
+    return {"status": "hidden", "item": item, "say": say}
+
+
 def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     undo = params.get("undo", False)
@@ -2410,6 +2443,8 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     kind, _, key = str(params.get("item", "")).partition(":")
     if kind == "keep":  # #1120
         return _open_lost(box, caller, key, undo=undo)
+    if kind == "find" and box.finds is not None:  # #638
+        return _forget_find(box, caller, params["item"], undo=undo)
     kept_back = kind == "fact" and knowledge.keeper(params["item"]) == caller.person_id
     read = knowledge.current if kept_back else knowledge.fact
     fact = read(["shared"], key) if kind == "fact" and not undo else None

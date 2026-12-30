@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from typing import NamedTuple
 
 from ..db import transaction
 
 WORDS_SECONDS = 30 * 86400  # a find's own words, the questions asked, the numbers of what was seen
 ROWS_SECONDS = 60 * 86400
 ENDED = "state IN ('done', 'failed', 'skipped')"
+FORGOTTEN = "forgotten"  # `why` of a find, or of a question that was put outside, that is out of use; nothing is erased
 REFUSED = "refused"  # `round.why` of a look whose find Core refused twice
 
 
@@ -19,10 +21,39 @@ def on_since(conn: sqlite3.Connection, person: str) -> float | None:
     return None if row is None or row["on_since"] is None else float(row["on_since"])
 
 
+def given(conn: sqlite3.Connection, person: str) -> bool:
+    """The owner gives it to them, whether it is on or not."""
+    row = conn.execute("SELECT given_at FROM round_pref WHERE person_id = ?", (person,)).fetchone()
+    return row is not None and row["given_at"] is not None
+
+
+class Wish(NamedTuple):
+    id: int
+    words: str
+    at: float
+
+
+def wishes(conn: sqlite3.Connection, person: str) -> list[Wish]:
+    """What they asked to be told, in their own words, the oldest first."""
+    rows = conn.execute(
+        "SELECT id, words, at FROM round_interest WHERE person_id = ? AND ended_at IS NULL ORDER BY id", (person,)
+    )
+    return [Wish(int(row["id"]), str(row["words"]), float(row["at"])) for row in rows]
+
+
 def without(conn: sqlite3.Connection, person: str) -> frozenset[str]:
     """What this person took out of their rounds' box: modules by id, and `web_search`."""
     row = conn.execute("SELECT without FROM round_pref WHERE person_id = ?", (person,)).fetchone()
     return frozenset() if row is None else frozenset(str(one) for one in json.loads(row["without"]))
+
+
+def withdraw(conn: sqlite3.Connection, which: str, given: tuple[object, ...] = ()) -> None:
+    """What has not left yet never does; what has stays as it is."""
+    conn.execute(
+        f"UPDATE outbound SET state = 'FAILED', last_error = 'withdrawn' WHERE ({which}) "
+        "AND state IN ('PENDING', 'RETRY_WAIT')",
+        given,
+    )
 
 
 def forget_old(conn: sqlite3.Connection, now: float) -> None:
@@ -57,9 +88,15 @@ def after_restore(conn: sqlite3.Connection, now: float) -> None:
         "AND round_id IN (SELECT round_id FROM find WHERE state = 'waiting')"
     )
     conn.execute("UPDATE find SET state = 'dropped', why = 'restore' WHERE state = 'waiting'")
-    conn.execute("UPDATE find SET text = NULL, do = NULL, also = NULL")
+    conn.execute("UPDATE find SET text = NULL, do = NULL, also = NULL, why = COALESCE(why, 'restore')")
+    withdraw(conn, "idempotency_key LIKE 'find:%' OR idempotency_key LIKE 'find_no:%'")
     conn.execute("UPDATE round_question SET words = NULL")
     conn.execute("UPDATE round_again SET state = 'dropped' WHERE state = 'waiting'")
     conn.execute("UPDATE round_again SET because = '', questions = '[]'")
     conn.execute("DELETE FROM when_words")
+    conn.execute(  # whether the question for the home town went out since is not known: it is never asked twice
+        "INSERT OR IGNORE INTO host_setting(key, value) SELECT 'rounds_town_asked', ? WHERE EXISTS "
+        "(SELECT 1 FROM round_pref WHERE told_at IS NOT NULL OR on_since IS NOT NULL OR off_why IS NOT NULL)",
+        (str(now),),
+    )
     conn.execute("UPDATE when_run SET state = 'failed', ended_at = ? WHERE state IN ('queued', 'running')", (now,))

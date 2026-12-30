@@ -188,7 +188,7 @@ def _goes_whole(conn: sqlite3.Connection, person: str, key: str, facts: Collecti
             return True
         out = KEPT_OUT + person in json.loads(row["recipients"])
         return out and (item is None or not item_visible(conn, person, item))
-    if kind == "find" and _rests_on_gone(conn, person, rest, facts):
+    if kind == "find" and (_out_of_use(conn, rest) or _rests_on_gone(conn, person, rest, facts)):
         return True
     return any(
         item["fact_key"] in facts
@@ -196,6 +196,12 @@ def _goes_whole(conn: sqlite3.Connection, person: str, key: str, facts: Collecti
         or (item["paper"] is not None and not _open(conn, person, str(item["paper"])))
         for item in _its_items(conn, kind, key, rest)
     )
+
+
+def _out_of_use(conn: sqlite3.Connection, find: str) -> bool:
+    """#638: they had it forgotten, or a restore came after it."""
+    row = conn.execute("SELECT 1 FROM find WHERE id = ? AND why IS NOT NULL", (find,)).fetchone()
+    return row is not None
 
 
 def _rests_on_gone(conn: sqlite3.Connection, person: str, find: str, facts: Collection[str]) -> bool:

@@ -23,6 +23,7 @@ from .old import OLD_DAYS, Remark
 from .own import Own
 from .places import Places
 from .still import of_module, seen_now
+from .store import FORGOTTEN
 
 MOST_TOKENS = 2500
 TOKEN_CHARS = 3
@@ -168,9 +169,9 @@ class Pictures:
             elif matter is not None:  # a sender's name is a stranger's word: Core holds that one by itself
                 found.append(f"- not for them: anything about {matter}")
         for row in self.conn.execute(
-            "SELECT * FROM (SELECT * FROM find WHERE person_id = ? AND pressed IS NOT NULL ORDER BY id DESC LIMIT ?) "
-            "ORDER BY id",
-            (person, PRESSES),
+            "SELECT * FROM (SELECT * FROM find WHERE person_id = ? AND pressed IS NOT NULL AND why IS NOT ? "
+            "ORDER BY id DESC LIMIT ?) ORDER BY id",
+            (person, FORGOTTEN, PRESSES),
         ):
             about = self._still(person, str(row["about"]), unsaid) or "an earlier matter"
             day = datetime.fromtimestamp(row["made_at"], self.zone).date()
@@ -188,6 +189,11 @@ class Pictures:
             elif (matter := self._still(person, one.key, unsaid)) is not None:
                 found.append(f"- {matter}: {came}, {said_day(one.day)}")
         return found
+
+    def label(self, person: str, key: str) -> str | None:
+        """What it is, without a number; None when they may not see it any more."""
+        text = self._still(person, key, self.own.unsaid(person))
+        return None if text is None else _KEY.sub("", text).strip()
 
     def _still(self, person: str, key: str, unsaid: Unsaid) -> str | None:
         """A matter by its number and what it is, when they may still see it."""

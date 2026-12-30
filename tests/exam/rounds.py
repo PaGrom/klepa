@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from klepa_core import config, db, rounds
+from klepa_core import config, db
 from klepa_core.host import reference
 from klepa_core.journal import InboundJournal
 from klepa_core.modules.hub import ModuleHub
@@ -118,7 +118,7 @@ class Kept:
 
 @contextlib.contextmanager
 def _patched(world: World, web: Web, held: list[Look]) -> Iterator[None]:
-    """The rounds switched on in this process, no round but the exam's own, and the day's world behind the modules."""
+    """No round but the exam's own, and the day's world behind the modules."""
     join, configure, refuse, bring = Look.join, stands.configure, Endings._refuse, Endings.bring
     wrote: list[str] = [""]
 
@@ -155,7 +155,7 @@ def _patched(world: World, web: Web, held: list[Look]) -> Iterator[None]:
     table = reference.FIXED | {"plugins.entries.brave.config.webSearch.baseUrl": f"{web.url}/brave"}
     with contextlib.ExitStack() as stack:
         for patch in (
-            mock.patch.object(rounds, "ROUNDS", True), mock.patch.object(Look, "join", joined),
+            mock.patch.object(Look, "join", joined),
             mock.patch.object(Clock, "tick", nobody), mock.patch.object(ModuleHub, "_answer", answer),
             mock.patch.object(Endings, "_refuse", refused), mock.patch.object(Endings, "bring", brought),
             mock.patch.object(stands, "configure", with_key), mock.patch.object(reference, "FIXED", table),

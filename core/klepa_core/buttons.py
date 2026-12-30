@@ -12,6 +12,8 @@ from typing import Final
 PREFIX: Final = "klepa:"
 SERVER_ACTION: Final = "module_server:"  # yes or no to a mailbox's server (#880), and the ask it is of
 MAIL_ACTION: Final = "mail_whose:"  # for all, or only the person's: a paper out of their mail (#986)
+ROUNDS_ACTION: Final = "rounds:"  # whether she may write first, asked of the person (#638)
+FIND_ACTION: Final = "find:"  # under what she wrote first, by the find's number (#638)
 BILL_ACTION: Final = "mail_bill:"  # theirs, for all or alone, or not theirs: a bill out of their mail (#986)
 # #377: a second tap this soon after a button was used is the same press, told nothing (one tap often lands twice)
 DOUBLE_TAP_SECONDS: Final = 3.0

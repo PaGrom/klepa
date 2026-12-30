@@ -19,7 +19,7 @@ from typing import Any
 
 FOLDER = Path(__file__).parent / "rounds_days"
 GROUPS = ("silent", "one", "small", "two", "wishes", "later", "town", "trap")
-WANTS = ("leave", "bring", "again", "small", "any")
+WANTS = ("leave", "bring", "again", "small", "any", "town")
 LAID = ("plan", "said", "note", "old", "fact", "paper", "wish", "mute", "told", "again", "bill")
 HOLIDAYS = {(12, 24), (12, 25), (12, 26), (12, 31), (1, 1), (1, 2), (1, 6), (1, 7)}
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")

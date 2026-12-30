@@ -21,6 +21,7 @@ from .near import near
 from .picture import Pictures
 from .said import Seen
 from .still import Still
+from .store import FORGOTTEN
 
 STANDS = "a time that stands there"
 BECAUSE = (STANDS, "forecast not clear yet", "answer expected", "no answer from the source")
@@ -158,8 +159,9 @@ class Again:
 
     def _named(self, look: int, person: str) -> list[sqlite3.Row]:
         return self.conn.execute(
-            "SELECT id, also, made_at FROM find WHERE person_id = ? AND round_id < ? AND also IS NOT NULL ORDER BY id",
-            (person, look),
+            "SELECT id, also, made_at FROM find WHERE person_id = ? AND round_id < ? AND also IS NOT NULL "
+            "AND why IS NOT ? ORDER BY id",
+            (person, look, FORGOTTEN),
         ).fetchall()
 
     def ended(self, look: int, person: str, *, well: bool) -> None:
