@@ -119,7 +119,8 @@ class Kept:
 @contextlib.contextmanager
 def _patched(world: World, web: Web, held: list[Look]) -> Iterator[None]:
     """The rounds switched on in this process, no round but the exam's own, and the day's world behind the modules."""
-    join, configure, refuse = Look.join, stands.configure, Endings._refuse
+    join, configure, refuse, bring = Look.join, stands.configure, Endings._refuse, Endings.bring
+    wrote: list[str] = [""]
 
     def joined(self: Look, *given: Any) -> None:
         held[:] = [self]
@@ -131,8 +132,15 @@ def _patched(world: World, web: Web, held: list[Look]) -> Iterator[None]:
     async def answer(self: ModuleHub, module: Any, person: str, name: str, args: Any, **more: Any) -> Any:
         return world.answer(module.id, name, args, more.get("meta"))
 
+    async def brought(self: Endings, turn: Any, params: Any, **more: Any) -> Any:
+        wrote[0] = f" | from {params.get('from')!r}, about {params.get('about')}: {params.get('text')}"
+        try:
+            return await bring(self, turn, params, **more)
+        finally:
+            wrote[0] = ""
+
     def refused(self: Endings, turn: Any, why: str, about: Sequence[str] = ()) -> Any:
-        world.refused.append(why)
+        world.refused.append(why + wrote[0])
         return refuse(self, turn, why, about)
 
     def with_key(home: Home, text: str) -> Any:
@@ -149,7 +157,7 @@ def _patched(world: World, web: Web, held: list[Look]) -> Iterator[None]:
         for patch in (
             mock.patch.object(rounds, "ROUNDS", True), mock.patch.object(Look, "join", joined),
             mock.patch.object(Clock, "tick", nobody), mock.patch.object(ModuleHub, "_answer", answer),
-            mock.patch.object(Endings, "_refuse", refused),
+            mock.patch.object(Endings, "_refuse", refused), mock.patch.object(Endings, "bring", brought),
             mock.patch.object(stands, "configure", with_key), mock.patch.object(reference, "FIXED", table),
             mock.patch.object(config, "BRAVE_API", ("nowhere.invalid", 443)),
             mock.patch("klepa_core.rounds.run.TICK_SECONDS", 1.0),
