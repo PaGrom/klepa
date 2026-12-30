@@ -40,6 +40,7 @@ TELL = "web_search_tell"  # a restart was needed: say once that search is there
 WAIT_SECONDS = 3 * 3600  # an account with a card takes time
 LATE_SECONDS = 86_400  # the plugin's: how long a message may be on its way
 CALM_SECONDS = 30.0  # after the last press, for the owner may turn it on for the next person too
+PATIENCE_SECONDS = 600.0  # a message without an answer holds the restart no longer: a file may wait a day to be read
 TICK_SECONDS = 1.0
 DELETE_SECONDS = 3.0  # a stop waits so long for a key's message to be deleted
 TRY_URL = "https://api.search.brave.com/res/v1/web/search?q=weather&count=1"
@@ -87,8 +88,9 @@ def forget(conn: sqlite3.Connection) -> None:
 
 class SearchSetup:
     """`searchers`: the running set, one with the adapter's and the rounds'. `over`: what to say when a person's prompt
-    has no room for it. `tab`: the System tab of the owner's chat, if there is one; None with a service bot of its
-    own."""
+    has no room for it. `quiet`: whether nobody talks; asked with True, a message without an answer
+    counts too. `tab`: the System tab of the owner's chat, if there is one. `one_chat`: Telegram gives the one bot no
+    tabs."""
 
     def __init__(
         self,
@@ -105,16 +107,18 @@ class SearchSetup:
         family_delete: Callable[[int, int], Awaitable[None]],
         over: Callable[[str], str | None],
         running: Callable[[], bool],
-        quiet: Callable[[], bool],
+        quiet: Callable[[bool], bool],
         upgrading: Callable[[], bool],
-        tab: Callable[[], int | None] | None = None,
+        tab: Callable[[], int | None] = lambda: None,
+        one_chat: Callable[[], bool] = lambda: False,
         clock: Callable[[], float] = time.time,
         mono: Callable[[], float] = time.monotonic,
     ) -> None:
         self.cfg, self.conn, self.bot, self.events, self.searchers = cfg, conn, bot, events, searchers
         self.stop, self.attempt, self.delete = stop, attempt, delete
         self.family, self.family_delete = family, family_delete
-        self.over, self.running, self.quiet, self.upgrading, self.tab = over, running, quiet, upgrading, tab
+        self.over, self.running, self.quiet, self.upgrading = over, running, quiet, upgrading
+        self.tab, self.one_chat = tab, one_chat
         self.clock, self.mono = clock, mono
         self.names = {member.person_id: member.name for member in cfg.members}
         self.owner = next(member.telegram_id for member in cfg.members if member.role == "owner")
@@ -192,10 +196,10 @@ class SearchSetup:
 
     def _look(self) -> None:
         """What the config says now, though the command may have changed it."""
-        found: set[str] = set()
-        if self.cfg.source is not None and brave_key_stored(self.cfg):
-            with contextlib.suppress(Exception):  # a config broken by hand: the next start tells of it
-                found = set(load_config(self.cfg.source).web_search)
+        found = set(self.wanted)
+        with contextlib.suppress(Exception):  # a config broken by hand: the next start tells of it
+            assert self.cfg.source is not None
+            found = set(load_config(self.cfg.source).web_search) if brave_key_stored(self.cfg) else set()
         self.wanted.clear()
         self.wanted.update(found)
 
@@ -218,7 +222,7 @@ class SearchSetup:
         asked, until = int(since), int(since) + WAIT_SECONDS
         return [
             {"chat": self.owner, "since": asked, "asked": asked, "until": until, "late": until + LATE_SECONDS,
-             "pattern": KEY, "form": "key", "thread": None if self.tab is None else self.tab()}
+             "pattern": KEY, "form": "key", "thread": self.tab(), "everywhere": self.one_chat()}
         ]  # fmt: skip
 
     async def message(self, message: Mapping[str, Any]) -> bool:
@@ -243,14 +247,7 @@ class SearchSetup:
         typed, date = facts.get("typed"), facts.get("date")
         text = typed if isinstance(typed, str) else unmarked(text)
         sent = date // 1000 if isinstance(date, int) and not isinstance(date, bool) else self.clock()
-        kind = self._kind(text, sent)
-        if not service:
-            # Telegram gives this bot no tabs: the one chat is the service chat too, and a key has no other way
-            only_chat = self.tab is not None and self.tab() is None
-            found = key_in(text)
-            braves = found is not None and found[0] == "alone" and found[1].startswith(BRAVES)
-            if not only_chat or kind not in ("key", "stop"):
-                kind = "own_chat" if braves else None
+        kind = self._kind(text, sent) if service else self._kind_in_own_chat(text, sent)
         if kind is None:
             return False
         # a number of the family bot's: with a service bot of its own `message` notes none, for its numbers are others
@@ -266,6 +263,18 @@ class SearchSetup:
         if found is not None:
             return "unasked" if not asked else "key" if found[0] == "alone" else "among"
         return "stop" if asked and self._is_cancel(text) else None
+
+    def _kind_in_own_chat(self, text: str, sent: float) -> str | None:
+        """Only a key of Brave's own form is taken here: an account's number may look like any other. Where Telegram
+        gives the bot no tabs, this is the service chat too, and a key has no other way."""
+        kind, found = self._kind(text, sent), key_in(text)
+        if kind == "stop":
+            return kind if self.one_chat() else None
+        if found is None or not any(one.startswith(BRAVES) for one in _AMONG.findall(spaced(text))):
+            return None
+        if self.one_chat():
+            return kind if kind != "unasked" or found[0] == "alone" else None
+        return "own_chat" if found[0] == "alone" else None
 
     def _is_cancel(self, text: str) -> bool:
         words = {word.casefold() for word in self.cfg.locale.cancel_words}
@@ -302,11 +311,10 @@ class SearchSetup:
         text = self._say(key, word=self._word()) if deleted or key == "key_failed" else self._say(f"{key}_left")
         if not deleted:
             text += "\n\n" + self.cfg.locale.text("link_delete_it")
-        name = f"search_key:{chat}:{message_id}"
-        if own:
-            self.family.enqueue_text(name, chat, text)
+        if own:  # with two bots their messages may have the same number
+            self.family.enqueue_text(f"search_key_own:{chat}:{message_id}", chat, text)
         else:
-            self.bot.say(name, text)
+            self.bot.say(f"search_key:{chat}:{message_id}", text)
 
     async def _delete(self, chat: int, message_id: int, own: bool) -> bool:
         try:
@@ -327,6 +335,7 @@ class SearchSetup:
             except Exception as exc:
                 log.warning("trying the web search key failed: %s", type(exc).__name__)
                 outcome = "failed"
+            first = not brave_key_stored(self.cfg)
             left = self._marked(ASKED) is None  # they wrote the cancel word meanwhile
             if outcome == "ok" and not left:
                 try:
@@ -348,7 +357,7 @@ class SearchSetup:
                 return
             self._unmark(ASKED)
             self._settle()
-            text = self._say("key_works" if self._due_at is None else "key_new_works")
+            text = self._say("key_works" if first or self._due_at is None else "key_new_works")
             self.bot.ask(name, self._with_people(text), self._rows())
 
     # ---- the restart ---------------------------------------------------------------------------------------------
@@ -372,7 +381,8 @@ class SearchSetup:
     def tick(self) -> None:
         if self._due_at is not None:
             calm = self.mono() >= self._due_at and not self._pending and not self.upgrading()
-            if calm and (self.quiet() or not self.running()):
+            waited = self.mono() >= self._due_at + PATIENCE_SECONDS
+            if calm and (self.quiet(not waited) or not self.running()):
                 self.restart, self._due_at = True, None
                 self.stop.set()
         elif not self.restart and self._marked(TELL) is not None and self.running():

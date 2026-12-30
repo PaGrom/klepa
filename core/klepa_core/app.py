@@ -837,12 +837,13 @@ def _search_setup(
     events: EventLog,
     stop: asyncio.Event,
     session: aiohttp.ClientSession,
-    tab: Callable[[], int | None],
+    topics: Topics | None,
 ) -> SearchSetup | None:
     """#1238: Brave's key and who has web search, from the service chat."""
     adapter, supervisor, service_api = host.adapter, host.supervisor, bot.api
     if outbox.api is None or adapter.intake is None:
         return None
+    one_bot = cfg.service_in_family
     setup = SearchSetup(
         cfg,
         conn,
@@ -858,7 +859,8 @@ def _search_setup(
         running=lambda: supervisor.answers,
         quiet=functools.partial(_nobody_talks, conn, list(cfg.members_by_telegram_id()), lambda: adapter.boots.boot_id),
         upgrading=functools.partial(upgrade_job.running, cfg),
-        tab=tab if cfg.service_in_family else None,
+        tab=lambda: topics.stored(bot.owner.telegram_id, SERVICE) if topics is not None and one_bot else None,
+        one_chat=lambda: one_bot and topics is not None and topics.started and not topics.enabled,
     )
     bot.on_search, bot.on_text, bot.waits_for = setup.pressed, setup.message, setup.waits_for
     adapter.intake.claim_key, adapter.keys_waited = setup.claim, setup.waiting
@@ -867,8 +869,10 @@ def _search_setup(
     return setup
 
 
-def _nobody_talks(conn: sqlite3.Connection, chats: Sequence[int], boot: Callable[[], str | None]) -> bool:
-    """No turn of a person's runs, and no message of theirs waits for one."""
+def _nobody_talks(
+    conn: sqlite3.Connection, chats: Sequence[int], boot: Callable[[], str | None], waiting: bool
+) -> bool:
+    """No turn of a person's runs and, with `waiting`, no message of theirs waits for one."""
     marks, now, on = ", ".join("?" * len(chats)), time.time(), boot()
     found = conn.execute(
         f"SELECT 1 FROM host_run WHERE sender_id IN ({marks}) AND ended_at IS NULL AND expires_at > ? "
@@ -876,8 +880,8 @@ def _nobody_talks(conn: sqlite3.Connection, chats: Sequence[int], boot: Callable
         f"UNION ALL SELECT 1 FROM host_message m WHERE m.chat_id IN ({marks}) AND m.kind IN ('text', 'attachment') "
         "AND m.created_at > ? AND m.answered_at IS NULL AND m.cancelled_at IS NULL AND m.missed_at IS NULL "
         "AND m.joined_to IS NULL "
-        "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.succeeded = 1) LIMIT 1",
-        (*chats, now, on, on, *chats, now - TALK_LOOKBACK_SECONDS),
+        "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.succeeded = 1) AND ? LIMIT 1",
+        (*chats, now, on, on, *chats, now - TALK_LOOKBACK_SECONDS, waiting),
     ).fetchone()
     return found is None
 
@@ -2167,7 +2171,7 @@ async def run_service(
                     side_loops += host.loops + loops_of_workflows
                     if service_bot is not None:
                         search_setup = _search_setup(
-                            cfg, conn, host, outbox, service_bot, events, stop, session, _system_tab(cfg, topics)
+                            cfg, conn, host, outbox, service_bot, events, stop, session, topics
                         )
                     side_loops += _modules(
                         cfg,

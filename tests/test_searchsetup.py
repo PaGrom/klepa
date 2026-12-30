@@ -44,7 +44,8 @@ class Setup(Stand):
         self.cannot_delete = None
         self.running = True
         self.upgrading = False
-        self.tab = 77
+        self.tab, self.one_chat = 77, False
+        self.waits = False  # a message without an answer
         self.family = Outbox(self.conn, None, self.events)
         self.start()
 
@@ -69,9 +70,10 @@ class Setup(Stand):
             family_delete=self.delete,
             over=desk.over_with_search,
             running=lambda: self.running,
-            quiet=lambda: self.quiet,
+            quiet=lambda waiting: self.quiet and not (waiting and self.waits),
             upgrading=lambda: self.upgrading,
             tab=lambda: self.tab,
+            one_chat=lambda: self.one_chat,
             clock=lambda: self.now,
             mono=lambda: self.mono,
         )
@@ -493,15 +495,36 @@ async def test_no_other_text_of_the_owners_chat_is_touched(one, tabs, text):
 
 
 async def test_without_tabs_the_one_chat_takes_the_key_it_waits_for(one, tabs):
+    """Only one of Brave's own form: everything else the owner writes stands in this chat too."""
     channel, gatekeeper, _ = tabs
-    one.tab = None
-    assert await channel.dispatch(to(one, OTHER, thread=None, message_id=20)) is False
+    one.tab, one.one_chat = None, True
     await one.do("connect")
-    assert await channel.dispatch(to(one, f"see {OTHER}", thread=None, message_id=21)) is False
-    assert await channel.dispatch(to(one, OTHER, thread=None, message_id=22)) is True
+    for number, text in enumerate([OTHER, f"see {OTHER}", "GB33BUKB20201555555555"], 20):
+        assert await channel.dispatch(to(one, text, thread=None, message_id=number)) is False
+    assert await channel.dispatch(to(one, f"see {OTHER} and {NEW}", thread=None, message_id=30)) is True
     await one.setup.settle()
-    assert one.key() == OTHER
-    assert gatekeeper.journal.get(9022) is None
+    assert one.last() == one.say("key_among")
+    for _ in range(2):  # OpenClaw brings it again
+        assert await channel.dispatch(to(one, KEY, thread=None, message_id=31)) is True
+        await one.setup.settle()
+    assert one.key() == KEY
+    assert one.tried == [KEY]
+    assert await channel.dispatch(to(one, NEW, thread=None, message_id=32)) is True
+    await one.setup.settle()
+    assert one.last() == one.say("key_unasked")
+    assert [gatekeeper.journal.get(9000 + number) for number in (30, 31, 32)] == [None] * 3
+    assert one.deleted == [(OWNER, 30), (OWNER, 31), (OWNER, 32)]
+
+
+async def test_tabs_that_did_not_start_make_no_service_chat_of_the_owners_own(one, tabs):
+    channel, _, _ = tabs
+    one.tab = None
+    await one.do("connect")
+    assert await channel.dispatch(to(one, one.cfg.locale.cancel_words[0], thread=None)) is False
+    assert await channel.dispatch(to(one, f"see {KEY}", thread=None, message_id=11)) is False
+    assert await channel.dispatch(to(one, KEY, thread=None, message_id=12)) is True
+    await one.setup.settle()
+    assert one.tried == []
 
 
 async def test_a_members_chat_is_not_touched(one, tabs):
@@ -623,6 +646,23 @@ async def test_core_restarts_when_nobody_talks(one):
     assert one.setup.restart
 
 
+async def test_a_message_nobody_answers_holds_the_restart_for_ten_minutes_and_a_turn_for_longer(one):
+    """A file may wait a day for a reader that is not there."""
+    store(one)
+    await one.do("on:member")
+    one.waits = True
+    one.mono += 600
+    one.setup.tick()
+    assert not one.stop.is_set()
+    one.mono += 31
+    one.quiet = False
+    one.setup.tick()
+    assert not one.stop.is_set()
+    one.quiet = True
+    one.setup.tick()
+    assert one.stop.is_set()
+
+
 async def test_with_the_gateway_down_nobody_can_be_interrupted(one):
     store(one)
     await one.do("on:member")
@@ -667,6 +707,24 @@ async def test_a_new_key_needs_a_restart_while_somebody_has_search(one):
     one.mono += 31
     one.setup.tick()
     assert one.stop.is_set()
+
+
+async def test_a_first_key_is_not_called_a_new_one(one):
+    """The command named somebody before there was a key."""
+    set_web_search(one.cfg.source, ["member"])
+    one.start()
+    await one.do("connect")
+    said = await one.send(KEY)
+    assert said[1].startswith(one.say("key_works"))
+    assert one.cfg.locale.service_text("module_own_soon", person="Member") in said[1]
+    assert one.marks() == {TELL}
+
+
+async def test_a_config_broken_by_hand_takes_nobody_off_the_card(one):
+    store(one, people=["member"])
+    one.cfg.source.write_text("not [ a config")
+    assert "Member: on" in (await one.do("card"))[0]
+    assert "member" in one.desk.searchers
 
 
 async def test_the_same_key_again_needs_none(one):
@@ -761,7 +819,7 @@ def test_who_is_talking(core_db):
     from klepa_core.app import _nobody_talks
 
     _, conn, _ = core_db
-    quiet = lambda: _nobody_talks(conn, [OWNER, MEMBER], lambda: "boot")  # noqa: E731
+    quiet = lambda waiting=True: _nobody_talks(conn, [OWNER, MEMBER], lambda: "boot", waiting)  # noqa: E731
     assert quiet()
     now = time.time()
     conn.execute(
@@ -770,6 +828,13 @@ def test_who_is_talking(core_db):
         (MEMBER, MEMBER, now),
     )
     assert not quiet()
+    assert quiet(waiting=False)
+    conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, expires_at) VALUES ('run-1', 'boot', ?, ?, ?)",
+        (MEMBER, MEMBER, now + 100),
+    )
+    assert not quiet(waiting=False)
+    conn.execute("DELETE FROM host_run")
     conn.execute("UPDATE host_message SET created_at = ?", (now - 2 * 86_400,))
     assert quiet()
     conn.execute("UPDATE host_message SET created_at = ?, answered_at = ?", (now, now))

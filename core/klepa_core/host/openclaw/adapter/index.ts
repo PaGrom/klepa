@@ -709,6 +709,8 @@ export class Spool {
   }
 }
 
+const BRAVES = /^(?:BSA|bsk_)/; // how Brave's own keys begin (searchsetup.py)
+
 interface Wait {
   chat: string;
   since: number; // whole seconds, as Core's own (modules/link.py)
@@ -719,6 +721,7 @@ interface Wait {
   pressed?: boolean; // of a mailbox only (#880): the person said yes to its server
   form?: string; // of a mailbox: "word", when nobody says what its passwords look like, or "pattern"; "key": below
   thread?: string; // of web search's key (#1238, searchsetup.py): the System tab, where any text may hold it
+  everywhere?: boolean; // of the same: there are no tabs, and any text of the chat may hold one of Brave's form
 }
 
 /**
@@ -781,11 +784,13 @@ export class Waits {
     const plain = Waits.plain(words).trim();
     if (sent < wait.since || sent > wait.late || plain.startsWith("/")) return false;
     try {
-      if (wait.thread !== undefined && wait.thread === text(facts.thread_id)) return new RegExp(`(?<![A-Za-z0-9_-])${wait.pattern}(?![A-Za-z0-9_-])`).test(plain);
+      const keys = plain.match(new RegExp(`(?<![A-Za-z0-9_-])${wait.pattern}(?![A-Za-z0-9_-])`, "g")) ?? [];
+      if (wait.thread !== undefined && wait.thread === text(facts.thread_id)) return keys.length > 0;
+      if (wait.everywhere === true) return keys.some((key) => BRAVES.test(key));
     } catch {
       return true; // a pattern this side cannot read
     }
-    return /^(?:BSA|bsk_)/.test(plain) && Waits.matches(wait.pattern, plain);
+    return BRAVES.test(plain) && Waits.matches(wait.pattern, plain);
   }
 
   private heldBy(wait: Wait, words: string, files: Json[], media: boolean, facts: Record<string, Json | undefined>, said: { text: string; files: Record<string, unknown> }): string | undefined {
@@ -821,7 +826,7 @@ export class Waits {
         return at;
       }) as [number, number, number, number];
       const wait: Wait = { chat: String(one.chat), since, asked, until, late, pattern: one.pattern };
-      if (one.form === "key") return { ...wait, form: "key", ...(Number.isInteger(one.thread) ? { thread: String(one.thread) } : {}) };
+      if (one.form === "key") return { ...wait, form: "key", everywhere: one.everywhere === true, ...(Number.isInteger(one.thread) ? { thread: String(one.thread) } : {}) };
       if (one.pressed === undefined) return wait;
       if (typeof one.pressed !== "boolean" || typeof one.form !== "string") throw new Error("not a wait");
       return { ...wait, pressed: one.pressed, form: one.form };

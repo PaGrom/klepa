@@ -4939,6 +4939,16 @@ test("web search's key is held back in the System tab, whatever stands beside it
   }
 });
 
+test("without tabs a key of Brave's form is held back in the one chat, among other words too", async () => {
+  const dir = spoolDir();
+  await waiting(dir, keyWaits(false, { thread: null, everywhere: true }), async ({ say, spooled }) => {
+    for (const text of [MADE_UP, `some0other1service2token3abcd and ${MADE_UP}`]) assert.equal((await say(text))?.handled, true, text);
+    assert.equal(spooled(), 0);
+    for (const text of ["some0other1service2token3abcd", "where do I click?"]) assert.equal(await say(text), undefined, text);
+  });
+  rmSync(dir, { recursive: true });
+});
+
 test("while web search's key is waited for a picture goes on as ever", async () => {
   const dir = spoolDir();
   const folder = join(spoolDir(), "inbound");

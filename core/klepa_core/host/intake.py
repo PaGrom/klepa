@@ -355,7 +355,7 @@ class ChannelIntake:
 
     async def _claimed(self, facts: dict[str, Any], *, service: bool) -> bool:
         """The message is a secret's (modules/link.py), or web search's key (#1238), which the System tab takes."""
-        if service and self.secret_taken(facts):
+        if self.secret_taken(facts):
             return True  # brought again, or seen again by the peek
         if self.claim_key is not None and await self.claim_key(facts, service=service):
             return True
