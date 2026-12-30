@@ -199,6 +199,14 @@ def web_search_part() -> str:
     return _WEB_SEARCH
 
 
+def no_search_part(*, owner: bool = True) -> str:
+    """What a turn is told of the web search its person has not, where it is set up in the chat (#1238). The owner's is
+    the longer one, which the budget counts."""
+    if owner:
+        return "\n\nWeb search is off for them. They turn it on in the service chat: modules_card, search."
+    return "\n\nWeb search is off for them. If they need it, say that the owner can turn it on."
+
+
 def reminder_instruction(language: str) -> str:
     """The instruction of a reminder message's turn (2026-12-18): the reminder in Klepa's words, as it fires."""
     return _REMINDER.format(say_reminder=SAY_REMINDER, language=LANGUAGES.get(language, "English"))

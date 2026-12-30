@@ -258,7 +258,9 @@ class AdapterServer:
         # #494 part C: a review's kind and agent, with its gateway's boot and when it started
         self._internal_runs: dict[str, tuple[str, str, str | None, float]] = {}
         self.searches: WebSearches | None = None  # #63: the check and the log of every web search
-        self.searchers: frozenset[str] = frozenset()  # the people it is on for
+        self.searchers: set[str] = set()  # the people it is on for: one set with the rounds' and the setup's (#1238)
+        self.no_search: Callable[[str], str] = lambda person: ""  # what a turn is told whose person has it not
+        self.keys_waited: Callable[[], list[dict[str, Any]]] = list  # searchsetup.py's, beside the linking's
         self.modules: ModuleHub | None = None  # #635: what each person's modules can do
         self._search_runs: dict[str, str] = {}  # the runs Core offered it to, and whose they are
         # 1b-8 (#350): OpenClaw sent the answer to (chat, the person's message) as this Telegram message
@@ -476,8 +478,9 @@ class AdapterServer:
         turn's own reply, so the end of that turn already tells of it."""
         linking = None if self.modules is None else self.modules.linking
         if linking is None:
-            return {"text": self.locale.text("link_held"), "chats": []}
-        return {"text": self.locale.text("link_held"), "files": linking.file_texts(), "chats": linking.waiting()}
+            return {"text": self.locale.text("link_held"), "chats": self.keys_waited()}
+        chats = [*linking.waiting(), *self.keys_waited()]
+        return {"text": self.locale.text("link_held"), "files": linking.file_texts(), "chats": chats}
 
     def _heartbeat(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         problems = self.supervisor.on_heartbeat(boot_id, message)
@@ -515,8 +518,7 @@ class AdapterServer:
 
     async def _channel_dispatch(self, message: dict[str, Any]) -> dict[str, Any]:
         handled = await self.intake.dispatch(message)
-        linking = None if self.modules is None else self.modules.linking
-        if handled and linking is not None and linking.took(message):
+        if handled and self.intake.secret_taken(message):
             return {"handled": True, "secret": True}  # #635: the plugin clears it from OpenClaw's own message cache
         return {"handled": handled}
 
@@ -648,6 +650,8 @@ class AdapterServer:
         if own is not None and self._offer_search(run_id, own):
             searching = web_search_part()
             extra.append(WEB_SEARCH)
+        elif own is not None:
+            searching = self.no_search(own)
         if own is not None and self.modules is not None and (modules := self.modules.part(own)):
             extra.append(MODULE)
         if own is not None and self.modules is not None:

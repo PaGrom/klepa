@@ -41,6 +41,7 @@ _MODEL_ACTION = "model:"
 _UPGRADE_ACTION = "upgrade:"
 _LATER_ACTION = "upgrade_later:"
 OWN_ACTION = "own:"  # what is a part of Klepa (#1112): own:<entry> shows its card, own:<entry>:<on|off>:<person>
+SEARCH_ACTION = "search:"  # web search (#1238): its card, connect, and <on|off>:<person>
 MODULE_ACTION = "module:"  # a module's card (#635): module:<request>:<hash of what it showed>:<choice>
 MODULE_PAGE = "page:"  # after MODULES_ACTION: a page of a module's log, shown in the message that was pressed
 MODULE_DETAILS = "more"  # the one choice that decides nothing: its button stays, also after another was pressed
@@ -194,6 +195,10 @@ class ServiceBot:
         # What is a part of Klepa and given to one person at a time (#1112): the same, with the buttons to put under it.
         # Set only where there is something to give.
         self.on_own: Callable[[str], Awaitable[tuple[str, Rows]]] | None = None
+        # Web search (#1238): its card, and the owner's messages, of which one may be the key it waits for.
+        self.on_search: Callable[[str], Awaitable[tuple[str, Rows]]] | None = None
+        self.on_text: Callable[[dict[str, Any]], Awaitable[bool]] | None = None
+        self.waits_for: Callable[[dict[str, Any]], str | None] | None = None
         self.version = __version__
         self.owner = next(member for member in cfg.members if member.role == "owner")
         self._rejected_at: dict[int | None, float] = {}
@@ -736,6 +741,8 @@ class ServiceBot:
         if not self._is_owner(chat, sender):
             self._rejected(sender)
             return
+        if self.on_text is not None and await self.on_text(msg):
+            return
         words = (msg.get("text") or "").split()
         if words[:1] in (["/status"], ["/start"]):
             key = f"status:msg:{msg['message_id']}"
@@ -744,6 +751,11 @@ class ServiceBot:
                 self._put_card(int(chat["id"]), (await self._look()).card, new=True, answer=key)
             else:
                 await self.send_status(key)
+            return
+        if self.waits_for is not None and (said := self.waits_for(msg)) is not None:
+            self.outbox.enqueue_text(
+                f"service_reply:{msg['message_id']}", int(chat["id"]), said, int(msg["message_id"])
+            )
             return
         # The buttons come with the reply, so a person who types "pause" finds Pause one tap away.
         self._send_with_buttons(
@@ -774,7 +786,7 @@ class ServiceBot:
                 action = str(row["action"])
                 stays = action.startswith(MODULE_ACTION) and action.endswith(f":{MODULE_DETAILS}")
                 stays = stays or (action.startswith(OWN_ACTION) and action.count(":") == 1)
-                stays = stays or action.startswith(MODULES_ACTION)
+                stays = stays or action.startswith(MODULES_ACTION) or action == f"{SEARCH_ACTION}card"
                 expired = float(row["expires_at"]) <= self.clock()
                 # one press per message: its other buttons are spent with it, and all of them go grey (#183), but for
                 # a module's details, which decide nothing (#1144)
@@ -810,6 +822,9 @@ class ServiceBot:
         elif valid and action.startswith(OWN_ACTION):
             key = f"own:{action_id}:{callback['id']}" if stays else f"own:{action_id}"
             await self._answer_press(key, int(chat["id"]), self.on_own, action, "button_expired")
+        elif valid and action.startswith(SEARCH_ACTION):
+            key = f"search:{action_id}:{callback['id']}" if stays else f"search:{action_id}"
+            await self._answer_press(key, int(chat["id"]), self.on_search, action, "button_expired")
         elif valid and action == "restore_done" and self.on_restore_done is not None:
             self.outbox.enqueue_text(
                 f"restore_left:{action_id}", int(chat["id"]), self.cfg.locale.service_text("restore_left")

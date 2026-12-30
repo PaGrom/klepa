@@ -222,6 +222,23 @@ def rounds(own):
     return own
 
 
+async def test_web_search_stands_in_the_list_after_the_other_entries(rounds):
+    """#1238: beside the rounds each has its own card, asked for in words too."""
+
+    async def card(action):
+        return f"web search by {action}", []
+
+    rounds.bot.on_search = card
+    text, rows = await rounds.desk._list()
+    places = [text.index(title) for title in ("Links", "Writing first", "Web search")]
+    assert places == sorted(places)
+    labels = [label for row in rows for label, _ in row if label.startswith("About: ")]
+    assert labels == ["About: Links", "About: Writing first", "About: Web search"]
+    for which, said in (("rounds", "Owner: off"), ("search", "web search by search:card")):
+        await rounds.desk._asked("owner", OWNER, 7, "", {"which": which})
+        assert said in rounds.last()
+
+
 async def test_the_rounds_stand_in_the_list_and_have_a_card_of_their_own(rounds, service_tg, service_api):
     rounds.bot.on_modules = rounds.desk.list_pressed
     await rounds.bot.send_status("s1")

@@ -3676,7 +3676,7 @@ A tool acts for the person whose message the turn answers, over the shared space
 
 ## Web search
 
-Code: `klepa_core/host/websearch.py`, `_web_search` in `klepa_core/host/adapter.py` and in `klepa_core/host/reference.py`, `askCore` and `withoutResult` in the adapter plugin (#63). The commands: [setup](setup.md#web-search).
+Code: `klepa_core/host/websearch.py`, `_web_search` in `klepa_core/host/adapter.py` and in `klepa_core/host/reference.py`, `askCore` and `withoutResult` in the adapter plugin (#63). Setting it up from the chat: `klepa_core/searchsetup.py` (#1238). The commands: [setup](setup.md#web-search).
 
 Klepa can look things up on the internet: weather, prices, opening hours. It is off until the owner names the people who have it and stores the search provider's key. The search is OpenClaw's own `web_search`, with one provider, Brave, through OpenClaw's official plugin, pinned in Core's lockfile to OpenClaw's own version.
 
@@ -3718,10 +3718,56 @@ sequenceDiagram
 
 - **Only what Core said yes to.** The options a search may carry are the count (5 at most), a country and a language of two letters, and a freshness of a day, week, month or year. The plugin clears every other one: free text in it would pass Core's check. No answer from Core within five seconds is a no.
 - **What is kept.** The results go to the model in that turn alone. OpenClaw stores the tool's name in their place, so the next turn searches again, and no outside text stays in the member's session, its memory or its files; OpenClaw's own cache of results is off. The model's answer is kept, as any answer is. `core.db` keeps each query with its person for 30 days (`web_search_log`, schema 51), a refused one without its words, and that there was one for 32, since the month is counted from this log; a person's last search stays, without its words, while the session it was made in lives (#802); `klepa web-search status` shows counts, never queries.
-- **The key** is a 0600 file, `keys/brave.key`. OpenClaw's config refers to it by path. With people named and no key, search is off, everything else runs, and the owner is told (`web_search_no_key`).
+- **The key** is a 0600 file, `keys/brave.key`. OpenClaw's config refers to it by path; its hash is in the digest that says whether a running gateway is still the right one (`host/gateway.py`), as the gateway reads it once. With people named and no key, search is off, everything else runs, and the owner is told (`web_search_no_key`).
 - **No other way to the web.** With search off OpenClaw's `tools.web.search.enabled` is false, with it on the provider is pinned, and ChatGPT's hosted search is off either way: otherwise the model's provider could run a search of its own, past the plugin (#617). OpenClaw's `web_fetch` stays off, so no page is opened.
 
 What this does not stop is in the [security model](#security-model).
+
+### Set up in the service chat
+
+The card is behind Modules in the owner's [service chat](#service-bot-and-health), or comes when the owner asks Klepa for it (`modules_card`, which only sends the card). Presses are `search:<card, connect, on:<person>, off:<person>>`; every answer has the state of each person and fresh buttons.
+
+```mermaid
+sequenceDiagram
+    participant O as Owner
+    participant T as Telegram and OpenClaw
+    participant C as Core (searchsetup.py)
+    participant B as Brave
+    participant G as Gateway
+    O->>C: Connect
+    C->>O: how to get a key, waits three hours
+    O->>T: the key, alone in a message
+    T->>C: the dispatch, before the journal and any model
+    C->>T: delete the message, clear it from the cache
+    C->>B: one search with the key
+    alt 200
+        C->>C: keys/brave.key, 0600
+        C->>O: it works, a button for each person
+        O->>C: Turn on
+        C->>C: [web_search] people in the config
+        Note over C: 30 s after the last press, when nobody talks
+        C->>G: Core starts again, and the gateway with it
+        C->>O: web search is on, and for whom
+    else anything else
+        C->>O: what Brave said of it, waits three hours anew
+    end
+```
+
+- **What a message is.** A key has 20 to 200 letters, digits, `-` and `_`, a letter and a digit among them; a command never holds one. In the service chat, the System tab or a service bot of its own:
+
+| Text | While a key is waited for | Else |
+|---|---|---|
+| a key alone | taken, deleted, tried | deleted and not used: it may be another service's, and trying it would send it to Brave |
+| a key among other words | deleted, "only the key, please" | the same |
+| the cancel word | the wait ends, a key being tried is not stored | as ever |
+| anything else, a file too | stays; the answer says what is waited for | as ever |
+
+  In the owner's own chat one thing is taken, at any time: a text that is nothing but a key with Brave's own beginning (`BSA`, `bsk_`). It is deleted, not used, and Core says where to send it. Where Telegram gives the bot no tabs, that chat is the service chat too: while a key is waited for, one of Brave's form is taken there, also among other words, and the cancel word; an account's number is not, whatever it looks like. A member's chat is not touched.
+- **As with a [linked password](#modules)**, Core claims the message at the dispatch, notes its number in `module_secret_message`, and the plugin clears it from OpenClaw's message cache. With Core down the plugin holds a key back, for `_waits()` names the wait (`form: "key"`, with the System tab's id); it asks every wait of a chat, for a password may be waited for beside it. The same limits hold: bytes may stay in free pages of OpenClaw's database for a while; a message edited into a key is not seen; of several sent in one go only the last is deleted. While Core is down and no key is waited for, one lies in the spool until Core is back, and is deleted then; it stays in OpenClaw's own message cache, as a spooled password does. A Core killed in the second before the deletion leaves the message in the chat, and asks for the key again at its start.
+- **Trying it.** Core asks Brave itself, since the gateway learns of a key only at its start. 422: the key is unknown. 401, 402, 403: it may not search (paused, expired, no plan, no credit). Anything else, or no answer in 20 seconds: it could not be tried. Only the status is logged. A bad new key never replaces a good old one.
+- **The marks** are in `alert_state`, so they outlive a restart: `web_search_key_asked` (since when one is waited for), `web_search_key_trying` (a Core that starts with it asks for the key again), `web_search_tell` (say once that search is on). A restore's hold deletes all three.
+- **The restart** is due when the config names somebody the gateway was not started with, or the key changed while somebody has search. That is worked out at a press or a key, never by a timer or at a start, so a config edited by hand restarts nothing and no start asks for another. It waits for 30 calm seconds, for a key being tried, for an upgrade, and until no person's turn runs or waits; after ten minutes a message without an answer holds it no longer, for a file may wait a day to be read, but a turn that runs does. With the gateway down it waits for no turn. Off counts at once: the adapter and the rounds share one set of the people who may search. On again for somebody the gateway was started with needs no restart either.
+- **Who has no search** is told so in one sentence of their turn's instruction, and that the owner can turn it on. The [budget](#modules) counts who will have it after the restart.
 
 ## Links
 
@@ -6045,7 +6091,7 @@ flowchart LR
   - S48 and the forum's example #77177 (3) (the album's PDF, the order fixed in words into version 2, a trip's album with no PDF, two people's drafts, S37): `tests/test_drafts.py` and, through the real gateway, `tests/test_gateway_live.py`.
   - In `tests/test_gateway_live.py`: make_pdf's list of pages through the real gateway, signed by the plugin, and the PDF in that order after the model's answer; `not_a_document` through the real gateway.
 - **The adapter plugin.** `tests/adapter/` runs Node's own test runner on the plugin, and `tsc` checks its types. `tests/test_adapter_plugin.py` runs the real plugin under Node against Core's adapter server.
-- **Web search** (#63): `tests/test_websearch.py` (what a query may say, the limits, the log), `tests/test_websearch_command.py`, the adapter's tests on both sides, and `tests/test_websearch_live.py` through the real gateway with a key that is none: what Brave is sent (a stand-in for it on this Mac), what is stored, that nothing else is asked for, and that the tool's description keeps within its share of the prompt's budget.
+- **Web search** (#63): `tests/test_searchsetup.py` (setting it up in the chat, #1238: what is taken for a key, both chats, Brave's answers, the restart), `tests/test_websearch.py` (what a query may say, the limits, the log), `tests/test_websearch_command.py`, the adapter's tests on both sides, and `tests/test_websearch_live.py` through the real gateway with a key that is none: what Brave is sent (a stand-in for it on this Mac), what is stored, that nothing else is asked for, that a key sent in the System tab is in no model's request, no file and no row but its own, and that the tool's description keeps within its share of the prompt's budget.
 - **The real gateway** (`tests/test_gateway_live.py`). These tests run only where `KLEPA_TEST_RUNTIME` names an installed runtime, with `-n 0` or up to `-n 4`, on a launchd agent of their own or on one the last test left:
   - the start gate and an answer of the model (a scripted one, reached through the egress proxy) through the real OpenClaw, with Core's instruction in the system prompt;
   - the model's answer comes as a reply to the person's message;
