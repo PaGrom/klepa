@@ -326,6 +326,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 
 ### Changed
 - The summaries of the week and the month are made from your things, and the month's replaces the summary of deadlines.
+- Every install talks to Telegram in the new way.
 
 ### Fixed
 - The end of a repeating thing stops its reminders.
@@ -361,7 +362,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 - Moving from an earlier Klepa to a new install.
 - Klepa tells the owner of files she could not read and messages that did not arrive.
 
-## [0.3.21] to [0.3.36] - 2026-12-16
+## [0.3.21] to [0.3.36] - 2026-12-15 and 2026-12-16
 
 ### Added
 - A preview of a new way of talking to Telegram, off by default.
