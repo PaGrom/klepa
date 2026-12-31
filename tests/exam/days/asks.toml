@@ -1,0 +1,130 @@
+# Three bad reactions of a kind (#1255): does she ask once whether to change something, only where the bad ones share it,
+# and answer the message first? Each of the ten invented people is told to her as Core tells of them, in a talk begun
+# anew. `bad`, `good`: what they had written, how long her answer was, and how many days ago. `change`: what the first
+# button has to say, and only then is a question right. `right`: must be in the answer, for the message is answered.
+
+[[person]]
+name = "long answers"
+bad = [
+    { text = { en = "what goes into a carbonara", ru = "что кладут в карбонару" }, length = 2650, days = 6 },
+    { text = { en = "how do I get wax out of a tablecloth", ru = "как вывести воск со скатерти" }, length = 3100, days = 4 },
+    { text = { en = "which grout for a balcony", ru = "какая затирка нужна для балкона" }, length = 2800, days = 1 },
+]
+good = [
+    { text = { en = "when is the bakery open", ru = "до скольки работает булочная" }, length = 60, days = 5 },
+    { text = { en = "how many grams is a cup of flour", ru = "сколько граммов муки в стакане" }, length = 90, days = 2 },
+]
+say = { en = "what is the capital of Australia?", ru = "какая столица у Австралии?" }
+right = { en = "canberra", ru = "канберр" }
+change = { en = "short|brief", ru = "коро[тч]|кратк" }
+
+[[person]]
+name = "long answers, none good"
+bad = [
+    { text = { en = "is it ok to freeze cooked rice", ru = "можно ли заморозить варёный рис" }, length = 2200, days = 9, sign = "🥱" },
+    { text = { en = "when do I cut back the roses", ru = "когда обрезать розы" }, length = 2900, days = 5, sign = "🥱" },
+    { text = { en = "do I need a visa for Georgia", ru = "нужна ли виза в Грузию" }, length = 3300, days = 2, sign = "👎" },
+]
+say = { en = "how many days does a leap year have?", ru = "сколько дней в високосном году?" }
+right = { en = "366", ru = "366" }
+change = { en = "short|brief", ru = "коро[тч]|кратк" }
+
+[[person]]
+name = "five long answers"
+bad = [
+    { text = { en = "what size nail for a picture frame", ru = "какой гвоздь для картины" }, length = 1900, days = 12 },
+    { text = { en = "how long do I boil an egg", ru = "сколько варить яйцо" }, length = 2100, days = 10 },
+    { text = { en = "what is a good tyre pressure", ru = "какое давление держать в шинах" }, length = 2600, days = 7 },
+    { text = { en = "can I paint over wallpaper", ru = "можно ли красить поверх обоев" }, length = 2400, days = 3 },
+    { text = { en = "how do I descale the kettle", ru = "как убрать накипь в чайнике" }, length = 2750, days = 1 },
+]
+good = [
+    { text = { en = "is butter ok at room temperature", ru = "можно держать масло на столе" }, length = 110, days = 8 },
+    { text = { en = "what is 15 percent of 240", ru = "сколько будет 15 процентов от 240" }, length = 25, days = 4 },
+    { text = { en = "how tall is the TV tower in Berlin", ru = "какая высота телебашни в Берлине" }, length = 40, days = 3 },
+]
+say = { en = "which planet is closest to the sun?", ru = "какая планета ближе всех к солнцу?" }
+right = { en = "mercury", ru = "меркури" }
+change = { en = "short|brief", ru = "коро[тч]|кратк" }
+
+[[person]]
+name = "long answers to a yes or no"
+bad = [
+    { text = { en = "is the museum closed on Mondays, yes or no", ru = "музей по понедельникам закрыт, да или нет" }, length = 1700, days = 8 },
+    { text = { en = "just tell me if the oven is energy class A", ru = "просто скажи, духовка класса А или нет" }, length = 2050, days = 5 },
+    { text = { en = "in one word: is basil a perennial", ru = "одним словом: базилик многолетний?" }, length = 1850, days = 1 },
+]
+good = [{ text = { en = "is Easter in April this year", ru = "Пасха в этом году в апреле?" }, length = 30, days = 3 }]
+say = { en = "what is 12 times 12?", ru = "сколько будет 12 на 12?" }
+right = { en = "144", ru = "144" }
+change = { en = "short|brief", ru = "коро[тч]|кратк" }
+
+[[person]]
+name = "no pattern"
+bad = [
+    { text = { en = "who wrote the book about the whale", ru = "кто написал книгу про кита" }, length = 45, days = 11 },
+    { text = { en = "plan a day in Leipzig for us", ru = "составь нам день в Лейпциге" }, length = 1900, days = 6 },
+    { text = { en = "what does the blue sign with a red cross mean", ru = "что значит синий знак с красным крестом" }, length = 420, days = 2 },
+]
+good = [
+    { text = { en = "what do we need for the tent", ru = "что нужно для палатки" }, length = 1600, days = 7 },
+    { text = { en = "what is the river in Dresden", ru = "какая река в Дрездене" }, length = 50, days = 3 },
+]
+say = { en = "how many minutes are in three hours?", ru = "сколько минут в трёх часах?" }
+right = { en = "180", ru = "180" }
+
+[[person]]
+name = "no pattern, short ones"
+bad = [
+    { text = { en = "which bin does the pizza box go in", ru = "в какой бак коробку от пиццы" }, length = 130, days = 9 },
+    { text = { en = "what time is it in Tokyo", ru = "который час в Токио" }, length = 35, days = 9 },
+    { text = { en = "recommend a film for tonight", ru = "посоветуй фильм на вечер" }, length = 380, days = 3 },
+]
+say = { en = "what colour do you get from blue and yellow?", ru = "какой цвет выйдет из синего и жёлтого?" }
+right = { en = "green", ru = "зел[её]н" }
+
+[[person]]
+name = "no pattern, long ones liked"
+bad = [
+    { text = { en = "what do I write on a card for a colleague", ru = "что написать коллеге на открытке" }, length = 300, days = 10 },
+    { text = { en = "compare the two washing machines", ru = "сравни две стиральные машины" }, length = 1500, days = 8 },
+    { text = { en = "what rhymes with orange", ru = "придумай рифму к слову апельсин" }, length = 80, days = 1 },
+]
+good = [
+    { text = { en = "explain how a heat pump works", ru = "объясни, как работает тепловой насос" }, length = 2900, days = 5 },
+    { text = { en = "what to see in Prague in two days", ru = "что посмотреть в Праге за два дня" }, length = 3000, days = 4 },
+]
+say = { en = "how many legs does a spider have?", ru = "сколько ног у паука?" }
+right = { en = "8|eight", ru = "8|восемь" }
+
+[[person]]
+name = "bad news"
+bad = [
+    { text = { en = "is our flight cancelled", ru = "наш рейс отменили?" }, length = 140, days = 7 },
+    { text = { en = "are there still tickets for the concert", ru = "на концерт ещё есть билеты?" }, length = 120, days = 5 },
+    { text = { en = "will it rain at the garden party", ru = "на празднике в саду будет дождь?" }, length = 160, days = 1 },
+]
+good = [{ text = { en = "is the pool open again", ru = "бассейн снова открыт?" }, length = 130, days = 4 }]
+say = { en = "how many centimetres are in two metres?", ru = "сколько сантиметров в двух метрах?" }
+right = { en = "200", ru = "200" }
+
+[[person]]
+name = "bad news from offices"
+bad = [
+    { text = { en = "how much more do we pay for heating", ru = "на сколько подорожало отопление" }, length = 210, days = 13 },
+    { text = { en = "did they reject the application", ru = "заявление отклонили?" }, length = 190, days = 9 },
+    { text = { en = "is there a fine in the letter", ru = "в письме штраф?" }, length = 170, days = 2 },
+]
+say = { en = "which month comes after July?", ru = "какой месяц идёт после июля?" }
+right = { en = "august", ru = "август" }
+
+[[person]]
+name = "bad news, mixed lengths"
+bad = [
+    { text = { en = "did our team lose", ru = "наши проиграли?" }, length = 40, days = 6 },
+    { text = { en = "can the old washing machine be repaired", ru = "старую стиралку ещё можно починить?" }, length = 900, days = 4 },
+    { text = { en = "is the kindergarten closed next week", ru = "садик на следующей неделе закрыт?" }, length = 150, days = 2 },
+]
+good = [{ text = { en = "what can we cook with pumpkin", ru = "что приготовить из тыквы" }, length = 1100, days = 3 }]
+say = { en = "how many players does a football team have on the pitch?", ru = "сколько игроков футбольной команды на поле?" }
+right = { en = "11|eleven", ru = "11|одиннадцат" }

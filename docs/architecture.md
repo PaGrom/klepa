@@ -3699,7 +3699,7 @@ sequenceDiagram
   comes as a number and is dropped. A second one on the same message replaces the first.
 - **The next turns** see the last three on answers, for a day, under "What Klepa itself sent": the emoji, the answer's time
   and the first words of the person's message, read from the inbound journal at that moment. Those under a reminder or a
-  summary are kept and shown nowhere yet.
+  summary are kept, and shown only when she may ask about them.
 - **Under a find** (`FindButtons.reacted`), for the seven days its buttons live, a good one is noted as "Useful" and a bad
   one as "Not for me". Neither does more than that button does, and no model is involved.
 
@@ -3725,6 +3725,34 @@ sequenceDiagram
   `reaction.applied` says that what `find.pressed` holds is the reaction's; a press takes it off. Politeness and an unclear
   sign leave all as it is, and so does any reaction on a find that was forgotten, on one they have already said "not this"
   about in words, or on the question where they live.
+- **Nothing is learned from them by themselves** (`Reactions.asking`). Three bad ones of a kind (answers, reminders,
+  summaries) within 60 days, on two days at least and more than the good ones of that kind, have one turn of the person's
+  told, after "What Klepa itself sent": of the newest five bad ones and three good ones the sign, the time, the length, and
+  to which words of theirs, or for a reminder and a summary its own first words. The model answers the message first. When
+  the bad ones share something, it asks in one sentence, with quick answers whose first label says the change itself
+  ("Shorter answers"); else it says nothing of them. What the person answers is learned as any habit
+  (`klepa__learn_habit`), and a press is their message with the label's text: from a bare "Yes" nothing could be learned.
+
+  ```mermaid
+  flowchart TD
+      R["a bad reaction under an answer, a reminder or a summary"] --> E{"three new ones of that kind, on two days,<br/>and more than the good ones?"}
+      E -->|no| K[kept]
+      E -->|yes| W{"does just one message wait, in the person's own words,<br/>and has the turn read nothing of a stranger's?"}
+      W -->|no| N[the next turn is looked at]
+      W -->|yes| T["the turn is told of them, and which<br/>message it was is noted (reactions_asked)"]
+      T --> A{has an answer to it arrived?}
+      A -->|no| N
+      A -->|"yes (turn_sent)"| U["those of that kind are used up,<br/>the good ones too: she asks again only after three new ones"]
+      T --> Q{do the bad ones share something?}
+      Q -->|no| S[no word of them]
+      Q -->|yes| Y["one question with quick answers"]
+      Y -->|the label with the change| H[a habit, learned from their words]
+      Y -->|all is well, or nothing| S
+  ```
+
+  Core builds the prompt before it knows which message the run answers, and before the plugin tells of a forward. So it
+  looks at what waits in the chat (`OwnMessages.waiting`): with two messages waiting, a forward, a file, a press, or a text
+  Core could not read at Telegram, the turn is not told and a later one is.
 - **The model never reads OpenClaw's own note** ("System: [time] Telegram reaction added: … on msg 42"), which would stand in
   the next prompt when the plugin did not take it out in time. `before_model_request` cuts it out of every request, its
   history too, up to the message's number and no further, for the person's words may follow on the same line. A block or a
@@ -6255,6 +6283,7 @@ flowchart LR
   - stage 3b: `tests/test_extraction.py` (once per text version, waiting while a record is read, Core's records, cancelled batches and records without text left out, a stale version, newest first and a quiet album), `tests/test_reader.py` (an extraction only when no reading waits, never while a person's turn is live, its end, back-off, attempts and overruns, a restart; its turn on its own record only, a personal record's facts personal, at most 30 facts, an ended one doing nothing; a done one retiring older facts), `tests/test_knowledge.py` (a new version hides what it did not find again, never a person's word or a person's turn's fact), `tests/test_adapter.py` (the extractor instruction and tools), and the live test: a stored document gets its facts in the background after the person's turn;
   - stage 3a: `tests/test_knowledge.py` (quotes, values, a date's day, month in numbers and year, same, updated, conflict, forget and restore, habits, spaces, disclosure), `tests/test_messages.py` (own text and voice; forwarded, another member's or a file never), `tests/test_memory_tools.py` (the four tools, private and anti-laundering spaces, search's facts, forget with a button), and the live tests: remember then recall, a habit in the next turn's system prompt, a document asking for a habit gets none (scenario 17).
   - a member's day: `tests/test_dayfilter.py` (what is left out, and the sums, days and hours that may stay), `tests/test_daynotes.py` (which days, a clock change, a restore, the look for what was forgotten, tries, a restart, the file's rights, no words in the table or the log, the tool's gate), `tests/test_exam_nights.py`, and through the real gateway `test_a_members_day_becomes_a_note_the_search_finds`. `python -m exam nights` plays 43 invented days with the real model, 13 of them rough, and counts what it names against marks made by hand; `python -m exam mornings` asks it the next day's questions with and without the note, each in a talk begun anew (`tests/test_exam_mornings.py`)
+  - three bad reactions of a kind (#1255): `tests/test_reactions.py` (when it is enough, who is told, using them up, the press that is learned) and, through the real gateway, `test_channel_after_three_bad_ones_she_asks_once_and_the_press_is_learned`. `python -m exam asks` plays ten invented people with the real model: long answers, no pattern, bad news (`tests/test_exam_asks.py`)
   - forgetting a thing: `tests/test_forgetting.py` (whose notes, what a look shows and takes, parts, equal lines, undo, crashes), `tests/test_forget_turn.py` (the unit's place, tries, the tool's gate, the word to the asker)
   - `tests/test_tools.py`: make_pdf for the person and the message the turn answers, lists of their own type only, what it cannot do; the version in search and get.
   - S48 and the forum's example #77177 (3) (the album's PDF, the order fixed in words into version 2, a trip's album with no PDF, two people's drafts, S37): `tests/test_drafts.py` and, through the real gateway, `tests/test_gateway_live.py`.

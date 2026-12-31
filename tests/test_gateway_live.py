@@ -3101,11 +3101,17 @@ async def test_channel_after_three_bad_ones_she_asks_once_and_the_press_is_learn
         await told_of_reactions(live)
         now = time.time()
         with contextlib.closing(sqlite3.connect(live.cfg.core_db_path, timeout=10)) as conn, conn:
-            conn.executemany(
-                "INSERT INTO reaction(chat_id, message_id, person_id, emoji, sense, kind, about, at) "
-                "VALUES (?, ?, 'member', ?, 'bad', 'answer', '1', ?)",
-                [(MEMBER, message, DOWN, now - days * 86400) for message, days in ((2, 3), (3, 2), (4, 1))],
-            )
+            for message, days in ((2, 3), (4, 2), (6, 1)):
+                at = now - days * 86400
+                conn.execute(
+                    "INSERT INTO reaction(chat_id, message_id, person_id, emoji, sense, kind, about, at) "
+                    "VALUES (?, ?, 'member', ?, 'bad', 'answer', ?, ?)",
+                    (MEMBER, message, DOWN, str(message - 1), at),
+                )
+                conn.execute(
+                    "INSERT INTO sent_answer(chat_id, message_id, asked, length, at) VALUES (?, ?, ?, 2400, ?)",
+                    (MEMBER, message, message - 1, at),
+                )
         origin = {"type": "hidden_user", "sender_user_name": "Somebody", "date": 1}
         live.telegram.add_text(MEMBER, "the pool closes in May", forward_origin=origin)
         await wait_until(lambda: any("the pool closes in May" in r.human for r in fake_model.requests), timeout=90)
@@ -3116,7 +3122,7 @@ async def test_channel_after_three_bad_ones_she_asks_once_and_the_press_is_learn
         await answer_to(live, "is the pool open")
         told = last_request(fake_model, "is the pool open").system
         assert "They put a bad reaction on 3 of your answers lately" in told
-        assert told.count(f"\n- {DOWN} ") == 3
+        assert len(re.findall(rf"^- {DOWN} \d{{4}}-\d\d-\d\d \d\d:\d\d, 2400 characters$", told, re.MULTILINE)) == 3
         await wait_until(lambda: query(live.cfg, used)[0]["n"] == 3, timeout=30)
 
         def buttons():
