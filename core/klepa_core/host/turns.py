@@ -203,27 +203,13 @@ class TurnRegistry:
                 if message["answered_at"] is not None and not goes_on:
                     return Turn(False, "answered")
                 if goes_on:
-                    del self._quiet[run_id]
-                    self.conn.execute(
-                        "UPDATE host_message SET answered_at = NULL WHERE id = ? OR joined_to = ?",
-                        (run["host_message_id"], run["host_message_id"]),
-                    )
+                    self._goes_on(run_id, int(run["host_message_id"]))
                 self.conn.execute(  # a run admitted again is live again (a replay whose RPC call timed out)
                     "UPDATE host_run SET boot_id=?, expires_at=?, ended_at=NULL, succeeded=NULL WHERE run_id=?",
                     (boot_id, now + TURN_TTL_SECONDS, run_id),
                 )
                 return Turn(True, "repeated", int(run["host_message_id"]))
-            # A message is busy only with a live turn of this boot: a boot is a gateway process, and a turn of a process
-            # that died is gone, so the new process's run of it (spec 4.5, scenario 32) takes the message.
-            busy = {
-                int(row[0])
-                for row in self.conn.execute(
-                    "SELECT host_message_id FROM host_run WHERE host_message_id IS NOT NULL AND expires_at > ? "
-                    "AND boot_id = ?",
-                    (now, boot_id),
-                )
-            }
-            waiting = self.queue.unanswered(chat_id, sender_id, exclude=busy)
+            waiting = self.queue.unanswered(chat_id, sender_id, exclude=self._busy(boot_id, now))
             if not waiting:
                 return Turn(False, "no_issued_message")
             taken = self._taken(waiting, prompt, answers)
@@ -235,6 +221,65 @@ class TurnRegistry:
                 (boot_id, message["id"], now, now + TURN_TTL_SECONDS, run_id),
             )
             return Turn(True, "registered", int(message["id"]))
+
+    def _busy(self, boot_id: str, now: float) -> set[int]:
+        """A message is busy only with a live turn of this boot: a boot is a gateway process, and a turn of a process
+        that died is gone, so the new process's run of it (spec 4.5, scenario 32) takes the message."""
+        rows = self.conn.execute(
+            "SELECT host_message_id FROM host_run WHERE host_message_id IS NOT NULL AND expires_at > ? AND boot_id = ?",
+            (now, boot_id),
+        )
+        return {int(row[0]) for row in rows}
+
+    def _goes_on(self, run_id: str, message: int) -> None:
+        """The run's last attempt closed the message with nothing said, and another came: it is open again."""
+        del self._quiet[run_id]
+        self.conn.execute(
+            "UPDATE host_message SET answered_at = NULL WHERE id = ? OR joined_to = ?", (message, message)
+        )
+
+    def missed(
+        self,
+        run_id: str,
+        boot_id: str,
+        chat_id: int | None,
+        sender_id: int | None,
+        session_key: object,
+        *,
+        answers: int | None,
+    ) -> bool:
+        """#1262: the plugin refused the run, for Core did not answer at its start. It is an ended run of its message,
+        so the replay answers that. `answers`: the Telegram message, as the plugin knows it; never a guess, for OpenClaw
+        may still hold any other. A run Core registered has its own. False: no message of it waits for an answer."""
+        now = self.clock()
+        with transaction(self.conn):
+            run = self.conn.execute("SELECT host_message_id FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+            message = None if run is None or run[0] is None else int(run[0])
+            if message is not None:
+                if run_id in self._quiet:
+                    self._goes_on(run_id, message)
+                elif self.answered(run_id):
+                    return False
+            else:
+                if answers is None or chat_id is None or chat_id != sender_id:
+                    return False
+                if not channel_session_of(session_key, sender_id, self.agents.of(sender_id)):
+                    return False
+                if self._service_topic(session_key, chat_id):
+                    return False
+                waiting = self.queue.unanswered(chat_id, sender_id, exclude=self._busy(boot_id, now))
+                message = next((int(row["id"]) for row in waiting if row["message_id"] == answers), None)
+                if message is None:
+                    return False
+            self.conn.execute(
+                "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, host_message_id, registered_at, expires_at, "
+                "ended_at, succeeded) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT(run_id) DO UPDATE SET "
+                "host_message_id = excluded.host_message_id, "
+                "registered_at = COALESCE(host_run.registered_at, excluded.registered_at), "
+                "expires_at = excluded.expires_at, ended_at = excluded.ended_at, succeeded = 0",
+                (run_id, boot_id, chat_id, sender_id, message, now, now, now),
+            )
+        return True
 
     def _taken(self, waiting: list[sqlite3.Row], prompt: Prompt | None, answers: int | None) -> int | None:
         """Which waiting message a turn answers. The one the plugin knows the prompt by: OpenClaw's prompt is not always

@@ -1377,6 +1377,27 @@ async def test_a_paused_core_opens_the_channel_on_a_fresh_heartbeat_and_closes_i
         await wait_until(lambda: not channel.is_open)
 
 
+async def test_after_a_restore_the_channel_waits_until_the_talks_began_anew_unless_paused(make):
+    """#1264: a message that came while they began anew was dropped by OpenClaw, and nobody heard of it."""
+    channel, waits = FakeChannel(), [True]
+    supervisor, _, _ = make(channel=channel)
+    supervisor.channel_waits = lambda: waits[0]
+    async with running(supervisor):
+        await gate(supervisor)
+        await asyncio.sleep(0.05)
+        assert supervisor.may_release()  # the gateway takes the calls that begin them anew
+        assert channel.opens == 0
+        supervisor.pause()  # Resume may come through the channel
+        await wait_until(lambda: channel.is_open)
+        supervisor.resume()
+        await wait_until(lambda: not channel.is_open)
+        await gate(supervisor, "boot-bbbbbbbb")
+        await asyncio.sleep(0.05)
+        assert channel.opens == 1
+        waits[0] = False
+        await wait_until(lambda: channel.is_open)
+
+
 async def test_a_channel_lost_while_paused_keeps_the_pause(make):
     mono = Clock(1000.0)
     channel = FakeChannel()

@@ -1,6 +1,6 @@
 """Channel mode (v3 phase 1b-2b): Core answers a person's message that no run of OpenClaw's can answer any more.
 
-Three ways a member's text is left without a run that can answer it (spec 7):
+Four ways a member's text is left without a run that can answer it (spec 7):
 
 - Core was down when OpenClaw read it. The adapter kept it in Core's spool folder, one file per message; it pushes
   the files after each call that goes through, and Core reads the folder itself every few seconds. Either way the
@@ -10,6 +10,8 @@ Three ways a member's text is left without a run that can answer it (spec 7):
 - Its run died with the gateway. OpenClaw resumes such a turn itself after a restart, in a run Core refuses
   (AdapterServer._turn_start), and delivers what the dead gateway had left to send, so Core waits
   RESUME_WINDOW_SECONDS after the new gateway is ready before it steps in.
+- Core did not answer at its run's start, so the plugin refused the run and told Core of which message it was
+  (`TurnRegistry.missed`, #1262).
 
 Such a row is replayed, while the gateway runs with its channel open: Core registers the run first, so nothing
 else claims the row meanwhile, then asks the gateway's agent RPC to run the journaled text on the person's own

@@ -130,7 +130,7 @@ class Endings:
             if (why := wrong(text, self.seen(turn.number, hints=hints))) is not None:
                 raise Unfit(why)
             source, tools = self._source(turn, str(params.get("from", "")), about, text)
-            self._names_its_town(turn, text, tools)
+            self._names_its_town(turn, text, tools, {*about, *also})
             until = None
             if params.get("until"):
                 until = moment_of(params["until"], self.pictures.zone, end=True).timestamp()
@@ -325,23 +325,35 @@ class Endings:
             "Name it in from as well (with commas, if it is several)"
         )
 
-    def _names_its_town(self, turn: Turn, text: str, of: Collection[str]) -> None:
-        """What was asked for one town says which, so that the person sees a wrong one. Said once, and it
-        does not count as a refusal: in the family's language the town may have a name of its own, which Core does not
-        know."""
-        asked = [
-            str(row["words"])
-            for row in self.conn.execute(
-                "SELECT tool, words FROM round_question WHERE round_id = ? AND state = 'asked' AND words IS NOT NULL",
-                (turn.number,),
-            )
+    def _names_its_town(self, turn: Turn, text: str, of: Collection[str], about: Collection[str]) -> None:
+        """What was asked for one town says which, so that the person sees a wrong one: asked of a source it names, or
+        about the same matter or none that is known, for she may leave a source out. Said once, and it does not count
+        as a refusal: in the family's language the town may have a name of its own, which Core does not know."""
+        if turn.number in self._town_said:
+            return
+        asked = self.conn.execute(
+            "SELECT tool, about, words FROM round_question WHERE round_id = ? AND state = 'asked' "
+            "AND words IS NOT NULL", (turn.number,),
+        ).fetchall()  # fmt: skip
+        named = [
+            str(row["words"]) for row in asked
             if any(row["tool"] == WEB_SEARCH if one == WEB else str(row["tool"]).startswith(f"{one}_") for one in of)
-        ]
-        towns = [one for one in self.pictures.places.where(turn.person).towns if any(named_in(q, one) for q in asked)]
-        if towns and turn.number not in self._town_said and not any(named_in(text, one) for one in towns):
+        ]  # fmt: skip
+        near = [str(row["words"]) for row in asked if row["about"] is None or row["about"] in about]
+        where = self.pictures.places.where(turn.person).towns
+        for questions, sure in ((named, True), (near, False)):
+            towns = [one for one in where if any(named_in(words, one) for words in questions)]
+            if not towns or any(named_in(text, one) for one in towns):
+                continue
             self._town_said.add(turn.number)
-            said = f"name in the text the town it holds for, as one says it in their language: {' or '.join(towns)}"
-            raise ToolRefused(f"Not taken yet. {said}. Then bring it again.", reason="round town")
+            these, name = " or ".join(towns), "as one says it in their language"
+            said = f"name in the text the town it holds for, {name}: {these}. Then bring it again"
+            if not sure:
+                said = (
+                    f"If the text has anything of what you were told for {these}, name that town in it, {name}, and "
+                    "its source in `from`. Else bring it again as it is"
+                )
+            raise ToolRefused(f"Not taken yet. {said}.", reason="round town")
 
     @staticmethod
     def _these(hosts: Collection[str], modules: Collection[str]) -> str:

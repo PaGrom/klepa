@@ -34,7 +34,7 @@ from .events import EventLog, utc_now_iso
 from .evidence import ingest_key
 from .forgetting import Forgetting, after_restore, take_out_again
 from .gatekeeper.outbox import Outbox
-from .host import arrange
+from .host import arrange, reactions
 from .host.agents import Agents
 from .host.sessions import RESTORE_MARK
 from .knowledge import MANY_HABITS, newer_value
@@ -262,6 +262,14 @@ def _apply(conn: sqlite3.Connection, entry: dict[str, Any]) -> str:
         conn.execute("DELETE FROM host_setting WHERE key = ?", (f"{OFF}{ident}",))
         if hide:
             conn.execute("INSERT INTO host_setting(key, value) VALUES (?, ?)", (f"{OFF}{ident}", str(entry["at"])))
+        return "applied"
+    if kind in ("reactions", "reactions_gone"):  # #1255: somebody's word that theirs are not heeded, or are erased
+        if kind == "reactions" and not hide:
+            conn.execute("DELETE FROM host_setting WHERE key = ?", (f"{reactions.OFF}{ident}",))
+        elif kind == "reactions":
+            reactions.turn_off(conn, ident, str(entry["at"]))
+        else:
+            reactions.erase(conn, ident)
         return "applied"
     if kind == "fact":
         row = conn.execute("SELECT * FROM fact WHERE key = ? AND superseded_by IS NULL", (ident,)).fetchone()

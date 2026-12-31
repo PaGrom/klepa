@@ -2124,6 +2124,122 @@ async def test_a_spooled_turn_refused_for_a_reason_no_replay_mends_gets_the_fail
     assert [name for name, _ in adapter_server.alerts.raised] == ["host_turn_refused"]
 
 
+def run_row(conn, run_id):
+    return conn.execute("SELECT * FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+
+
+@pytest.mark.parametrize("heard", ["nothing", "the prompt", "the start"])
+async def test_a_run_whose_start_core_missed_is_an_ended_run_of_its_message(channel, heard):
+    """#1262: the plugin refused the run for want of Core's answer. Core learns of which message it was, whatever it
+    had taken in of the run by then, so the replay sees a message with no answer."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    if heard != "nothing":
+        await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    if heard == "the start":
+        await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS, answers="10")
+    assert (await adapter.send("start_missed", run_id="run-1", **CHANNEL_IDS, answers="10"))[1]["ok"] is True
+    run = run_row(conn, "run-1")
+    assert (run["host_message_id"], run["succeeded"], run["ended_at"] is None) == (row, 0, False)
+    assert not answered(conn, row)
+    assert adapter_server.alerts.raised == []  # its answer comes
+    await adapter.send("turn_end", run_id="run-1", success=False)  # OpenClaw's word of the block, at once
+    assert run_row(conn, "run-1")["ended_at"] == run["ended_at"]
+
+
+async def test_a_start_core_reads_late_wakes_no_run_the_plugin_gave_up(channel):
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    await adapter.send("start_missed", run_id="run-1", **CHANNEL_IDS, answers="10")
+    _, turn = await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS, answers="10")
+    assert (turn["outcome"], turn["message"]) == ("block", "")
+    assert run_row(conn, "run-1")["ended_at"] is not None
+    await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)  # another attempt of it is another matter
+    _, turn = await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS, answers="10")
+    assert turn["outcome"] == "pass"
+
+
+async def test_a_missed_start_of_an_earlier_attempt_ends_no_later_one(channel):
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await adapter.send("prompt_built", run_id="run-1", attempt=2, **CHANNEL_IDS)
+    _, turn = await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS, answers="10")
+    assert turn["outcome"] == "pass"
+    await adapter.send("start_missed", run_id="run-1", attempt=1, **CHANNEL_IDS, answers="10")
+    assert run_row(conn, "run-1")["ended_at"] is None
+
+
+async def test_a_missed_start_with_no_message_to_open_is_in_the_log(channel):
+    _, adapter, conn, _ = channel
+    await adapter.send("start_missed", run_id="run-1", **CHANNEL_IDS, answers="10")
+    data = conn.execute("SELECT data FROM event_log WHERE kind = 'start_missed'").fetchone()[0]
+    assert json.loads(data)["open"] is False
+
+
+async def test_a_message_left_to_openclaws_run_comes_with_the_text_of_a_missed_start(channel):
+    """The plugin may need it before its first heartbeat was answered."""
+    adapter_server, adapter, _, _ = channel
+
+    class Intake:
+        handled = False
+
+        async def dispatch(self, facts):
+            return self.handled
+
+        def secret_taken(self, facts):
+            return False
+
+    adapter_server.intake = Intake()
+    assert (await adapter.dispatch(MEMBER, 10))[1]["spooled_text"] == adapter_server.locale.text("spooled")
+    Intake.handled = True
+    assert "spooled_text" not in (await adapter.dispatch(MEMBER, 11))[1]
+
+
+@pytest.mark.parametrize("why", ["answered", "another run has it", "another chat", "no message named", "a job"])
+async def test_a_missed_start_takes_no_message_that_is_not_its_own_to_open(channel, why):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    ids, run_id, answers = CHANNEL_IDS, "run-1", {"answers": "10"}
+    if why == "answered":
+        conn.execute("UPDATE host_message SET answered_at = 5 WHERE id = ?", (row,))
+    elif why == "another run has it":
+        assert (await channel_turn(adapter, "run-0", "hi"))["outcome"] == "pass"
+    elif why == "another chat":
+        ids = OWNER_IDS
+    elif why == "no message named":
+        answers = {}
+    else:
+        run_id = "job-9"
+    assert (await adapter.send("start_missed", run_id=run_id, **ids, **answers))[1]["ok"] is True
+    assert conn.execute("SELECT COUNT(*) FROM host_run WHERE run_id = ?", (run_id,)).fetchone()[0] == 0
+
+
+async def test_a_later_attempt_whose_start_core_missed_opens_its_message_again(channel):
+    """The first attempt ended with nothing said and closed the message, as `start` knows it."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_end", run_id="run-1", success=True)
+    assert answered(conn, row)
+    await adapter.send("start_missed", run_id="run-1", **CHANNEL_IDS, answers="10")
+    assert not answered(conn, row)
+    assert run_row(conn, "run-1")["succeeded"] == 0
+
+
+@pytest.mark.parametrize(("run", "again"), [("replay-{}", True), ("replay-{}-again", False)])
+async def test_a_replay_whose_start_core_missed_is_made_once_more_and_never_a_third_time(channel, run, again):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    run_id = run.format(row)
+    conn.execute("UPDATE host_message SET replayed_at = 5 WHERE id = ?", (row,))
+    adapter_server.turns.preregister(run_id, adapter.boot_id, row)
+    await adapter.send("start_missed", run_id=run_id, session_key=CHANNEL_IDS["session_key"])  # it names nobody
+    assert run_row(conn, run_id)["ended_at"] is not None
+    replayed = conn.execute("SELECT replayed_at FROM host_message WHERE id = ?", (row,)).fetchone()[0]
+    assert replayed == (None if again else 5)
+
+
 async def test_a_refused_channel_turn_of_a_person_alerts_the_owner(channel):
     """#334: turn_failed says the owner knows: a refused turn of a person's message tells the owner."""
     adapter_server, adapter, _, _ = channel
@@ -2832,6 +2948,55 @@ async def test_the_owner_hears_once_of_a_tab_that_stays_unbound(server, monkeypa
     await beats(TABS_GRACE_SECONDS, tabs="no getSessionBindingService")
     await beats(TABS_GRACE_SECONDS, tabs="no getSessionBindingService")
     assert [name for name, *_ in adapter_server.alerts.raised] == ["tabs_unbound"]
+
+
+# ---- #1255: reactions ----
+class Seen:
+    def __init__(self):
+        self.members = {OWNER: "owner", MEMBER: "member"}
+        self.taken, self.sent = [], []
+
+    def take(self, *found):
+        self.taken.append(found)
+        return "kept"
+
+    def answered(self, *facts, in_parts):
+        self.sent.append((*facts, in_parts))
+
+
+async def test_reactions_come_from_the_plugin_and_the_heartbeat_names_the_sessions(channel):
+    adapter_server, adapter, conn, _ = channel
+    assert "reactions" not in (await adapter.send("heartbeat"))[1]  # an install that reads none
+    found = [{"chat": str(MEMBER), "message": "42", "user": str(MEMBER), "emoji": "x"}, {"chat": True}, 5]
+    assert (await adapter.send("reactions", found=found))[1]["ok"] is True
+    adapter_server.reactions = seen = Seen()
+    sessions = (await adapter.send("heartbeat"))[1]["reactions"]
+    assert sessions == [adapter_server.turns.agents.person_key(chat) for chat in (OWNER, MEMBER)]
+    assert (await adapter.send("reactions", found=found))[1]["ok"] is True
+    assert seen.taken == [(MEMBER, 42, MEMBER, "x"), (None, None, None, None)]
+    assert [data["what"] for data in events_of(conn, "reaction")] == ["kept", "kept"]
+
+
+async def test_an_answer_that_was_sent_is_known_by_its_message(channel):
+    adapter_server, adapter, _, journal = channel
+    adapter_server.reactions = seen = Seen()
+    channel_row(adapter_server, journal, 1, 10, "hello")
+    await channel_turn(adapter, "run-1", "hello")
+    await adapter.send("turn_reply", run_id="run-1", error=False, one_message=True)
+    await adapter.send("turn_sent", run_id="run-1", success=True, message_id="11", length=1600, in_parts=True)
+    assert [facts[1:] for facts in seen.sent] == [(10, 11, 1600, True)]
+
+
+async def test_the_owner_hears_once_that_reactions_come_no_more(channel):
+    adapter_server, adapter, *_ = channel
+    adapter_server.alerts = FakeAlerts()
+    await adapter.send("heartbeat", reactions="no peekSystemEventEntries")  # nobody asked for them
+    adapter_server.reactions = Seen()
+    await adapter.send("heartbeat")
+    assert adapter_server.alerts.raised == []
+    for _ in range(3):
+        await adapter.send("heartbeat", reactions="no peekSystemEventEntries")
+    assert [name for name, *_ in adapter_server.alerts.raised] == ["reactions_unseen"]
 
 
 # ---- #635: modules ----

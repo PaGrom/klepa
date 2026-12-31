@@ -132,6 +132,7 @@ TEXT_KEYS = (
     "original_failed",
     "forget_unsure",
     "day_notes_notice",
+    "reactions_notice",  # #1255
     "forget_many",  # #627: more lines of a forgotten thing in the notes than go by themselves
     "forget_many_button",
     "migrated_by",
@@ -690,6 +691,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_host_update_unread": ("shape",),
     "alert_tools_missing": ("tools", "klepa", "config"),
     "alert_tabs_unbound": (),
+    "alert_reactions_unseen": (),
     "alert_host_model_auth": ("klepa", "config"),
     "alert_host_model_unavailable": ("reason",),
     "alert_host_model_limited": ("until",),

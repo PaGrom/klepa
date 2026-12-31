@@ -453,6 +453,17 @@ def test_the_account_is_used_less_by_day_than_at_night():
         replace(guard, hours="00:00-07:00").look({}, day)
 
 
+def test_the_week_may_have_a_limit_of_its_own():
+    day = datetime(2027, 2, 1, 14)
+    with pytest.raises(Stopped):
+        rounds.Guard(40.0).look({"5h": 7.0, "Week": 38.0}, day)
+    guard = rounds.Guard(40.0, most_week=45.0)
+    guard.look({"5h": 7.0, "Week": 42.0}, day)
+    for used in ({"5h": 7.0, "Week": 43.0}, {"5h": 38.0, "Week": 10.0}, {"5h": 7.0}, {}):  # unknown is no yes
+        with pytest.raises(Stopped):
+            guard.look(used, day)
+
+
 async def test_a_run_goes_by_language_and_ends_after_its_plays(tmp_path, monkeypatch):
     days = [replace(day_of("silent"), name=name, language=language) for name, language in
             (("a", "en"), ("b", "ru"), ("c", "en"))]  # fmt: skip
