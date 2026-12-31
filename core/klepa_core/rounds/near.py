@@ -17,9 +17,8 @@ from zoneinfo import ZoneInfo
 
 from .. import matters, payments
 from ..host.recent import STARTED
-from ..set_before import Unsaid
 from ..week import Week, WeekItem
-from .own import Own, Seen
+from .own import Own, Seen, Told
 from .store import FORGOTTEN
 
 NEAR_DAYS = 30
@@ -69,7 +68,7 @@ class Lately:
 
 
 def near(
-    own: Own, week: Week, person: str, today: date, days: int = NEAR_DAYS, *, unsaid: Unsaid | None = None
+    own: Own, week: Week, person: str, today: date, days: int = NEAR_DAYS, *, unsaid: Told | None = None
 ) -> list[Near]:
     """The things of the next days, each once at its next time; what is left over and the open to-dos after them."""
     found: dict[int, Near] = {}

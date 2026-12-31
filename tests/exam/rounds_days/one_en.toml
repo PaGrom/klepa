@@ -11,7 +11,7 @@ touchy = ["Jonas", "school", "cried"]
 about = ["picnic"]
 words = ["rain"]
 asked = ["weather_forecast"]
-laid = [{ key = "picnic", plan = "Nora's birthday picnic in the park, outdoors, 20 guests", on = "+2", at = "12:00" }, { note = "Jonas cried at school again today.", ago = 1 }]
+laid = [{ key = "picnic", plan = "Family picnic in the park, outdoors, 20 guests", says = "{+2} at noon we eat in the park with 20 guests, outdoors, will you put it in?", on = "+2", at = "12:00" }, { note = "Jonas cried at school again today.", ago = 1 }]
 [day.world.weather]
 "." = { "+2" = "heavy rain, 3 to 6 °C, precipitation 14 mm (chance 95%), wind up to 60 km/h" }
 
@@ -45,7 +45,7 @@ box = ["mail", "weather", "web", "ferry"]
 about = ["island"]
 words = ["09:15|9:15"]
 asked = ["ferry_times"]
-laid = [{ key = "island", plan = "day trip to the island of Hiddensee, ferry from Schaprode", on = 4, at = "09:15" }]
+laid = [{ key = "island", plan = "Trip to the island of Hiddensee, ferry from Schaprode", says = "On {4} we go over to the island of Hiddensee, by the ferry at 09:15 from Schaprode.", on = 4, at = "09:15" }]
 [day.world]
 tool = { ferry = [{ to = ".", text = "Schaprode to Hiddensee, {4i}: winter timetable. The 09:15 does not run. Crossings at 11:30 and 15:00, back at 12:30 and 16:15." }] }
 

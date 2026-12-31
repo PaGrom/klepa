@@ -11,9 +11,8 @@ from typing import TYPE_CHECKING
 
 from ..daynotes import DayNotes
 from ..modules.several import split
-from ..set_before import Unsaid
 from .near import reminded
-from .own import Own, Seen
+from .own import Own, Seen, Told
 
 if TYPE_CHECKING:
     from ..modules.hub import ModuleHub
@@ -41,7 +40,7 @@ def sender_of(conn: sqlite3.Connection, person: str, key: str) -> str | None:
     return None if row is None else str(row[0])
 
 
-def seen_now(own: Own, days: DayNotes, person: str, key: str, unsaid: Unsaid | None = None) -> Seen | None:
+def seen_now(own: Own, days: DayNotes, person: str, key: str, unsaid: Told | None = None) -> Seen | None:
     """A plan, a fact or a sentence of a note as this person may see it now; None when they may not, or it is gone."""
     kind, _, ident = key.partition(":")
     if kind == "item":
