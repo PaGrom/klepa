@@ -45,8 +45,9 @@ def test_a_version_without_a_word_of_its_own_is_refused(version):
         part(SAMPLE, version)
 
 
-def test_the_version_of_this_code_has_its_part():
+def test_the_newest_part_is_of_the_version_of_this_code():
     assert part(CHANGELOG, __version__)
+    assert re.findall(r"^## \[([\d.]+)\]", CHANGELOG, flags=re.MULTILINE)[0] == __version__
 
 
 def test_the_newest_version_reaches_the_release_notes():

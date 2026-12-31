@@ -7,7 +7,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.112] - 2026-12-31
 
 ### Fixed
-- Klepa no longer stands still for some seconds while she gets ready to look by herself, and a look that could not start is tried again.
+- With writing first on, Klepa no longer stands still for some seconds before she looks around, and a look that could not start is tried again.
 
 ## [0.3.111] - 2026-12-31
 
@@ -17,7 +17,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 - A family bill can be left out of one member's summaries. It stays the family's, and that member gets it back by asking.
 
 ### Changed
-- When Klepa looks by herself, she can ask the web and the weather about more of your plans.
+- With writing first on, Klepa can ask the web and the weather about more of your plans.
 
 ### Fixed
 - A guest's ticket is no longer taken for your own trip.
@@ -26,7 +26,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.110] - 2026-12-30
 
 ### Added
-- The proactive mode: twice a day Klepa looks whether there is something you need to know, and writes first only when there is. It is off until you turn it on, and each member decides alone.
+- Writing first: twice a day Klepa looks whether there is something you need to know, and writes only when there is. It is off until you turn it on, and each member decides alone.
 - A reminder can come just once, and Klepa says how often one comes.
 
 ## [0.3.109] - 2026-12-29
@@ -71,7 +71,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.105] - 2026-12-27
 
 ### Changed
-- OpenClaw 2026.12.20.
+- The engine under Klepa, OpenClaw, is renewed. Nothing changes in the chat.
 
 ## [0.3.104] - 2026-12-27
 
@@ -179,7 +179,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 
 ### Fixed
 - "Paid" said twice closes no other month.
-- "Just for me" takes back what was already shared.
+- "Just for me", said while a file is being copied to the shared folder, takes that copy back.
 
 ## [0.3.91] - 2026-12-25
 
@@ -209,7 +209,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 - Every alert that says "press Resume" brings the button.
 
 ### Security
-- A password sent to link a mailbox does not stay in the files of Telegram's server on your Mac.
+- A password sent to link a mailbox is not left in a file on your Mac.
 
 ## [0.3.87] - 2026-12-25
 
@@ -234,7 +234,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.84] - 2026-12-24
 
 ### Added
-- The mail, as a module: each person links their own mailbox in the chat, and Klepa finds and reads letters there.
+- The mail, as a module: each person links their own mailbox in the chat, and Klepa finds and reads letters there. Off until the owner adds it.
 
 ### Fixed
 - "Now, and once more at 20:00" is one thing.
@@ -263,7 +263,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 
 ### Changed
 - "I have finished it" ends a whole course, with its reminders.
-- After more than a day away, Klepa does not answer old messages, and says so once.
+- When Klepa comes back by herself after more than a day away, she does not answer old messages either, and says so once.
 
 ### Fixed
 - An extra bill takes no month from the regular ones.
@@ -278,9 +278,12 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ### Added
 - Modules, with the weather as the first one. Off until the owner turns it on.
 
+### Changed
+- After a pause of more than a day old messages are not answered, and their senders are told once.
+
 ### Fixed
 - Quick answers stand under the answer they belong to.
-- After a change of the model Klepa has her tools from the first message.
+- After a change of the model Klepa can do everything from the first message.
 
 ## [0.3.78] - 2026-12-23
 
@@ -291,7 +294,12 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 
 ## [0.3.77] - 2026-12-23
 
+### Changed
+- Klepa's tab and the chat are one conversation.
+
 ### Fixed
+- A question soon after a document is answered from that document.
+- Whoever set a reminder hears when it is changed.
 - A reminder says when the thing itself is.
 
 ## [0.3.76] - 2026-12-22
@@ -309,14 +317,15 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 
 ### Changed
 - What you name is removed at once.
-- A yes to two night times sets both.
 
 ## [0.3.66] to [0.3.70] - 2026-12-21
 
 ### Added
 - Bills: documents are filed as bills, and Klepa reminds each morning until one is paid.
-- Summaries of the week and the month.
 - What repeats can be set by weekday and changed in place, and the 31st works in shorter months.
+
+### Changed
+- The summaries of the week and the month are made from your things, and the month's replaces the summary of deadlines.
 
 ### Fixed
 - The end of a repeating thing stops its reminders.
@@ -329,6 +338,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ### Changed
 - Klepa looks in her memory before a practical answer.
 - One yes sets every night time that was asked about.
+- A new install talks to Telegram in a new way: messages cut off by a restart are answered, Klepa says truthfully when she cannot answer for the moment, and says that a big file is on its way.
 
 ## [0.3.53] to [0.3.56] - 2026-12-19
 
@@ -351,18 +361,10 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 - Moving from an earlier Klepa to a new install.
 - Klepa tells the owner of files she could not read and messages that did not arrive.
 
-### Changed
-- Klepa says that a big file is on its way while it downloads.
+## [0.3.21] to [0.3.36] - 2026-12-16
 
-## [0.3.31] to [0.3.36] - 2026-12-16
-
-### Fixed
-- Klepa says truthfully when she cannot answer for the moment.
-
-## [0.3.21] to [0.3.30] - 2026-12-15
-
-### Fixed
-- Messages that were cut off by a restart are answered.
+### Added
+- A preview of a new way of talking to Telegram, off by default.
 
 ## [0.3.15] to [0.3.20] - 2026-12-14
 
@@ -456,10 +458,8 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 [0.3.52]: https://github.com/PaGrom/klepa/releases/tag/v0.3.52
 [0.3.37]: https://github.com/PaGrom/klepa/releases/tag/v0.3.37
 [0.3.42]: https://github.com/PaGrom/klepa/releases/tag/v0.3.42
-[0.3.31]: https://github.com/PaGrom/klepa/releases/tag/v0.3.31
 [0.3.36]: https://github.com/PaGrom/klepa/releases/tag/v0.3.36
 [0.3.21]: https://github.com/PaGrom/klepa/releases/tag/v0.3.21
-[0.3.30]: https://github.com/PaGrom/klepa/releases/tag/v0.3.30
 [0.3.15]: https://github.com/PaGrom/klepa/releases/tag/v0.3.15
 [0.3.20]: https://github.com/PaGrom/klepa/releases/tag/v0.3.20
 [0.3.7]: https://github.com/PaGrom/klepa/releases/tag/v0.3.7
