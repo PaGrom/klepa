@@ -323,10 +323,13 @@ def pytest_xdist_make_scheduler(config, log):
 def pytest_terminal_summary(terminalreporter):
     """After a live run: where its time went, test by test (#478)."""
     done = [report for reports in terminalreporter.stats.values() for report in reports]
-    spent = [
-        (report.nodeid, report.duration, dict(report.user_properties)["spent"])
-        for report in done
-        if getattr(report, "when", None) == "call" and "spent" in dict(report.user_properties)
+    calls = [report for report in done if getattr(report, "when", None) == "call"]
+    if not any("spent" in dict(report.user_properties) for report in calls):
+        calls = []  # no live run
+    spent = [  # the exam's tests have a stand of their own, which does not split its seconds
+        (report.nodeid, report.duration, dict(report.user_properties).get("spent", {}))
+        for report in calls
+        if "spent" in dict(report.user_properties) or "test_exam_live.py" in report.nodeid
     ]
     again = terminalreporter.stats.get(STARTED_AGAIN, [])
     if again:
