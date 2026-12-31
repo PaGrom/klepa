@@ -780,16 +780,23 @@ async def test_a_forget_leaves_the_tools_whatever_comes_first_after_it(stand_arg
 
         live.telegram.add_text(MEMBER, "the parrot is green")
         await got(live, "the parrot is green")
-        await core_down(live)  # a restore: what waited is started by Core once the conversations were begun anew
+        # a restore whose first two tries fail, so the channel opens (#1264): what waited is started by Core once the
+        # conversations were begun anew
+        await core_down(live)
         live.telegram.add_text(MEMBER, "a message that waited")
-        forget = core_app._forget_chat(live.cfg)
+        forget, restore_forget, tried = core_app._forget_chat(live.cfg), sessions.RestoreForget, []
 
         async def once_the_message_is_there(key):
+            tried.append(key)
+            if tried.count(key) <= restore_forget.TRIES_BEFORE_CHANNEL:
+                return sessions.Begun("failed")
             waits = "SELECT 1 FROM host_message WHERE spooled_at IS NOT NULL AND answered_at IS NULL"
             await wait_until(lambda: query(live.cfg, waits), timeout=60)
             return await forget(key)
 
         stand_args[-1].setattr(core_app, "_forget_chat", lambda cfg: once_the_message_is_there)
+        soon = functools.partial(restore_forget, retry=1.0)
+        stand_args[-1].setattr(core_app.sessions, "RestoreForget", soon)
         with contextlib.closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
             conn.execute("INSERT INTO host_setting(key, value) VALUES (?, '1')", (sessions.RESTORE_MARK,))
         before = query(live.cfg, "SELECT MAX(id) AS id FROM event_log")[0]["id"]
@@ -5750,7 +5757,9 @@ async def test_a_deleted_conversation_that_is_there_again_is_begun_anew_after_a_
         assert not [request for request in await say(OWNER, "what is new?") if "ZEBRA42" in request.body]
 
 
-async def test_after_a_restore_a_forgotten_thing_is_neither_found_nor_said_again(stand_args, fake_model, tmp_path):
+async def test_after_a_restore_a_forgotten_thing_is_neither_found_nor_said_again(
+    stand_args, fake_model, tmp_path, monkeypatch
+):
     """#627: the restored notes and the running conversation still hold what was to be forgotten. The notes are off, the
     conversation begins anew, and one look takes the line out. Then the search works again, without it."""
     from klepa_core.forgetting import after_restore
@@ -5797,9 +5806,27 @@ async def test_after_a_restore_a_forgotten_thing_is_neither_found_nor_said_again
         def turns():
             return [each for each in fake_model.requests[asked:] if "# Klepa forgets" not in each.system]
 
-        await core_up(live)
+        # #1264: written while Klepa was away. OpenClaw dropped it for good when the conversation began anew after it
+        # had come and before the plugin was asked about it, so the channel opens only afterwards
         live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
+        forget, looks = core_app._forget_chat(cfg), []
+
+        async def once_it_came(key):
+            """At the worst moment, if the channel is open: OpenClaw has the message, and has not finished it."""
+            came = "SELECT 1 FROM channel_ingress_events WHERE channel_id = 'telegram' AND status != 'completed'"
+            until = time.monotonic() + (0.0 if looks else 3.0)
+            looks.append(key)
+            with contextlib.closing(sqlite3.connect(f"file:{core_app._openclaw_db(cfg)}?mode=ro", uri=True)) as conn:
+                while conn.execute(came).fetchone() is None and time.monotonic() < until:
+                    await asyncio.sleep(0.005)
+            return await forget(key)
+
+        monkeypatch.setattr(core_app, "_forget_chat", lambda cfg: once_it_came)
+        before = len(events(cfg))
+        await core_up(live)
         await wait_until(lambda: len(found()) == 2, timeout=120)
+        since = events(cfg)[before:]
+        assert since.index("restore_sessions_forgotten") < since.index("channel_opened")
         assert [row["state"] for row in query(cfg, "SELECT state FROM note_forget")] == ["waiting"]
         assert "memory_search is not available in this turn" in found()[1]  # listed as before, and refused
         assert "plumber" not in turns()[-1].body  # MEMORY.md, with what may stay in it, is not in the prompt

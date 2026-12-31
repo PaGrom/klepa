@@ -706,6 +706,94 @@ def test_a_failed_forget_after_a_restore_is_tried_again(core_db):
     assert conn.execute("SELECT 1 FROM event_log WHERE kind = 'session_forget_failed'").fetchone()
 
 
+def test_the_channel_waits_for_two_tries_after_a_restore_and_no_longer(core_db):
+    """#1264: tries that fail must not keep everybody away from Klepa. What began anew is not begun again: its chat may
+    be written in by then. A try that breaks is a failed one, and the next person's comes all the same."""
+    import asyncio
+
+    from helpers import Clock
+
+    _, conn, _ = core_db
+    forget = after_restore(conn, Forgets(), Clock(AFTERNOON))
+    assert not forget.before_channel()  # no restore, nothing to wait for
+    mark(conn)
+    asked, answers = [], [RuntimeError, True, False, False, True]
+    opened_after = []
+
+    async def begin(key):
+        asked.append((key, forget.before_channel()))
+        answer = answers.pop(0)
+        if answer is RuntimeError:
+            raise RuntimeError
+        return answer
+
+    async def scene():
+        task = asyncio.create_task(forget.run(asyncio.Event()))
+        while forget.before_channel():
+            await asyncio.sleep(0)
+        opened_after.append(len(asked))
+        await asyncio.wait_for(task, 2)
+
+    forget.forget = begin
+    asyncio.run(scene())
+    owner, member = "session-owner", "session-member"
+    assert asked == [(owner, True), (member, True), (owner, True), (owner, False), (owner, False)]
+    assert opened_after == [3]  # some time before the next try
+    assert not forget.pending()
+
+
+def test_a_gateway_that_was_away_after_a_restore_gets_its_tries_behind_a_closed_channel_again(core_db):
+    """#1264: else the channel and the next try came together, with all that people had written meanwhile."""
+    import asyncio
+
+    from helpers import Clock
+
+    _, conn, _ = core_db
+    mark(conn)
+    forgets, there = Forgets(ok=False), [True]
+    forget = after_restore(conn, forgets, Clock(AFTERNOON), ready=lambda: there[0])
+
+    async def scene():
+        stop = asyncio.Event()
+        task = asyncio.create_task(forget.run(stop))
+        while forget.before_channel():
+            await asyncio.sleep(0)
+        there[0] = False
+        while not forget.before_channel():
+            await asyncio.sleep(0)
+        tried = len(forgets.keys)
+        there[0] = True
+        while forget.before_channel():
+            await asyncio.sleep(0)
+        assert len(forgets.keys) - tried == 4  # two tries for each of the two
+        stop.set()
+        await asyncio.wait_for(task, 2)
+
+    asyncio.run(scene())
+    assert forget.pending()
+
+
+def test_a_loop_that_breaks_after_a_restore_still_lets_the_channel_open(core_db, monkeypatch):
+    import asyncio
+
+    from helpers import Clock
+
+    _, conn, _ = core_db
+    mark(conn)
+    forget = after_restore(conn, Forgets(ok=False), Clock(AFTERNOON))
+
+    def broken(*args):
+        raise RuntimeError
+
+    monkeypatch.setattr(forget.events, "log", broken)
+    closed = []
+    for _ in range(3):  # Core starts a loop that broke again
+        with pytest.raises(RuntimeError):
+            asyncio.run(forget.run(asyncio.Event()))
+        closed.append(forget.before_channel())
+    assert closed == [True, True, False]
+
+
 def test_without_a_restore_nothing_is_forgotten(core_db):
     import asyncio
 
@@ -742,6 +830,7 @@ def test_the_restore_forget_covers_each_member_and_holds_the_queue(core_db, monk
     keys = [key for _, key in forget.members.values()]
     assert keys == [f"agent:main:telegram:direct:{m.telegram_id}" for m in cfg.members]
     assert (queue.held(None), queue.held(1001)) == (True, True)
+    assert host.supervisor.channel_waits() is True  # #1264
     assert reset.ready() is False  # the talks begin anew with the restore's own forget
     assert tools.forgetting.held() is True  # #627: the notes are looked through after it
     conn.execute("DELETE FROM host_setting")
@@ -750,6 +839,7 @@ def test_the_restore_forget_covers_each_member_and_holds_the_queue(core_db, monk
     refused.append(1002)  # #815: the provider refused another's
     assert (queue.held(None), queue.held(1001), queue.held(1002)) == (False, True, True)
     assert reset.ready() is True
+    assert host.supervisor.channel_waits() is False
     assert tools.forgetting.held() is False
 
 
