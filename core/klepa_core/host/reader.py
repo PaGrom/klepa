@@ -336,6 +336,9 @@ class Reader:
             return
         if not await self._resets():
             return
+        if self.steps is not None and self._may_issue():  # it lets others go on, so it is asked once more after it
+            spaces = self.queue.peers.reader_peers().values()
+            await self.steps.ready({space.removeprefix("personal:") for space in spaces})
         if self._may_issue():
             self._issue()
             if self.current is None and self._parked:  # each was tried, and refused: once more, from the first

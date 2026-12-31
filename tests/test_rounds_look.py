@@ -5,9 +5,12 @@ import json
 
 import pytest
 
+from klepa_core.host.reader import BLOCKED
 from klepa_core.modules.process import Answer, ModuleFailed
 from klepa_core.rounds import mark
+from klepa_core.rounds.clock import LATE_SECONDS
 from klepa_core.rounds.pick import UNSERVED_SECONDS
+from rounds_home import at
 from rounds_looking import looking as looking  # the fixture
 
 
@@ -103,6 +106,97 @@ async def test_one_that_a_restart_cut_is_not_begun_again(looking):
     await looking.begin()
     assert looking.steps.recover() == [looking.message]
     assert tuple(looking.row())[3:5] == ("failed", "restart")
+
+
+# ---- one that the gateway did not take (#1260) -----------------------------------------------------------------------
+async def refused(looking, answer=False, slot="2026-12-28 11:00"):
+    """A look whose job the gateway did not take."""
+
+    async def launch(message):
+        looking.launches.append((looking.turns.job_session(message), looking.queue.background_text(message)))
+        return answer
+
+    looking.settled()
+    looking.reader.launch = launch
+    looking.conn.execute(
+        "INSERT INTO round(person_id, slot, state, near_sha, queued_at) VALUES ('owner', ?, 'queued', 'none', ?)",
+        (slot, looking.now[0]),
+    )
+    looking.round = 1
+    await tried(looking)
+
+
+async def tried(looking, seconds=0.0):
+    before = len(looking.launches)
+    looking.now[0] += seconds
+    for _ in range(10):
+        await looking.reader.step()
+        await asyncio.sleep(0)
+    return len(looking.launches) - before
+
+
+@pytest.mark.parametrize("answer", [False, None])
+async def test_one_that_could_not_start_is_tried_again(looking, answer):
+    looking.plan("trip to Lisbon", "2027-01-14")
+    await refused(looking, answer)
+    assert len(looking.launches) == 1  # not at once: what held it up is hardly over
+    assert (looking.row()["state"], looking.row()["ended_at"]) == ("queued", None)
+    looking.plan("trip to Graz", "2027-01-15")
+    looking.reader.launch = looking.launch
+    assert await tried(looking, 1800) == 1
+    assert "trip to Graz" in looking.launches[-1][1]  # as things are now
+    assert looking.reader.current.reading_id == looking.round
+    assert looking.launches[0][0] != looking.launches[1][0]
+    assert looking.row()["state"] == "running"
+
+
+async def test_one_whose_run_was_refused_at_its_start_is_tried_again_too(looking):
+    await looking.begin(slot="2026-12-28 11:00")
+    looking.reader.on_reply(looking.message, False, BLOCKED)
+    await looking.reader.step()
+    assert looking.row()["state"] == "queued"
+    assert looking.steps.told(looking.message, looking.run) is None  # the run that came too late does nothing
+    assert await tried(looking, 1800) == 1
+
+
+async def test_a_look_that_was_put_off_to_it_stays_with_it(looking):
+    plan = looking.plan("trip to Lisbon", "2027-01-14")
+    await refused(looking)
+    looking.conn.execute(
+        "INSERT INTO round_again(person_id, about, set_by, at, because, questions, times, state, made_at, round_id) "
+        "VALUES ('owner', ?, 'klepa', ?, 'news', '[]', 1, 'done', ?, 1)",
+        (f"item:{plan}", looking.now[0], looking.now[0] - 60),
+    )
+    looking.reader.launch = looking.launch
+    await tried(looking, 1800)
+    assert "First of all" in looking.launches[-1][1]
+
+
+async def test_three_hours_after_its_time_it_is_given_up(looking):
+    await refused(looking)
+    looking.now[0] = at("2026-12-28 13:59")
+    assert await tried(looking) == 1
+    assert looking.row()["state"] == "queued"
+    assert await tried(looking, 1800) == 0
+    assert (looking.row()["state"], looking.row()["why"]) == ("failed", "not started")
+
+
+async def test_it_does_not_begin_in_the_quiet_hours(looking):
+    looking.now[0] = at("2026-12-28 21:30")
+    await refused(looking, slot="2026-12-28 21:00")
+    assert await tried(looking, 2400) == 0
+    assert (looking.row()["state"], looking.row()["why"]) == ("failed", "not started")
+
+
+async def test_a_look_set_for_a_time_of_its_own_is_given_up_after_three_hours_too(looking):
+    looking.conn.execute(
+        "INSERT INTO round_again(id, person_id, about, set_by, at, because, questions, times, state, made_at) "
+        "VALUES (7, 'owner', 'item:1', 'klepa', ?, 'news', '[]', 1, 'done', 1)", (looking.now[0],),
+    )  # fmt: skip
+    await refused(looking, slot="again:7")
+    assert looking.row()["state"] == "queued"
+    assert await tried(looking, LATE_SECONDS) == 0
+    assert looking.row()["state"] == "failed"
 
 
 async def test_a_look_of_somebody_whom_no_reader_serves_ends(looking):

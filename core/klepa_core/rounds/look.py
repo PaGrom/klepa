@@ -10,10 +10,12 @@ It ends with one of three words of hers (`endings.py`). What it was shown is kep
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import sqlite3
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
+from datetime import datetime
 from datetime import time as time_of_day
 from typing import TYPE_CHECKING, Any
 
@@ -21,12 +23,14 @@ from ..events import EventLog
 from ..host.tools import Outside, ToolRefused
 from ..host.websearch import WEB_SEARCH, WebSearches
 from ..modules.released import RELEASED
+from ..recurrence import in_quiet_hours
 from . import BOX
-from .again import Again
+from .again import Again, Unfit, moment_of
 from .ask_town import INSTRUCTION as TOWN_QUESTION
 from .ask_town import AskTown
 from .box import Box, Turn
 from .clean import Clean, canonical, texts, web_line
+from .clock import LATE_SECONDS
 from .endings import ASK_TOWN, ENDINGS, SAY_DONE, Endings
 from .instruction import look_instruction
 from .mark import NOT_NOW, Marks
@@ -46,6 +50,8 @@ OWN = ("matters", "recall", "remembered", "search", "get")
 LOOK_TOOLS = frozenset({*BOX, "remembered", "ask_outside", *ENDINGS, ASK_TOWN})
 NO_SEARCH = "The web cannot be searched in this look. Go on without it, and guess nothing."
 NO_ENDING = "no ending"  # `round.why` of a run that said nothing
+NOT_STARTED = "not started"  # the gateway did not take it, or its run was refused before it began
+RETRY_SECONDS = 300.0  # what held it up is hardly over at once
 NO_TOOL = "There is no such tool in this look. {these}"
 KEPT = "That one is kept, so nothing is asked outside about it. Go on without asking."
 NOT_SAID = "Nothing is asked outside about that one: its words are not the family's own. Go on without asking about it."
@@ -83,6 +89,7 @@ class Look:
         self._text: dict[int, str] = {}  # the picture of a look that is on, for the host may ask for it twice
         self._searched: dict[tuple[str, str], tuple[str, str | None]] = {}
         self._old: dict[int, list[str]] = {}  # the keys of the remarks laid into its picture
+        self._waits: dict[int, float] = {}  # one that could not start: not before this
         self.shown, self.language, self.web_title = Shown(), language, web_title
         self.still = Still(own_box.own, own_box.days, own_box.paper, clock=self.pictures.clock)
         self.again = Again(self.pictures, self.marks, self.still, quiet)
@@ -106,6 +113,11 @@ class Look:
             if person not in served or person not in self.pictures.chats:
                 if self.pictures.clock() - float(row["queued_at"]) > UNSERVED_SECONDS:
                     self._end(number, "failed", "no reader")
+                continue
+            if int(row["attempts"]) and not self._in_time(row):
+                self._end(number, "failed", NOT_STARTED)
+                continue
+            if self.pictures.clock() < self._waits.get(number, 0.0):
                 continue
             if self.news is None:
                 return number, person
@@ -146,13 +158,38 @@ class Look:
 
     def over(self, number: int, how: str) -> None:
         """The run is over. What it ended with stands, whatever became of the run after."""
-        row = self.conn.execute("SELECT state, ending, why FROM round WHERE id = ?", (number,)).fetchone()
+        row = self.conn.execute("SELECT * FROM round WHERE id = ?", (number,)).fetchone()
         if row is None or row["state"] != "running":
             return
         if row["ending"] is not None:
             self._end(number, "done", row["why"])
+        elif how == NOT_STARTED and self._in_time(row):
+            self._put_back(number)
         else:
             self._end(number, "failed", NO_ENDING if how == "ok" else how)
+
+    def _in_time(self, row: sqlite3.Row) -> bool:
+        """Whether one that could not start may still be tried: as long as the clock would begin it (#1260)."""
+        now, slot, zone = self.pictures.clock(), str(row["slot"]), self.pictures.zone
+        due = float(row["queued_at"])
+        if slot.startswith("again:"):
+            its = self.conn.execute(
+                "SELECT at FROM round_again WHERE id = ?", (slot.removeprefix("again:"),)
+            ).fetchone()
+            due = due if its is None else float(its["at"])
+        else:
+            with contextlib.suppress(Unfit):
+                due = moment_of(slot, zone).timestamp()
+        quiet = in_quiet_hours(datetime.fromtimestamp(now, zone), self.again.quiet, zone)
+        return now < due + LATE_SECONDS and not quiet
+
+    def _put_back(self, number: int) -> None:
+        """Nothing of it ran. It waits, with what was picked for it and what was put off to it, and begins as a new one:
+        with a picture of then."""
+        self.conn.execute("UPDATE round SET state = 'queued', started_at = NULL WHERE id = ?", (number,))
+        self._waits[number] = self.pictures.clock() + RETRY_SECONDS
+        self._let_go(number, well=False)
+        self.events.log("look_put_back", {})
 
     def _end(self, number: int, state: str, why: str | None) -> None:
         self.conn.execute(
@@ -160,6 +197,13 @@ class Look:
             (state, why, self.pictures.clock(), number),
         )
         well = state == "done" and why != REFUSED  # else all of it may come again
+        self._waits.pop(number, None)
+        self._let_go(number, well=well)
+        self.again.ended(number, self._person(number), well=well)
+        self.events.log("look_over", {"state": state, "why": why})
+
+    def _let_go(self, number: int, *, well: bool) -> None:
+        """What is in hand of a look that is on."""
         if (task := self._new.pop(number, None)) is not None:
             task.cancel()
         self._text.pop(number, None)
@@ -167,12 +211,10 @@ class Look:
         self._searched.clear()  # one look is on at a time
         self.shown.ended(number)
         self.endings.ended(number)
-        self.again.ended(number, self._person(number), well=well)
         self.marks.ended(number)
         self.clean.cut(number)
         if self.news is not None:
             self.news.ended(number, well=well)
-        self.events.log("look_over", {"state": state, "why": why})
 
     def recover(self) -> None:
         """What was cut short does not begin anew: nothing counts as looked at, and the next time looks again. One that

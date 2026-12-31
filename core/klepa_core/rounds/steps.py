@@ -18,6 +18,7 @@ from . import clean, mark, pick, places, towns, when
 from .box import Turn
 from .look import LOOK_TOOLS, Look
 from .pick import Picking
+from .ready import ready
 from .when import When
 
 PLACES, PICK, LOOK, WHEN, CLEAN = "places", "pick", "look", "when", "clean"
@@ -53,7 +54,7 @@ class Steps:
 
     def __init__(self, picking: Picking, words: When, look: Look | None = None) -> None:
         self.conn: sqlite3.Connection = picking.conn
-        self.look = look
+        self.look, self.pictures = look, picking.pictures
         looks: dict[str, Step] = {} if look is None else {LOOK: look}
         self.of_kind: dict[str, Step] = {PLACES: picking.pictures.places, PICK: picking, **looks, WHEN: words}
         self.seconds = {PLACES: places.SECONDS, PICK: pick.SECONDS, LOOK: mark.SECONDS, WHEN: WHEN_SECONDS}
@@ -69,6 +70,13 @@ class Steps:
             if (found := step.next(served)) is not None:
                 return kind, *found
         return None
+
+    async def ready(self, served: Collection[str]) -> None:
+        """The long work of the looks that wait, in pieces, before anything of them begins."""
+        waiting = "SELECT DISTINCT person_id FROM round WHERE state = 'queued' ORDER BY person_id"
+        for (person,) in self.conn.execute(waiting).fetchall():
+            if person in served and person in self.pictures.chats:
+                await ready(self.pictures.own, self.pictures.days, str(person))
 
     def of_message(self, message: int) -> Unit | None:
         """Whose step this background message is."""
