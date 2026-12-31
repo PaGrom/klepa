@@ -30,6 +30,8 @@ jobs:
           grep -qxF "version = \"$version\"" pyproject.toml
           grep -qxF "__version__ = \"$version\"" core/klepa_core/__init__.py
           grep -qxF "KLEPA_VERSION=\"$version\"" install.sh
+      - name: The changelog says what is new in it
+        run: python3 .github/changelog_part.py "${TAG#v}"
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -63,7 +65,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${TAG#v}"
+          python3 .github/changelog_part.py "$version" > new.md
           {
+            echo "## What is new"
+            echo
+            cat new.md
+            echo
+            echo "## Install"
+            echo
             echo "Install or go on with an install (macOS):"
             echo
             echo '```bash'

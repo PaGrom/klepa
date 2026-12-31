@@ -122,7 +122,7 @@ To look before you run it: download `install.sh` and `klepa-<version>.tar.gz` fr
 
 After that:
 
-- **A new version:** Klepa tells the owner, one press installs it, and she says in her own words what is new. [Upgrading](docs/upgrading.md)
+- **A new version:** Klepa tells the owner, one press installs it, and she says in her own words what is new. [Upgrading](docs/upgrading.md), and [what each version changed](CHANGELOG.md)
 - **Bringing her back from a copy:** [Restoring](docs/restoring.md)
 - **All settings and commands:** [Configuration](docs/configuration.md)
 - **A second Klepa on the same Mac,** to try things: another `--instance` name. **Every step by hand:** [Manual install](docs/manual-install.md)

@@ -1217,7 +1217,9 @@ Code: `install.sh`, `.github/workflows/release.yml`. A tag `v<version>` on a com
 three assets: the
 source tarball (`git archive`), `install.sh` and `SHA256SUMS` over both, also in the release notes. The workflow
 refuses a tag whose version differs from `pyproject.toml`, `klepa_core.__version__` or `install.sh`'s
-`KLEPA_VERSION`, so a script from release X installs X. `install.sh` (bash 3.2, no `sudo`) gets a pinned uv into
+`KLEPA_VERSION`, so a script from release X installs X. It also refuses a version of which `CHANGELOG.md` says nothing:
+that version's part (`.github/changelog_part.py`) opens the release notes, before the install command. The part is written
+when a release is put together, in words for a family. `install.sh` (bash 3.2, no `sudo`) gets a pinned uv into
 `Klepa/uv/<version>/` (its SHA-256 is in the script), the tarball of its own `v$KLEPA_VERSION` (checked against that
 release's `SHA256SUMS`), makes the instance's Python (`--no-bin`: no `python3.13` in `~/.local/bin`) and venv, installs `uv
 export --frozen` with hashes, builds Core's wheel with the hash-pinned `build-requirements.txt` in a throwaway venv,
