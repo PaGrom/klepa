@@ -528,6 +528,71 @@ async def test_a_find_that_rests_on_a_town_names_it(home):
     assert done["status"] == "noted"
 
 
+async def test_a_find_from_a_module_names_the_town_it_was_asked_for(home):
+    """As the weather is: an outing with no town is looked at for where they live, and they see which town that was."""
+    home.modules.install("owner", cls="query")
+    home.plan("skiing with the choir", "2027-01-02")
+    await home.begin()
+    await home.demo("Potsdam")
+    find = {"about": ["1"], "sort": "weather", "from": "demo"}
+    said = await home.refused("bring", 2, text="A storm is coming on the day you go skiing.", **find)
+    assert "name in the text the town it holds for, as one says it in their language: Potsdam." in said
+    done = await home.call("bring", 2, text="In Potsdam a storm is coming on the day you go skiing.", **find)
+    assert done["status"] == "noted"
+
+
+async def looked_at(home, plan="skiing with the choir"):
+    """The town's weather was asked for this plan, by a question of the clean step."""
+    home.modules.install("owner", cls="query")
+    home.plan(plan, "2027-01-02")
+    home.plan("dinner with the choir", "2027-01-03")
+    await home.begin()
+    home.marks.set(home.round)
+    number = home.look.box.number(home.round, "item:1")
+    waits, message = await asks(home, {"about": number, "tool": "demo_look"})
+    await answers(home, message, '{"place": "Potsdam"}')
+    await waits
+    await home.demo("Potsdam", 3)
+    return number, home.look.box.number(home.round, "item:2")
+
+
+async def test_a_find_whose_source_was_left_out_is_asked_whether_it_holds_for_the_town(home):
+    """She names the letter alone, or nothing, and tells of the storm all the same."""
+    number, _ = await looked_at(home)
+    find = {"about": [number], "sort": "weather", "from": "family"}
+    text = "A storm is coming on the day you go skiing."
+    said = await home.refused("bring", 4, text=text, **find)
+    assert "of what you were told for Potsdam" in said
+    assert "bring it again as it is" in said
+    assert home.row()["ending"] is None
+    assert (await home.call("bring", 5, text=text, **find))["status"] == "noted"  # it may rest on nothing of it
+
+
+async def test_nor_does_a_question_of_her_own_pass_by_it(home):
+    """Before the look is marked she asks in her own words, and nothing says what about."""
+    home.modules.install("owner", cls="query")
+    home.plan("skiing with the choir", "2027-01-02")
+    await home.begin()
+    await home.demo("Potsdam")
+    find = {"about": ["1"], "sort": "weather", "from": "family"}
+    said = await home.refused("bring", 2, text="A storm is coming on the day you go skiing.", **find)
+    assert "of what you were told for Potsdam" in said
+
+
+async def test_a_find_on_another_matter_is_not_asked_about_the_town(home):
+    _, other = await looked_at(home)
+    find = {"sort": "will not work", "from": "family"}
+    done = await home.call("bring", 4, about=[other], text="Your dinner and your skiing are close together.", **find)
+    assert done["status"] == "noted"
+
+
+async def test_the_town_is_there_so_nothing_is_asked(home):
+    number, _ = await looked_at(home)
+    text = "In Potsdam a storm is coming on the day you go skiing."
+    done = await home.call("bring", 4, about=[number], sort="weather", text=text, **{"from": "family"})
+    assert done["status"] == "noted"
+
+
 async def test_it_is_asked_for_only_once(home):
     """In another language a town may have a name of its own ("Wien", "Vienna"), which Core does not know."""
     home.plan(MUSEUM, "2027-01-02")
