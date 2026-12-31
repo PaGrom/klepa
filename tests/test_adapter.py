@@ -2160,6 +2160,42 @@ async def test_a_start_core_reads_late_wakes_no_run_the_plugin_gave_up(channel):
     assert turn["outcome"] == "pass"
 
 
+async def test_a_missed_start_of_an_earlier_attempt_ends_no_later_one(channel):
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await adapter.send("prompt_built", run_id="run-1", attempt=2, **CHANNEL_IDS)
+    _, turn = await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS, answers="10")
+    assert turn["outcome"] == "pass"
+    await adapter.send("start_missed", run_id="run-1", attempt=1, **CHANNEL_IDS, answers="10")
+    assert run_row(conn, "run-1")["ended_at"] is None
+
+
+async def test_a_missed_start_with_no_message_to_open_is_in_the_log(channel):
+    _, adapter, conn, _ = channel
+    await adapter.send("start_missed", run_id="run-1", **CHANNEL_IDS, answers="10")
+    data = conn.execute("SELECT data FROM event_log WHERE kind = 'start_missed'").fetchone()[0]
+    assert json.loads(data)["open"] is False
+
+
+async def test_a_message_left_to_openclaws_run_comes_with_the_text_of_a_missed_start(channel):
+    """The plugin may need it before its first heartbeat was answered."""
+    adapter_server, adapter, _, _ = channel
+
+    class Intake:
+        handled = False
+
+        async def dispatch(self, facts):
+            return self.handled
+
+        def secret_taken(self, facts):
+            return False
+
+    adapter_server.intake = Intake()
+    assert (await adapter.dispatch(MEMBER, 10))[1]["spooled_text"] == adapter_server.locale.text("spooled")
+    Intake.handled = True
+    assert "spooled_text" not in (await adapter.dispatch(MEMBER, 11))[1]
+
+
 @pytest.mark.parametrize("why", ["answered", "another run has it", "another chat", "no message named", "a job"])
 async def test_a_missed_start_takes_no_message_that_is_not_its_own_to_open(channel, why):
     adapter_server, adapter, conn, journal = channel

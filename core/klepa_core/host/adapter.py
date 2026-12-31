@@ -523,7 +523,8 @@ class AdapterServer:
         handled = await self.intake.dispatch(message)
         if handled and self.intake.secret_taken(message):
             return {"handled": True, "secret": True}  # #635: the plugin clears it from OpenClaw's own message cache
-        return {"handled": handled}
+        # what the plugin says should Core miss the start of its turn (#1262)
+        return {"handled": True} if handled else {"handled": False, "spooled_text": self.locale.text("spooled")}
 
     def _press(self, boot_id: str, message: dict[str, Any]) -> Any:
         """A press of Core's button, which the plugin claimed from OpenClaw (1b-3)."""
@@ -1230,6 +1231,9 @@ class AdapterServer:
         run_id = message.get("run_id")
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id) or run_id.startswith(JOB_PREFIX):
             return {"ok": True}
+        attempt = message.get("attempt")
+        if isinstance(attempt, int) and attempt < self._attempts.get(run_id, 0):
+            return {"ok": True}  # read late: the run is on with a later attempt
         self._missed[run_id] = None
         while len(self._missed) > INTERNAL_KEEP:
             self._missed.pop(next(iter(self._missed)))
@@ -1237,10 +1241,10 @@ class AdapterServer:
             kept.pop(run_id, None)
         chat_id, sender_id = self._member(message.get("chat_id")), self._member(message.get("sender_id"))
         session, answers = message.get("session_key"), as_id(message.get("answers"))
-        if self.turns.missed(run_id, boot_id, chat_id, sender_id, session, answers=answers):
-            if not run_id.endswith(AGAIN):
-                self.turns.once_more(run_id)
-            self.events.log("start_missed", {"chat_id": chat_id})
+        opened = self.turns.missed(run_id, boot_id, chat_id, sender_id, session, answers=answers)
+        if opened and not run_id.endswith(AGAIN):
+            self.turns.once_more(run_id)
+        self.events.log("start_missed", {"chat_id": chat_id, "open": opened})
         return {"ok": True}
 
     def _spool_mends(self, message: dict[str, Any], turn: Turn, chat_id: int | None) -> bool:

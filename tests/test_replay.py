@@ -1963,3 +1963,23 @@ async def test_a_message_whose_start_core_missed_is_replayed_once(stand):
         await stand.replay.tick()
         stand.later(60)
     assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row}"]
+
+
+@pytest.mark.parametrize("told", ["never", "before", "after"])
+async def test_a_message_core_took_and_the_spool_brings_too_is_replayed_once(stand, told):
+    """#1262: the plugin keeps it there as well, as its word may be lost with the gateway."""
+    row = await stand.message()
+    word = lambda: stand.turns.missed("run-1", BOOT, MEMBER, MEMBER, SESSION, answers=10)  # noqa: E731
+    if told == "before":
+        word()
+    (stand.spool / f"{MEMBER}-10.json").write_text(json.dumps(facts()))
+    for number in range(4):
+        await stand.replay.drain()
+        await stand.replay.tick()
+        if told == "after" and number == 0:
+            word()
+        stand.later(SPOOL_GRACE_SECONDS + 1)
+    assert list(stand.spool.glob("*.json")) == []
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row}"]
+    assert stand.calls[0]["message"].endswith("hello")
+    assert stand.conn.execute("SELECT COUNT(*) FROM host_message").fetchone()[0] == 1

@@ -2485,8 +2485,11 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   `turn_start` in time, for its event loop stood still or the Mac was busy. The plugin waits 12 s for these two, longer
   than for its other messages, as OpenClaw gives each of the two hooks 15 s. Then it refuses the run: nothing goes to
   the model without Core's instruction. It shows the same `spooled_text` and sends `start_missed` with the message the
-  run was of, again every 2 s until Core has it. Core writes the run down as an ended one of that message, so the
-  replay below answers it, a few seconds later. Core never guesses the message: one the plugin does not name is left
+  run was of, again every 2 s until Core has it, for ten minutes. Core writes the run down as an ended one of that
+  message, so the replay below answers it, a few seconds later. The plugin also writes the message to the spool, as
+  above: its word lives in memory alone, and at an upgrade Core stops and then the gateway restarts. Core has the
+  message already, so the entry makes no second row, and the answer comes once whichever way Core hears first. Of
+  texts OpenClaw joined into one run, the plugin names the one the prompt ends with. Core never guesses the message: one the plugin does not name is left
   alone, and the plugin promises nothing for it. A `turn_start` Core reads late is refused with no word. When the run
   was a replay itself, the person reads nothing new, and Core makes its second one (`replay-<row>-again`); after that
   one there is no third, and the ledger tells the person. A background job's run is not told of this way.
@@ -2715,7 +2718,8 @@ sequenceDiagram
     G->>P: before_prompt_build, before_agent_run (run X)
     P--xC: prompt_built or turn_start: no answer in 12 s
     P-->>G: block, with Core's last spooled_text
-    loop every 2 s, until Core has it
+    P->>P: the message to data/spool too, should the gateway restart
+    loop every 2 s, until Core has it (ten minutes)
         P->>C: start_missed (run X, message)
     end
     C->>C: run X of row R, ended
