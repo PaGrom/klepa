@@ -1201,9 +1201,9 @@ function noteDispatched(sessionKey: unknown, id: unknown, content: unknown): voi
 const TAKEN = Symbol.for("klepa-adapter.taken");
 
 /** #1262: the messages Core took at their dispatch and left to a run of OpenClaw's, by "<session> <message id>": what
- * the dispatch said of each. */
-function takenMessages(): Map<string, Record<string, Json | undefined>> {
-  const store = globalThis as unknown as Record<symbol, Map<string, Record<string, Json | undefined>> | undefined>;
+ * the dispatch said of each, until its run starts; nothing of one with a file, which Core looked at already. */
+function takenMessages(): Map<string, Record<string, Json | undefined> | undefined> {
+  const store = globalThis as unknown as Record<symbol, Map<string, Record<string, Json | undefined> | undefined> | undefined>;
   store[TAKEN] ??= new Map();
   return store[TAKEN];
 }
@@ -3162,7 +3162,8 @@ export function hookHandlers(
         if (answer.secret === true) await memory.forget(facts.chat_id, facts.message_id, facts.text);
         if (answer.handled !== true) {
           noteDispatched(facts.session_key, facts.message_id, facts.text);
-          keepLast(takenMessages(), `${facts.session_key} ${facts.message_id}`, facts);
+          const whole = facts.media === true || files ? undefined : facts;
+          keepLast(takenMessages(), `${facts.session_key} ${facts.message_id}`, whole);
           setSpooledText(answer.spooled_text); // the first turn of a gateway may come before its first heartbeat's answer
           return undefined;
         }
@@ -3214,18 +3215,20 @@ export function hookHandlers(
       const answers = resumed || run === undefined ? undefined : takeDispatched(run, session, event?.prompt);
       const spooled = resumed ? [] : takeSpooled(session, answers, run?.startsWith(REPLAY_PREFIX) !== true); // a replay takes none
       const replayed = run?.startsWith(REPLAY_PREFIX) === true;
-      const taken = replayed || answers === undefined ? undefined : takenMessages().get(`${session} ${answers}`);
+      const key = `${session} ${answers}`;
+      const taken = !replayed && answers !== undefined && takenMessages().has(key);
       // a message Core replays, from the spool or as it took it, is answered: the person reads that, not "try again"
       // (#297, #1262)
-      const unreachable = ((spooled.length > 0 || taken !== undefined) && failureStore()[SPOOLED_TEXT]) || UNREACHABLE;
+      const unreachable = ((spooled.length > 0 || taken) && failureStore()[SPOOLED_TEXT]) || UNREACHABLE;
       // #1262: Core did not answer, so the run stops here. Core hears of which message it was, once it answers again,
       // and its replay answers that one. Not waited for: the person reads their line now. The spool keeps the message
       // too, for a gateway that restarts before Core heard (an upgrade): however it comes, it is one row, answered once
       const missed = () => {
-        if (run === undefined || !(replayed || taken !== undefined)) return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
+        if (run === undefined || !(replayed || taken)) return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
         const attempt = runAttempts().get(run); // a later one of the run is another matter
         try {
-          if (taken !== undefined) spool.write(taken);
+          const said = taken ? takenMessages().get(key) : undefined;
+          if (said !== undefined) spool.write(said);
         } catch (error) {
           warn(`spool: ${why(error)}`);
         }
@@ -3269,6 +3272,7 @@ export function hookHandlers(
         if (answer.outcome === "pass") {
           remember(passedRuns(), facts.run_id);
           heldRuns().delete(facts.run_id);
+          if (taken) takenMessages().set(key, undefined); // Core has the run by now, and the text
           approvals.begin(facts.run_id, chatOf(ctx));
           const target = answer.reply_to;
           const targets = replyTargets();

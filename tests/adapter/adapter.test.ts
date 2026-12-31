@@ -4203,6 +4203,30 @@ test("Core's own replay whose start it missed says nothing to the person, and Co
   }
 });
 
+test("a text goes to the spool for its first start alone, and a message with a file never does", async () => {
+  let away = false;
+  const stand = missing((message) => {
+    if (message.type === "dispatch") return { handled: false, spooled_text: "SAVED, answer soon" };
+    if (away && message.type !== "start_missed") return undefined;
+    return message.type === "turn_start" ? { outcome: "pass" } : { ok: true, instruction: "I", tools_allow: [] };
+  });
+  try {
+    await stand.say("6206");
+    assert.equal((await stand.start("twice-1", "text 6206")).outcome, "pass");
+    away = true; // another attempt of the run: Core has the text and the run, and the plugin keeps no text of it
+    assert.equal((await stand.start("twice-1", "text 6206")).message, "SAVED, answer soon");
+    stand.hooks.message_received({ messageId: "6207", media: [{ path: "/in/a.xyz" }] }, { conversationId: "222222" });
+    away = false;
+    await stand.say("6207");
+    away = true;
+    assert.equal((await stand.start("file-1", "text 6207")).message, "SAVED, answer soon");
+    assert.deepEqual(stand.told().map((message) => message.answers), ["6206", "6207"]);
+    assert.deepEqual(stand.spooled(), []);
+  } finally {
+    stand.cleanup();
+  }
+});
+
 test("a background job's or a resumed run's missed start is told as before", async () => {
   const stand = missing((message) => (message.type === "start_missed" ? { ok: true } : message.type === "dispatch" ? { handled: false } : undefined));
   try {

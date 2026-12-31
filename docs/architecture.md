@@ -2487,7 +2487,7 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   the model without Core's instruction. It shows the same `spooled_text` and sends `start_missed` with the message the
   run was of, again every 2 s until Core has it, for ten minutes. Core writes the run down as an ended one of that
   message, so the replay below answers it, a few seconds later. The plugin also writes the message to the spool, as
-  above: its word lives in memory alone, and at an upgrade Core stops and then the gateway restarts. Core has the
+  above, unless a file is with it: its word lives in memory alone, and at an upgrade Core stops and then the gateway restarts. Core has the
   message already, so the entry makes no second row, and the answer comes once whichever way Core hears first. Of
   texts OpenClaw joined into one run, the plugin names the one the prompt ends with. Core never guesses the message: one the plugin does not name is left
   alone, and the plugin promises nothing for it. A `turn_start` Core reads late is refused with no word. When the run
