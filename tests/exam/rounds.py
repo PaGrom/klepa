@@ -48,7 +48,8 @@ EXTRA = '\n[reader]\nday_notes = ["first", "second"]\n\n[web_search]\npeople = [
 @dataclass(frozen=True)
 class Guard:
     """How far a run may use the account, whose limits may be the family's too. `most` by day, `at_night` within
-    `night`; `wait`: it waits for room, or for its `hours`, instead of ending."""
+    `night`; `most_week`: of the week's window, instead; `wait`: it waits for room, or for its `hours`, instead of
+    ending."""
 
     most: float | None = 60.0
     at_night: float | None = None
@@ -56,6 +57,7 @@ class Guard:
     hours: str | None = None
     wait: bool = False
     plays: int | None = None  # and it ends after so many
+    most_week: float | None = None
 
     def limit(self, now: datetime) -> float | None:
         return self.at_night if self.at_night is not None and in_hours(self.night, now) else self.most
@@ -64,7 +66,11 @@ class Guard:
         """A play may take a point or two itself, and the first of a language more."""
         if not in_hours(self.hours, now):
             raise Stopped(f"runs go at {self.hours} only")
-        may_go_on(used, self.limit(now), dict.fromkeys(used, A_PLAY))
+        week = {label: share for label, share in used.items() if label.lower() == "week" and self.most_week is not None}
+        if week:
+            may_go_on(week, self.most_week, dict.fromkeys(week, A_PLAY))
+        may_go_on({label: share for label, share in used.items() if label not in week}, self.limit(now),
+                  dict.fromkeys(used, A_PLAY))  # fmt: skip
 
 
 @dataclass(frozen=True)

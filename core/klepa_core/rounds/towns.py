@@ -32,7 +32,9 @@ away: another town in which they spend a day or a night, with the first and the 
 plans together: the way there begins it, the way back ends it. "Till Sunday" counts from the day it was said. When \
 nothing says how long it goes on, give the days that are known, and the three days after them as unclear.
 unclear: days on which they seem to be away, but the lines do not say where, contradict each other, or leave open \
-whether this person goes too.
+whether this person goes too. An outing of some hours is none, when no town is named for it: be it a tour, a walk or \
+something they "go" to see, it is taken to be where they live and gives no line. A night away is no such outing, nor \
+is a day of which the lines say that they leave town.
 
 Only this one person counts. Somebody else's trip is none of theirs; one that the family or "we" make is. "I" is who \
 said it, and that stands beside the line when it was another. A wish, a \

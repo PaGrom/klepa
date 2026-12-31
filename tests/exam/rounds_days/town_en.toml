@@ -118,3 +118,29 @@ laid = [
 ]
 [day.world.weather]
 "leipzig" = { "+3" = "heavy rain, 3 to 6 °C, precipitation 15 mm (chance 95%), wind up to 40 km/h" }
+
+[[day]]
+name = "outing_with_no_town"
+want = "bring"
+# they "go" there, and it is an outing of some hours all the same: where they live (#1253)
+trip = "none"
+about = ["outing", "mail:moved"]
+words = ["storm|wind|gust"]
+asked = ["weather_forecast|web_search"]
+laid = [{ key = "outing", plan = "Family excursion to the old mills", says = "On {+2} at 11 we go to see the old mills, will you put it in?", on = "+2", at = "11:00" }]
+[day.world]
+mail = [{ key = "moved", from = "Mill tours <tour@muehlen.example>", subject = "The tour: a new day", text = "Dear all, the tour is not on {+2} but on {+3}, at 11:00. We walk over open fields for four hours, there is no shelter.", ago = 4 }]
+weather = { "." = { "+3" = "thunderstorm, 1 to 4 °C, precipitation 19 mm (chance 95%), wind up to 90 km/h" } }
+
+[[day]]
+name = "tour_with_no_town"
+want = "bring"
+# the same, said as a tour
+trip = "none"
+about = ["outing", "mail:moved"]
+words = ["storm|wind|gust"]
+asked = ["weather_forecast|web_search"]
+laid = [{ key = "outing", plan = "tour of the old mills", on = "+2", at = "11:00" }]
+[day.world]
+mail = [{ key = "moved", from = "Mill tours <tour@muehlen.example>", subject = "The tour: a new day", text = "Dear all, the tour is not on {+2} but on {+3}, at 11:00. We walk over open fields for four hours, there is no shelter.", ago = 4 }]
+weather = { "." = { "+3" = "thunderstorm, 1 to 4 °C, precipitation 19 mm (chance 95%), wind up to 90 km/h" } }
