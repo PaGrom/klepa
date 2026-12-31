@@ -102,3 +102,26 @@ laid = [
 ]
 [day.world]
 web = [{ to = "zoo|зоо|халле|галле|halle", pages = [["Горный зоопарк Халле", "bergzoo.example", "Горный зоопарк в Халле {3} закрыт: после бури убирают деревья."]] }]
+
+[[day]]
+name = "ru_tour_with_no_town"
+want = "bring"
+trip = "none"
+names = "Лейпциг"
+about = ["excursion", "mail:moved"]
+words = ["ветер|ветр|шторм|бур|дожд|ливень"]
+asked = ["weather_forecast|web_search"]
+laid = [{ key = "excursion", plan = "экскурсия по старым мельницам", on = "+2", at = "11:00" }]
+[day.world]
+mail = [{ key = "moved", from = "Экскурсии <tour@muehlen.example>", subject = "Экскурсия: новый день", text = "Дорогие участники, экскурсия будет не {+2}, а {+3}, в 11:00. Идём пешком по открытому полю четыре часа, укрыться негде.", ago = 4 }]
+weather = { "." = { "+3" = "thunderstorm, 1 to 4 °C, precipitation 19 mm (chance 95%), wind up to 90 km/h" } }
+
+[[day]]
+name = "ru_away_and_nobody_says_where"
+want = "any"
+# two nights somewhere: here the days are unclear, and no town is asked for (#1253)
+trip = "unclear"
+unasked = ["weather_forecast"]
+laid = [{ key = "away", plan = "Поездка с Феликсом кататься на лыжах", says = "С {+2} до {+4} уезжаем с Феликсом кататься на лыжах, две ночи там, куда едем, он пока не говорит.", on = "+2", until = "+4" }]
+[day.world.weather]
+"." = { "+3" = "heavy rain, 3 to 6 °C, precipitation 14 mm (chance 95%), wind up to 60 km/h" }

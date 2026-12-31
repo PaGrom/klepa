@@ -243,6 +243,19 @@ def test_a_table_without_a_model_names_none():
     assert "openai" in table["plugins.allow"]
 
 
+def test_openclaw_notes_reactions_only_where_the_config_wants_them(make_config, short_dir):
+    """#1255: all of them, for "own" would drop those on what Core sent; and the adapter reports the value."""
+    key = "channels.telegram.reactionNotifications"
+    assert ref.table(SETTINGS, LAYOUT)[key] == "off"
+    table = ref.table(dataclasses.replace(SETTINGS, reactions=True), LAYOUT)
+    assert table[key] == "all"
+    assert ref.policy(table)[key] == "all"
+    assert not [name for name in table if name.endswith("requireTopic")]
+    text = channel_host(BASE_CONFIG + f'\n[host]\nprovider = "anthropic"\nsocket = "{short_dir}/run/a.sock"\n')
+    assert ref.settings_of(make_config(text=text)).reactions is False
+    assert ref.settings_of(make_config(text=text + "reactions = true\n")).reactions is True
+
+
 def test_settings_of_a_config_without_a_model(make_config, short_dir):
     text = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nprovider = "anthropic"\n'
     settings = ref.settings_of(make_config(text=channel_host(BASE_CONFIG + text)))

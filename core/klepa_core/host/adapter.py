@@ -6,9 +6,10 @@ echoes the pair. Order guards against confusion, not attacks: the signature and 
 security (spec 4.5).
 
 Messages: `heartbeat` every 5 s; `dispatch` from before_dispatch, `press` from a button, `spooled` for what Core
-missed; `prompt_built` from before_prompt_build; `turn_start` from before_agent_run; `turn_reply`, `turn_end` and
-`turn_sent` for how the turn went; `send_cancelled` for a text the plugin kept from leaving; `web_search` before a
-query leaves (#63); `memory_search` before a search of a member's notes (#627).
+missed; `prompt_built` from before_prompt_build; `turn_start` from before_agent_run, and `start_missed` for a run the
+plugin refused as Core did not answer in time (#1262); `turn_reply`, `turn_end` and `turn_sent` for how the turn
+went; `send_cancelled` for a text the plugin kept from leaving; `web_search` before a query leaves (#63);
+`memory_search` before a search of a member's notes (#627).
 """
 
 from __future__ import annotations
@@ -89,6 +90,7 @@ from .websearch import REASONS, WEB_SEARCH, WebSearches
 
 if TYPE_CHECKING:
     from ..modules.hub import ModuleHub
+    from .reactions import Reactions
 
 SIGNATURE_HEADER = "X-Klepa-Signature"
 MAX_MESSAGE_BYTES = 64 * 1024
@@ -271,6 +273,8 @@ class AdapterServer:
         self.intake: Any = None  # the message OpenClaw read enters Core here (host/intake.py)
         self.replay: Any = None  # a message Core did not take comes back here (host/replay.py)
         self.recent: Any = None  # 1b-6: what Klepa itself sent the person lately (host/recent.py)
+        self.reactions: Reactions | None = None  # #1255: what members' reactions say; None: nobody's are read
+        self._reactions_told = False  # the owner knows that OpenClaw no longer hands them over
         # #494 part C: a member agent's memory part of its turns' prompt (host/memorypart.py), by agent id
         self.memory_part: Callable[[str], str] | None = None
         # #627: after a restore, a member's notes that may still hold what was to be forgotten
@@ -297,6 +301,7 @@ class AdapterServer:
         self._admitted: dict[str, None] = {}  # the runs this Core let through to the model, the newest INTERNAL_KEEP
         self._tabs_since: float | None = None  # a tab is not bound since then (#718), and whether the owner was told
         self._tabs_told = False
+        self._missed: dict[str, None] = {}  # and those the plugin refused, for this Core did not answer (#1262)
         self._between: dict[str, tuple[float, dict[str, Any]]] = {}  # a failed attempt's end: when, and the message
         self._job_failures: dict[str, str] = {}  # how a job's last attempt that ended failed, until the job is over
         self._attempts: dict[str, int] = {}  # the latest attempt of each run, as the plugin counts them
@@ -366,12 +371,14 @@ class AdapterServer:
             "dispatch": self._dispatch,
             "prompt_built": self._prompt_built,
             "turn_start": self._turn_start,
+            "start_missed": self._start_missed,
             "turn_reply": self._turn_reply,
             "turn_refused": self._turn_refused,
             "turn_end": self._turn_end,
             "turn_sent": self._turn_sent,
             "spooled": self._spooled,
             "press": self._press,
+            "reactions": self._reactions,
             "send_cancelled": self._send_cancelled,
             WEB_SEARCH: self._web_search,
             "web_found": self._web_found,
@@ -485,6 +492,7 @@ class AdapterServer:
     def _heartbeat(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         problems = self.supervisor.on_heartbeat(boot_id, message)
         self._tabs(message.get("tabs"))
+        self._no_reactions(message.get("reactions"))
         answer: dict[str, Any] = {"ok": not problems, "problems": problems}
         table = self.masks.table() if self.masks is not None else None
         if table is not None:  # 1b-6: what the plugin masks in every model request; none yet: turns wait
@@ -492,7 +500,29 @@ class AdapterServer:
         # #297: what the plugin says itself, with Core down, of a message it spooled
         answer["spooled_text"] = self.locale.text("spooled")
         answer["tabs"] = self.turns.tabs()  # #718: Klepa's tab and the chat itself are one conversation
+        if self.reactions is not None:  # #1255: where OpenClaw keeps those the plugin is to take out
+            answer["reactions"] = [self.turns.agents.person_key(chat) for chat in self.reactions.members]
         return answer
+
+    def _no_reactions(self, problem: object) -> None:
+        """#1255: the plugin cannot take them out of OpenClaw. The owner hears once; all else goes on."""
+        if self.reactions is None or not isinstance(problem, str) or self._reactions_told:
+            return
+        self._reactions_told = True
+        self.events.log("reactions_unseen", {"reason": problem[:200]})
+        if self.alerts is not None:
+            self.alerts.raise_("reactions_unseen")
+
+    def _reactions(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """#1255: what the plugin found in OpenClaw's queues. ok: Core has seen them, and they leave the queue."""
+        found = message.get("found")
+        if self.reactions is None or not isinstance(found, list):
+            return {"ok": True}
+        for one in found:
+            if isinstance(one, dict):
+                chat, about, user = (as_id(one.get(name)) for name in ("chat", "message", "user"))
+                self.events.log("reaction", {"what": self.reactions.take(chat, about, user, one.get("emoji"))})
+        return {"ok": True}
 
     def _tabs(self, problem: object) -> None:
         """#718: the plugin could not bind a tab to its chat's session. For a moment at a start or a stop of the channel
@@ -520,7 +550,8 @@ class AdapterServer:
         handled = await self.intake.dispatch(message)
         if handled and self.intake.secret_taken(message):
             return {"handled": True, "secret": True}  # #635: the plugin clears it from OpenClaw's own message cache
-        return {"handled": handled}
+        # what the plugin says should Core miss the start of its turn (#1262)
+        return {"handled": True} if handled else {"handled": False, "spooled_text": self.locale.text("spooled")}
 
     def _press(self, boot_id: str, message: dict[str, Any]) -> Any:
         """A press of Core's button, which the plugin claimed from OpenClaw (1b-3)."""
@@ -561,6 +592,7 @@ class AdapterServer:
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": False}
         self._search_runs.pop(run_id, None)
+        self._missed.pop(run_id, None)
         self._between.pop(run_id, None)  # the run goes on with another attempt
         attempt = message.get("attempt")
         if isinstance(attempt, int):
@@ -948,6 +980,8 @@ class AdapterServer:
             self._closed(run_id, "replied")  # also one the gateway sent after its restart: its report may have died
             asked = self.turns.asked(run_id)
             sent = as_id(message.get("message_id"))
+            if asked is not None and self.reactions is not None:
+                self.reactions.answered(*asked, sent, message.get("length"), in_parts=message.get("in_parts") is True)
             if asked is not None and self.answered_by is not None:  # 1b-8 (#350): the quick answers, on its last part
                 self.answered_by(*asked, run_id, sent, message.get("in_parts") is True)
             if asked is not None and self.answer_sent is not None:  # #541: Core's lines
@@ -1161,6 +1195,8 @@ class AdapterServer:
             run = self._kind(run_id, message)
             if run in INTERNAL_KINDS:
                 return self._internal_start(run_id, run, message)
+            if run_id in self._missed:  # read late: the plugin has refused the run by now (#1262)
+                return {"outcome": "block", "message": "", "internal": True}
         if message.get("resumed") is True:
             # OpenClaw goes on with a turn a gateway's death cut, in a run that names neither person nor chat, with a
             # prompt of its own. Core's replay answers the cut message, once (a cut replay's is told lost, as it had
@@ -1216,6 +1252,29 @@ class AdapterServer:
             if chat_id is not None and self.alerts is not None:  # #334: the text says the owner knows
                 self.alerts.raise_("host_turn_refused", reason=turn.reason)
         return {"outcome": "block", "message": text}
+
+    def _start_missed(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """#1262: the plugin refused a run of a person's message, for Core did not answer at its start, and told the
+        person that the answer comes. It does by the replay, once the run is an ended one of its message. A replay of
+        Core's own is made once more, never a third time; the ledger tells of a message that had both."""
+        run_id = message.get("run_id")
+        if not isinstance(run_id, str) or not _RUN_ID.match(run_id) or run_id.startswith(JOB_PREFIX):
+            return {"ok": True}
+        attempt = message.get("attempt")
+        if isinstance(attempt, int) and attempt < self._attempts.get(run_id, 0):
+            return {"ok": True}  # read late: the run is on with a later attempt
+        self._missed[run_id] = None
+        while len(self._missed) > INTERNAL_KEEP:
+            self._missed.pop(next(iter(self._missed)))
+        for kept in (self._admitted, self._between, self._search_runs):
+            kept.pop(run_id, None)
+        chat_id, sender_id = self._member(message.get("chat_id")), self._member(message.get("sender_id"))
+        session, answers = message.get("session_key"), as_id(message.get("answers"))
+        opened = self.turns.missed(run_id, boot_id, chat_id, sender_id, session, answers=answers)
+        if opened and not run_id.endswith(AGAIN):
+            self.turns.once_more(run_id)
+        self.events.log("start_missed", {"chat_id": chat_id, "open": opened})
+        return {"ok": True}
 
     def _spool_mends(self, message: dict[str, Any], turn: Turn, chat_id: int | None) -> bool:
         """Whether the replay will answer the refused turn's message: the plugin spooled messages of its session, and

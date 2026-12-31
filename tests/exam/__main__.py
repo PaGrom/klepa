@@ -52,6 +52,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--most-used", default="50", help="stop at this share of the plan's limits, in percent, or any")
     parser.add_argument("--hours", default="01:00-06:00", help="when it may run, by this Mac's clock, or any")
     parser.add_argument("--at-night", type=float, help="rounds: this share instead, from 00:00 to 07:00")
+    parser.add_argument("--most-week", type=float, help="rounds: this share of the week's limit instead")
     parser.add_argument("--wait", action="store_true", help="rounds: wait for room, within the hours")
     parser.add_argument("--group", action="append", help="rounds: only the days of this group, or with this tag")
     parser.add_argument("--aside", action="store_true", help="rounds: the days that were kept to the end too")
@@ -148,8 +149,9 @@ async def _looks(args: argparse.Namespace, home: Home) -> bool:
         kept.drop([day.name for day in some])
     most, hours = (None if given == "any" else given for given in (args.most_used, args.hours))
     guard = rounds.Guard(
-        None if most is None else float(most), args.at_night, hours=hours, wait=args.wait, plays=args.plays
-    )
+        None if most is None else float(most), args.at_night, hours=hours, wait=args.wait, plays=args.plays,
+        most_week=args.most_week,
+    )  # fmt: skip
     path, web = place(home.root / "reports"), rounds_world.Web()
     await web.start()
     try:

@@ -63,7 +63,7 @@ FILES_NOTE = (
 )
 
 
-def _text(payload: str) -> str:
+def text_of(payload: str) -> str:
     try:
         data = json.loads(payload)
     except ValueError:
@@ -120,6 +120,7 @@ class Recent:
         self.conn = conn
         self.timezone = timezone
         self.clock = clock
+        self.reactions: Callable[[int, str], str] | None = None  # #1255: theirs on her answers (host/reactions.py)
 
     def block(self, telegram_id: int | None) -> str:
         if telegram_id is None:
@@ -189,7 +190,7 @@ class Recent:
         for key, payload, created_at in rows:
             if len(started) == KEEP:
                 break
-            if str(key).split(":", 1)[0] not in STARTED or not (text := _text(payload)):
+            if str(key).split(":", 1)[0] not in STARTED or not (text := text_of(payload)):
                 continue
             # what was forgotten since, or is kept from them since, is not said again from here (#1142)
             left = left_of(self.conn, person, str(key), text, str(created_at), self.clock())
@@ -208,7 +209,8 @@ class Recent:
             ).fetchone()
             pressed = "" if press is None else f" (pressed: {_pressed(str(press[0]))})"
             lines.append(f"- {at}: {text}{pressed}\n")
-        if not lines:
+        reacted = "" if self.reactions is None else self.reactions(telegram_id, person)
+        if not lines and not reacted:
             return ""
         heading = f"\n## What Klepa itself sent {name} lately\n"
-        return heading + NOTE + "".join(lines)
+        return heading + (NOTE + "".join(lines) if lines else "") + reacted

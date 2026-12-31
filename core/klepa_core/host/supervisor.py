@@ -351,6 +351,8 @@ class Supervisor:
         self.on_hold = on_hold
         # OpenClaw has the family bot's token only while the gate stands (host/channel.py)
         self.channel = channel
+        # #1264: after a restore the people's talks begin anew first. Set by the app
+        self.channel_waits: Callable[[], bool] = lambda: False
         self._channel_checked = float("-inf")
         self._quiet_checked = float("-inf")  # when Core last looked for a gateway behind a closed, unquiet gate
         # The gate's probes are agent RPC runs (deliver: false) on sessions of their own, new for every probe; the
@@ -786,9 +788,10 @@ class Supervisor:
         """The channel is open exactly while the plugin's heartbeat is fresh and the gateway is RUNNING, or paused by
         the owner: paused, Core answers the family itself and turns stay blocked, and in one-bot mode Resume comes
         through the channel (1b-3). It closes within a tick of the heartbeat going stale, long before HOLD; a stop
-        OpenClaw does not confirm stops the gateway itself."""
+        OpenClaw does not confirm stops the gateway itself. While `channel_waits` it stays closed, unless paused."""
         channel = self.channel
-        wanted = self.heartbeat_fresh() and (self.state is GatewayState.RUNNING or self.paused)
+        running = self.state is GatewayState.RUNNING and not self.channel_waits()
+        wanted = self.heartbeat_fresh() and (running or self.paused)
         now = self.mono()
         if not channel.is_open and not channel.quiet:
             await self._settle_quiet(now)

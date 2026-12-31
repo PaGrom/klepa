@@ -83,6 +83,7 @@ class HostConfig:
     provider: Literal["anthropic", "openai"] = "anthropic"  # whose model: Anthropic's API, or a ChatGPT account
     model: str | None = None  # none until the person picks one: Core then starts no gateway
     runtime_dir: Path = program_root(None) / "openclaw"  # Node, OpenClaw and the adapter: program files, not data
+    reactions: bool = False  # #1255: a member's reactions to Klepa's messages are seen, once each was told so
 
 
 @dataclass(frozen=True)
@@ -381,6 +382,8 @@ def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | 
         )
     if not isinstance(raw.get("channel_preview", False), bool):  # an old key: read, and not used
         raise ConfigError("host.channel_preview must be true or false")
+    if not isinstance(raw.get("reactions", False), bool):
+        raise ConfigError("host.reactions must be true or false")
     return HostConfig(
         proxy_port=proxy_port,
         egress_allow=egress_allow,
@@ -389,6 +392,7 @@ def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | 
         provider=provider,
         model=model,
         runtime_dir=runtime_dir,
+        reactions=raw.get("reactions", False),
     )
 
 

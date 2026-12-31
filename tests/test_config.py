@@ -559,7 +559,12 @@ def test_channel_mode_takes_one_bot(make_config):  # 1b-3: the System tab's upda
 
 
 @pytest.mark.parametrize(
-    ("line", "message"), [('mode = "webhook"', r"host\.mode"), ('channel_preview = "yes"', "true or false")]
+    ("line", "message"),
+    [
+        ('mode = "webhook"', r"host\.mode"),
+        ('channel_preview = "yes"', "true or false"),
+        ('mode = "channel"\nreactions = "yes"', r"host\.reactions"),
+    ],
 )
 def test_bad_mode_settings_are_refused(make_config, line, message):
     with pytest.raises(ConfigError, match=message):

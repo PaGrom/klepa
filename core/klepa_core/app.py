@@ -61,6 +61,8 @@ from .host.peek import ServicePeek
 from .host.peers import Peers
 from .host.pictures import Pictures
 from .host.queue import BURST_SECONDS, MODEL_PROBE_TEXT, PROBE_TEXT, HostQueue
+from .host.reactions import Reactions
+from .host.reactions import forget_old as forget_old_reactions
 from .host.reader import Reader
 from .host.recent import Recent
 from .host.repair import Repairs
@@ -747,6 +749,18 @@ def _host(
     adapter.knowledge = knowledge  # each person's habits after Core's instruction (stage 3a)
     # 1b-6: Core's own lines reach a person past OpenClaw, so its turns are told of them
     adapter.recent = Recent(conn, ZoneInfo(cfg.timezone))
+    if cfg.host.reactions:  # #1255
+        people = {member.telegram_id: member.person_id for member in cfg.members}
+        reactions = Reactions(conn, tools.messages, people, events, ZoneInfo(cfg.timezone))
+        reactions.journal = knowledge.journal
+        reactions.notice = lambda chat, key: outbox.enqueue_text(
+            key,
+            chat,
+            cfg.locale.text("reactions_notice"),
+            not_before=after_quiet(time.time(), cfg.quiet_hours, ZoneInfo(cfg.timezone)),
+        )
+        adapter.reactions = tools.reactions = reactions
+        adapter.recent.reactions = reactions.part
     # #494 part C: each member's own memory after Core's instruction
     adapter.memory_part = lambda agent: memorypart.memory_part(
         reference.agent_workspace(layout, agent), notes_off=forgetting.notes_off(agent)
@@ -1751,6 +1765,7 @@ def _restore_forget(
         return forget.pending() or (chat is not None and (reset.holds(chat) or repairs.repairing(chat)))
 
     host.queue.held = held
+    host.supervisor.channel_waits = forget.before_channel
     assert host.tools.forgetting is not None
     host.tools.forgetting.held = forget.pending  # what was to be forgotten is looked for once the talks begin anew
     return forget
@@ -1818,6 +1833,7 @@ async def _voice_retention(cfg: Config, store: EvidenceStore, alerts: Alerts, da
     link.forget_old(store.conn, now=time.time())
     forget_old_looks(store.conn, now=time.time())
     rounds_store.forget_old(store.conn, time.time())
+    forget_old_reactions(store.conn, time.time())
     WebSearches(store.conn, events, zone=ZoneInfo(cfg.timezone)).forget_old()
     removed = await retention.remove_expired(
         store.conn, incoming_dir=store.incoming_dir, documents=store.documents, key=store.key,
@@ -2111,6 +2127,9 @@ async def run_service(
                 scheduler.jobs.append(DailyJob("periods", periods.ENSURE_AT, keeper.daily))
                 scheduler.jobs.append(DailyJob("bill_nudges", NUDGE_AT, nudges.on_day))  # after the week's, at 09:00
                 if host is not None:
+                    if host.tools.reactions is not None:  # #1255: at the start, and each evening who still knows not
+                        host.tools.reactions.tell()
+                        scheduler.jobs.append(DailyJob("reactions_notice", NOTICE_AT, host.tools.reactions.on_day))
                     if host.reader is not None and host.tools.days is not None:  # #1031: a reader names the sentences
                         host.tools.days.begin()
                         scheduler.jobs.append(DailyJob("day_notes", DAY_AT, host.tools.days.on_day))
