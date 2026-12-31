@@ -255,3 +255,13 @@ def test_after_sixty_days_both_tables_are_empty(mem, seen):  # noqa: F811
     forget_old(seen.conn, NOW + rx.KEEP_SECONDS + 1)
     assert rows(seen) == []
     assert seen.conn.execute("SELECT COUNT(*) FROM sent_answer").fetchone()[0] == 0
+
+
+def test_a_reaction_outlives_the_note_of_its_answer(mem, seen):  # noqa: F811
+    """On an answer of almost sixty days ago: the night takes the answer's row, and the line has no time then."""
+    answer(mem, seen, 10, 11)
+    seen.now[0] += rx.KEEP_SECONDS - 60
+    seen.take(OWNER, 11, OWNER, UP)
+    seen.now[0] += 120
+    forget_old(seen.conn, seen.now[0])
+    assert seen.part(OWNER, "owner") == f"{NOTE}- {UP} on your answer to: how long is the permit valid\n"

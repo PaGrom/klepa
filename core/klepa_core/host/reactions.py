@@ -239,9 +239,11 @@ class Reactions:
         return NOTE + "".join(lines) if lines else ""
 
     def _line(self, row: sqlite3.Row) -> str:
-        at = datetime.fromtimestamp(row["answered"], self.zone)
+        # the answer's row goes sixty days after the answer, the reaction's after the reaction
+        at = None if row["answered"] is None else datetime.fromtimestamp(row["answered"], self.zone)
+        of = "" if at is None else f" of {at:%Y-%m-%d %H:%M}"
         words = one_line(self._words(row), WORDS_MAX)
-        return f"- {row['emoji']} on your answer of {at:%Y-%m-%d %H:%M}{f' to: {words}' if words else ''}\n"
+        return f"- {row['emoji']} on your answer{of}{f' to: {words}' if words else ''}\n"
 
     def _words(self, row: sqlite3.Row) -> str | None:
         return self.messages.text(int(row["chat_id"]), int(row["about"]), int(row["chat_id"]))
