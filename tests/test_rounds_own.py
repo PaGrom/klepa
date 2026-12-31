@@ -1,10 +1,14 @@
 """#638: which words are the family's own, and which stand as a field only."""
 
+import sqlite3
+from contextlib import closing
+
 import pytest
 
 from helpers import OWNER
 from klepa_core import matters
 from klepa_core.locale import plan_words
+from klepa_core.rounds import judged as measure
 from klepa_core.rounds.own import Own, field, general, stands_in
 from rounds_home import CHATS, NAMES, Home
 
@@ -246,6 +250,96 @@ def test_what_the_others_are_told_is_read_once_for_a_whole_pass(home, monkeypatc
 def test_facts_stay_kept_by_a_word(home):
     home.fact("A blue box for Nora is in the cellar", space="personal")
     assert home.seen_fact(home.fact("The box is from Lisbon")).kept
+
+
+@pytest.fixture
+def judged(monkeypatch):
+    """The texts that were held against what somebody keeps."""
+    texts, whole = [], measure.gives_away
+    monkeypatch.setattr(measure, "gives_away", lambda text, *rest: texts.append(text) or whole(text, *rest))
+    return texts
+
+
+def test_a_text_is_held_against_what_they_keep_once(home, judged):
+    """#1260: every step of a look asks it of every fact, and Core answers nobody meanwhile."""
+    home.fact("A ring for Nora is in the cellar", space="personal")
+    facts = [home.fact(text) for text in ("The ring is from Lisbon", "The boat leaves at noon")]
+    first = [home.seen_fact(key).kept for key in facts]
+    assert (first, len(judged)) == ([True, False], 2)
+    assert ([home.seen_fact(key).kept for key in facts], len(judged)) == (first, 2)
+    assert not home.seen_fact(facts[0], "member").kept  # who keeps nothing has nothing to hold it against
+    assert ([home.seen_fact(key).kept for key in facts], len(judged)) == (first, 2)
+
+
+def test_what_is_kept_or_forgotten_since_counts_at_once(home):
+    boat = home.fact("The boat leaves at noon")
+    assert not home.seen_fact(boat).kept
+    secret = home.fact("A boat for Nora", space="personal")
+    assert home.seen_fact(boat).kept
+    home.forget(secret)
+    assert not home.seen_fact(boat).kept
+
+
+def test_what_they_keep_is_read_again_only_after_a_change(home):
+    home.fact("A ring for Nora is in the cellar", space="personal")
+    facts, read = [home.fact(f"The boat leaves at {hour}") for hour in ("ten", "eleven", "noon")], []
+    rows = [home.own.facts("owner", "f.key = ?", key)[0] for key in facts]
+    home.conn.set_trace_callback(lambda sql: read.append(sql) if "by_core = 0" in sql else None)
+    for _ in range(2):
+        assert not any(home.own.fact("owner", row).kept for row in rows)
+    home.conn.set_trace_callback(None)
+    assert len(read) == len(rows)  # with a text that was not judged yet, and never for one that was
+
+
+def test_a_change_that_was_taken_back_leaves_nothing_behind(home):
+    boat = home.fact("The boat leaves at noon")
+    home.conn.execute("BEGIN")
+    home.conn.execute("UPDATE fact SET space_id = 'personal:owner'")  # as if they kept it, for a moment
+    assert home.own.kept("owner", "The boat leaves at noon")
+    home.conn.execute("ROLLBACK")
+    assert not home.seen_fact(boat).kept
+
+
+def test_what_another_connection_wrote_counts_too(home):
+    boat, secret = home.fact("The boat leaves at noon"), home.fact("A boat for Nora", space="personal")
+    assert home.seen_fact(boat).kept
+    path = home.conn.execute("PRAGMA database_list").fetchone()[2]
+    with closing(sqlite3.connect(path)) as other, other:
+        other.execute("UPDATE fact SET status = 'hidden' WHERE key = ?", (secret,))
+    assert not home.seen_fact(boat).kept
+
+
+def test_no_words_stay_behind_in_what_was_judged(home):
+    home.fact("A ring for Nora is in the cellar", space="personal")
+    home.seen_fact(home.fact("The zebra leaves at noon"))
+    held = repr(vars(home.own.judged))
+    assert "owner" in held
+    assert not any(word in held for word in ("zebra", "ring for", "cellar"))
+
+
+def test_one_more_that_is_kept_is_all_that_each_text_is_held_against(home, judged):
+    """They keep something new nearly every day, and a look may be on just then."""
+    home.fact("A ring for Nora is in the cellar", space="personal")
+    facts = [home.fact(text) for text in ("The ring is from Lisbon", "The boat leaves at noon", "The kettle broke")]
+    assert [home.seen_fact(key).kept for key in facts] == [True, False, False]
+    judged.clear()
+    kettle = home.fact("A kettle for Nora", space="personal")
+    assert [home.seen_fact(key).kept for key in facts] == [True, False, True]
+    assert judged == ["The boat leaves at noon\nThe boat leaves at noon", "The kettle broke\nThe kettle broke"]
+    home.forget(kettle)
+    assert [home.seen_fact(key).kept for key in facts] == [True, False, False]
+
+
+def test_of_two_reasons_one_may_go(home):
+    first, second = (home.fact(text, space="personal") for text in ("A boat for Nora", "The boat is a present"))
+    boat = home.fact("The boat leaves at noon")
+    assert home.seen_fact(boat).kept
+    home.forget(first)
+    assert home.seen_fact(boat).kept
+    home.forget(second)
+    assert not home.seen_fact(boat).kept
+    home.forget(first, undo=True)
+    assert home.seen_fact(boat).kept
 
 
 def test_a_plan_comes_without_what_they_have_forgotten_since(home):

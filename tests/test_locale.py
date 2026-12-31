@@ -753,6 +753,13 @@ def test_unknown_locale_is_refused():
         load_locale("xx")
 
 
+def test_a_packaged_locale_is_read_once(monkeypatch, tmp_path):
+    """#1260: thirty lists of words are each made of every locale."""
+    first = load_locale("en")
+    monkeypatch.setattr("klepa_core.locale.tomllib.loads", lambda text: pytest.fail("read again"))
+    assert load_locale("en") is first
+
+
 def test_complete_locale_from_a_directory_loads(tmp_path):
     (tmp_path / "xx.toml").write_text(COMPLETE, encoding="utf-8")
     assert load_locale("xx", directory=tmp_path).shared_folder

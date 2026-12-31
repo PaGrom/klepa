@@ -44,6 +44,7 @@ import {
   type Boot,
   type Post,
   type Reply,
+  START_TIMEOUT_MS,
   UNREACHABLE,
   heartbeatFields,
   hookHandlers,
@@ -4103,6 +4104,154 @@ test("the turn of a message the plugin spooled tells Core so, and only that turn
   } finally {
     cleanup();
     rmSync(dir, { recursive: true });
+  }
+});
+
+// ---- #1262: Core took the message, and missed the start of its turn ----
+const MISSED_SESSION = "agent:main:telegram:direct:222222:thread:222222:1262";
+
+/** A stand where Core answers as `answer` says, or not at all when that is undefined. */
+function missing(answer: (message: Record<string, unknown>) => Record<string, unknown> | undefined) {
+  const dir = spoolDir();
+  const core = fakeCore((message) => answer(message) ?? {});
+  const waited: [unknown, number | undefined][] = [];
+  const post: Post = async (socket, body, signature, timeoutMs) => {
+    const message = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+    waited.push([message.type, timeoutMs]);
+    if (answer(message) === undefined) throw new Error("Core did not answer in time");
+    return core.post(socket, body, signature);
+  };
+  const { link: one, cleanup: over } = link(post);
+  const cleanup = () => {
+    over();
+    rmSync(dir, { recursive: true });
+  };
+  const spooled = () => readdirSync(dir).filter((name) => name.endsWith(".json")).sort();
+  const retries = new Retries(() => {}, Date.now, false);
+  const hooks = hookHandlers(one, () => {}, { retries, spool: new Spool(dir), masker: tableMasker() });
+  const say = (id: string) =>
+    hooks.before_dispatch(
+      { messageId: id, senderId: "222222", sessionKey: MISSED_SESSION, content: `text ${id}`, timestamp: 5 },
+      { conversationId: "222222" },
+    );
+  const start = async (runId: string, prompt: string, more: Record<string, unknown> = {}) => {
+    const ctx = { runId, chatId: "222222", senderId: "222222", sessionKey: MISSED_SESSION, ...more };
+    await hooks.before_prompt_build({}, ctx);
+    const verdict = await hooks.before_agent_run({ prompt } as never, ctx);
+    await new Promise((resolve) => setImmediate(resolve)); // what it tells Core goes beside the verdict
+    return verdict as { outcome: string; reason?: string; message?: string };
+  };
+  const told = () => core.seen.filter((message) => message.type === "start_missed");
+  return { hooks, retries, say, start, told, waited, spooled, dir, cleanup };
+}
+
+for (const silent of ["prompt_built", "turn_start"]) {
+  test(`Core hears which message a run was of that it missed the ${silent} of, and the person that the answer comes`, async () => {
+    let away = true;
+    const stand = missing((message) => {
+      if (message.type === "dispatch") return { handled: false, spooled_text: "SAVED, answer soon" };
+      if (away && (message.type === silent || message.type === "start_missed")) return undefined;
+      return { ok: true, instruction: "I", tools_allow: [] };
+    });
+    try {
+      assert.equal(await stand.say("6201"), undefined);
+      const verdict = await stand.start(`lost-${silent}`, "text 6201");
+      assert.deepEqual(verdict, { outcome: "block", reason: "klepa-unreachable", message: "SAVED, answer soon" });
+      assert.equal(stand.told().length, 0);
+      // and in the spool, for a gateway that restarts, or a Core that stays away, before Core heard of it
+      assert.deepEqual(stand.spooled(), ["222222-6201.json"]);
+      const kept = JSON.parse(readFileSync(join(stand.dir, "222222-6201.json"), "utf8")) as Record<string, unknown>;
+      assert.deepEqual([kept.text, kept.sender_id, kept.session_key], ["text 6201", "222222", MISSED_SESSION]);
+      away = false;
+      await stand.retries.flush(); // Core answers again
+      const [told, ...more] = stand.told();
+      assert.deepEqual(more, []);
+      assert.deepEqual(
+        [told?.run_id, told?.attempt, told?.answers, told?.chat_id, told?.sender_id, told?.session_key],
+        [`lost-${silent}`, 1, "6201", "222222", "222222", MISSED_SESSION],
+      );
+      assert.ok(!JSON.stringify(told).includes("text 6201"));
+    } finally {
+      stand.cleanup();
+    }
+  });
+}
+
+test("a run of a message Core never took is promised nothing, and Core hears of no message", async () => {
+  const stand = missing((message) => (message.type === "start_missed" ? { ok: true } : undefined));
+  try {
+    rmSync(stand.dir, { recursive: true }); // no spool to keep it either
+    await stand.say("6202");
+    mkdirSync(stand.dir);
+    assert.equal((await stand.start("lost-3", "text 6202")).message, UNREACHABLE);
+    assert.equal((await stand.start("lost-4", "words of nobody")).message, UNREACHABLE);
+    assert.deepEqual(stand.told(), []);
+  } finally {
+    stand.cleanup();
+  }
+});
+
+test("Core's own replay whose start it missed says nothing to the person, and Core hears of it", async () => {
+  const stand = missing((message) => (message.type === "start_missed" ? { ok: true } : undefined));
+  try {
+    const verdict = await stand.start("replay-7", "text 6203");
+    assert.deepEqual([verdict.outcome, verdict.message], ["block", ""]);
+    assert.deepEqual(stand.told().map((message) => [message.run_id, message.answers]), [["replay-7", undefined]]);
+    assert.deepEqual(stand.spooled(), []); // Core's own run: Core knows its message
+    const sent = await stand.hooks.reply_payload_sending({ payload: { text: "words of OpenClaw's", isError: true } }, { runId: "replay-7" });
+    assert.deepEqual(sent, { cancel: true });
+  } finally {
+    stand.cleanup();
+  }
+});
+
+test("a text goes to the spool for its first start alone, and a message with a file never does", async () => {
+  let away = false;
+  const stand = missing((message) => {
+    if (message.type === "dispatch") return { handled: false, spooled_text: "SAVED, answer soon" };
+    if (away && message.type !== "start_missed") return undefined;
+    return message.type === "turn_start" ? { outcome: "pass" } : { ok: true, instruction: "I", tools_allow: [] };
+  });
+  try {
+    await stand.say("6206");
+    assert.equal((await stand.start("twice-1", "text 6206")).outcome, "pass");
+    away = true; // another attempt of the run: Core has the text and the run, and the plugin keeps no text of it
+    assert.equal((await stand.start("twice-1", "text 6206")).message, "SAVED, answer soon");
+    stand.hooks.message_received({ messageId: "6207", media: [{ path: "/in/a.xyz" }] }, { conversationId: "222222" });
+    away = false;
+    await stand.say("6207");
+    away = true;
+    assert.equal((await stand.start("file-1", "text 6207")).message, "SAVED, answer soon");
+    assert.deepEqual(stand.told().map((message) => message.answers), ["6206", "6207"]);
+    assert.deepEqual(stand.spooled(), []);
+  } finally {
+    stand.cleanup();
+  }
+});
+
+test("a background job's or a resumed run's missed start is told as before", async () => {
+  const stand = missing((message) => (message.type === "start_missed" ? { ok: true } : message.type === "dispatch" ? { handled: false } : undefined));
+  try {
+    await stand.say("6204");
+    await stand.start("job-7", "words of Core's");
+    await stand.start("lost-5", "text 6204", { inputProvenance: { sourceTool: "restart" } });
+    assert.deepEqual([stand.told(), stand.spooled()], [[], []]);
+  } finally {
+    stand.cleanup();
+  }
+});
+
+test("the two calls a turn cannot start without wait longer for Core than the others", async () => {
+  const stand = missing((message) => (message.type === "dispatch" ? { handled: false } : { ok: true, instruction: "I", tools_allow: [] }));
+  try {
+    await stand.say("6205");
+    await stand.start("long-1", "text 6205");
+    assert.deepEqual(stand.waited, [["dispatch", undefined], ["prompt_built", START_TIMEOUT_MS], ["turn_start", START_TIMEOUT_MS]]);
+    assert.deepEqual(stand.spooled(), []); // a run that started leaves nothing there
+    // OpenClaw gives each of the two hooks 15 s, and then shows words of its own
+    assert.ok(START_TIMEOUT_MS > 5_000 && START_TIMEOUT_MS <= 13_000);
+  } finally {
+    stand.cleanup();
   }
 });
 

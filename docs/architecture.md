@@ -436,8 +436,39 @@ stopped (`service uninstall`).
 hidden since among them. The restore marks them (`host_setting` `restore_forget_sessions`, and every reader peer's
 `needs_reset`). With Core's own gateway, once it runs, Core begins every member's conversation anew by a reset, as the
 weekly forget does, and never by a delete (Forgetting a session, below). Until all are forgotten the queue serves only the
-start gate's probes, so no person's message reaches an old session. A forget that fails is tried again every
-30 seconds. A gateway somebody else runs keeps its sessions: Core cannot reach them.
+start gate's probes, so no person's message reaches an old session.
+
+The channel waits for it (`before_channel`, #1264), so what people wrote meanwhile stays at Telegram. OpenClaw drops a
+message for good, and tells nobody, when its conversation begins anew after the message came and before the plugin was
+asked about it. A forget that fails is tried again 30 seconds later, for the people still owed one only. After two failed
+tries the channel opens all the same, or a gateway that refuses one call would keep everybody away from Klepa. It opens
+30 seconds after the second one, for the gateway may still carry out a call that timed out, and the next try comes
+30 seconds after the opening. People's messages wait in Core then. A gateway that was away meanwhile gets two tries
+behind a closed channel again, and a late heartbeat, which closes the channel too, counts as that. So the channel stays
+closed about a minute longer when the gateway refuses the calls; when every call hangs, up to a minute more for each
+person in each of the two tries; and longer only while heartbeats keep coming late as well. Nobody would be answered in
+that time with an open channel either, for no talk may run before all have begun anew.
+
+What can still be dropped: a message that comes in the very moment of a try after the second, or of a call of such a try
+that timed out and is carried out late, and one that comes in the moment of Resume. A paused Core has the channel open, for Resume may come through it; the gate after Resume closes it, and
+the talks begin anew behind it. A gateway somebody else runs keeps its sessions: Core cannot reach them.
+
+```mermaid
+sequenceDiagram
+    participant T as Telegram
+    participant O as OpenClaw
+    participant C as Core
+    Note over T: a person writes while Klepa is away
+    C->>O: the start gate
+    C->>O: every member's conversation begins anew
+    opt one of them failed
+        C->>O: once more after 30 s, for those owed
+        Note over C: failed again: 30 s later the channel opens all the same,<br/>and messages wait in Core until a later try succeeds
+    end
+    C->>O: the channel opens
+    T->>O: what was written meanwhile
+    O->>C: each message, into the new conversation
+```
 
 ```mermaid
 flowchart TD
@@ -458,7 +489,7 @@ flowchart TD
     K --> L[service install: Core starts in HOLD of restore]
     L --> M[members get the fixed answer once an hour; updates journalled]
     L --> N[owner: report with button]
-    N -- Leave the restore --> P[Core restarts; people's gateway sessions forgotten first]
+    N -- Leave the restore --> P[Core restarts; people's gateway sessions forgotten,<br/>then the channel opens]
     P --> O[Core serves the journalled updates]
     L -. no service bot: uninstall, restore --done, install .-> P
 ```
@@ -1217,7 +1248,9 @@ Code: `install.sh`, `.github/workflows/release.yml`. A tag `v<version>` on a com
 three assets: the
 source tarball (`git archive`), `install.sh` and `SHA256SUMS` over both, also in the release notes. The workflow
 refuses a tag whose version differs from `pyproject.toml`, `klepa_core.__version__` or `install.sh`'s
-`KLEPA_VERSION`, so a script from release X installs X. `install.sh` (bash 3.2, no `sudo`) gets a pinned uv into
+`KLEPA_VERSION`, so a script from release X installs X. It also refuses a version of which `CHANGELOG.md` says nothing:
+that version's part (`.github/changelog_part.py`) opens the release notes, before the install command. The part is written
+when a release is put together, in words for a family. `install.sh` (bash 3.2, no `sudo`) gets a pinned uv into
 `Klepa/uv/<version>/` (its SHA-256 is in the script), the tarball of its own `v$KLEPA_VERSION` (checked against that
 release's `SHA256SUMS`), makes the instance's Python (`--no-bin`: no `python3.13` in `~/.local/bin`) and venv, installs `uv
 export --frozen` with hashes, builds Core's wheel with the hash-pinned `build-requirements.txt` in a throwaway venv,
@@ -1653,7 +1686,7 @@ flowchart LR
 - `dispatch` comes from `before_dispatch`: every message OpenClaw read, before anything else happens to it. Core answers whether it is handled or goes on to a turn. `press` brings a button pressed, and `spooled` a message Core missed;
 - `prompt_built` comes from `before_prompt_build`. Core answers with its instruction, the tools the turn may use (none for the probes) and the text a person reads when the model fails;
 - `turn_start` comes from `before_agent_run`. A turn is registered only when it answers an open message of that person's chat, and only after `before_prompt_build` ran for that run, so the prompt carries Core's instruction. Which message it answers is told under [A person's message](#a-persons-message). A registered turn reaches the model; in HOLD and STOPPED it is blocked with the hold text, and while the usage limit is used up with none (Core tells the person itself, #1164). A message is taken only by a live turn of the same boot: after a crash, the new process's run of the turn takes it (scenario 32);
-- `turn_reply` reports how a turn that reached the model replied: with the model's answer, or with OpenClaw's report of the model's error; `turn_end` how the run ended, `turn_sent` whether Telegram took its reply, and `send_cancelled` a text the plugin kept from leaving;
+- `turn_reply` reports how a turn that reached the model replied: with the model's answer, or with OpenClaw's report of the model's error; `turn_end` how the run ended, `turn_sent` whether Telegram took its reply, and `send_cancelled` a text the plugin kept from leaving. `start_missed` names the message of a run the plugin refused because Core did not answer at its start (#1262);
 - `GET /v1/tools` and `POST /v1/tool` serve the MCP server of the adapter's package, which has no key: a call's authority is the signature inside it (see [Core's tools](#cores-tools)).
 
 **The adapter plugin** (`host/openclaw/adapter/index.ts`: TypeScript that OpenClaw and Node run without a build step):
@@ -2481,6 +2514,18 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   run id, so two people's overlapping turns never read each other's. A turn's end and its reply both close its row,
   in either order; `turn_closed` is logged once, by the first: `ended` from the end (which cannot know whether a reply
   follows), `replied` or `error` from the reply.
+- **A start Core missed (#1262).** Core took the message at its dispatch, and then did not answer `prompt_built` or
+  `turn_start` in time, for its event loop stood still or the Mac was busy. The plugin waits 12 s for these two, longer
+  than for its other messages, as OpenClaw gives each of the two hooks 15 s. Then it refuses the run: nothing goes to
+  the model without Core's instruction. It shows the same `spooled_text` and sends `start_missed` with the message the
+  run was of, again every 2 s until Core has it, for ten minutes. Core writes the run down as an ended one of that
+  message, so the replay below answers it, a few seconds later. The plugin also writes the message to the spool, as
+  above, unless a file is with it: its word lives in memory alone, and at an upgrade Core stops and then the gateway restarts. Core has the
+  message already, so the entry makes no second row, and the answer comes once whichever way Core hears first. Of
+  texts OpenClaw joined into one run, the plugin names the one the prompt ends with. Core never guesses the message: one the plugin does not name is left
+  alone, and the plugin promises nothing for it. A `turn_start` Core reads late is refused with no word. When the run
+  was a replay itself, the person reads nothing new, and Core makes its second one (`replay-<row>-again`); after that
+  one there is no third, and the ledger tells the person. A background job's run is not told of this way.
 - **A cut turn.** When the gateway dies mid-turn, OpenClaw resumes the turn itself after its restart, in a run of a
   new random id with a prompt of its own ("The Gateway restarted while you were working…"). Such a run names no
   chat and no sender, only `sourceTool: "restart"` in its `inputProvenance`, and its reply often goes out before the
@@ -2522,7 +2567,7 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   replay. So is a replay Core was stopped in the middle of. Later messages of the conversation wait their turn, two
   minutes at the most (#818, below).
 
-  A row with no run that was never spooled is never replayed. OpenClaw may still hold it behind the same person's
+  A row with no run that was never spooled is never replayed, unless the plugin says that its run was refused (above). OpenClaw may still hold it behind the same person's
   long turn, and a second run of it would show a refusal.
 
   **When the gateway dies under a replay** (a text Core ran itself: a quick answer, a spooled message, one in a tab not
@@ -2698,6 +2743,26 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
+    participant G as OpenClaw gateway
+    participant P as Klepa plugin
+    participant C as Core
+    Note over G,C: a start Core missed (#1262)
+    P->>C: dispatch → go on (row R)
+    G->>P: before_prompt_build, before_agent_run (run X)
+    P--xC: prompt_built or turn_start: no answer in 12 s
+    P-->>G: block, with Core's last spooled_text
+    P->>P: the message to data/spool too, should the gateway restart
+    loop every 2 s, until Core has it (ten minutes)
+        P->>C: start_missed (run X, message)
+    end
+    C->>C: run X of row R, ended
+    Note over C: 5 s later: replay
+    C->>G: agent RPC (text, the person's session, deliver)
+    G->>G: the model answers, sent to the person
+```
+
+```mermaid
+sequenceDiagram
     participant L as launchd
     participant G as OpenClaw gateway
     participant P as Klepa plugin
@@ -2734,7 +2799,8 @@ never reaches the model:
   (`gatekeeper.service`), so Pause and Resume work there. A quick answer's press, a button from before the switch
   too, is the person's word, which the replay brings to the model (1b-8, below).
 - **Pause keeps the channel open.** The channel is open while the plugin's heartbeat is fresh and the gateway is
-  RUNNING or paused by the owner, so Resume reaches Core through it. Paused, a member's text gets its ledger row and
+  RUNNING or paused by the owner, so Resume reaches Core through it. After a restore it waits, unless paused, until
+  people's conversations began anew (Sessions after a restore, above). Paused, a member's text gets its ledger row and
   the hold reply, starts no turn, and is marked spooled. Resume stamps such rows again, and the replay answers them:
   its ten minutes run from Resume, for the ledger counts only the time the gateway runs unpaused.
   A turn the pause itself blocked, a text's or a batch's, does not lose the time the pause took (`ledger.after_pause`,
@@ -5458,6 +5524,7 @@ flowchart TD
     I -->|"or nothing, when it fails<br>or takes over 60 s"| B
     B --> V["look: a run with this person's box<br>(see below)"]
     V --> R{"its ending<br>(see below)"}
+    V -->|"the gateway did not take it: again after<br>five minutes, until three hours after its time"| C
     R -->|"leave, or none at all"| E["nobody hears of it"]
     R -->|look_again| G
     R -->|"bring: a find that rests<br>on what the look was shown"| H{"nice to have, and two<br>of these in seven days?"}
@@ -5557,7 +5624,7 @@ flowchart TD
 - **Old things that fit** (`old.py`). Of everything a person may see of what was said more than seven days ago, facts and the sentences of the days' notes, Core takes the forty that share the most telling words with a near plan, the rarer a word the more it counts. The words a model wrote beside each remark on when it would matter widen that. The measure is tested on invented remarks in two languages (`tests/rounds_remarks`): of 36 that matter, 30 on average are among the forty. **Remarks on somebody's health, and papers that run out within a year, come besides** (#1229), up to twenty, whatever words the plan uses: "Emil swells up from peanuts" shares none with "baking for the school fair", and a miss there does harm.
 - **When it would matter** (`when.py`). "My passport runs out in March" shares no word with "flight to Oslo". So between 04:30 and 07:00, for a person with the mode on, a run is shown up to 60 of their remarks that have no such words yet, the newest first, and writes a few beside each ("trip, flight, border"), or that it will hardly matter. At most five runs a night, one person's remarks in each, none while over 60 % of the plan's five hours is used. Core keeps ten words and 60 characters of letters. A remark two answers left out hardly matters. The words are Core's own: no tool gives them to anybody. They count only while their person may be shown the remark, and go within the hour once they may not; a fact said anew gets new ones. A run that answers nothing at all has judged nothing: it is the run's failure, and the rest waits for the next night.
 - **What fits a plan** (`pick.py`). Nearly all of the forty share a word and nothing else. So before the look a run sees the near plans as they stand in the picture and these remarks in mixed order, all numbered, and names pairs. Health and papers that run out are a list of their own there, each to be held against every plan by what happens at it, with six places in the picture; the others have four. With one list for all, the model passed over 8 of 12 such remarks; with two, over one at most. Core lays each beside its plan. It does not run when there is nothing to pick from, nor when plans and remarks are as they were at the person's last look: then that answer stands. It has one try and 60 seconds; without an answer the look goes without old things. A pair that was told or left is not offered again for 30 days, unless the plan changed.
-- **Where they are** (`places.py`, `towns.py`). A museum's hours are asked for with a town, and each person has their own, by the day: one may travel alone. So before a look a small run reads that person's lines: what they said in the last seven days, today's words too (`DayNotes.unwritten`, for those alone whose days become notes); what the family told Klepa, with who said it; older remarks that the step above marked as saying where somebody lives or stays (`PLACE:`); plans up to 60 days ahead; and the lines with a day of papers from 30 days ago to 60 ahead, for a ticket or a stay. Such a line often does not say who travels, so below the lines stands what else the same paper says that may name them (its facts that are no day and no address: six at most that are a name, a relation, another field or none, and four that are a number, without the number itself), by the same rules on what is kept, forgotten or held back; a plan that was made of a paper has it too. The step is told that a ticket which names only other people is somebody else's trip and gives nothing, and that one in which nobody is named makes its days unclear at most (#1253); Core cannot check that, for a name may stand there in other letters. It names a home, towns with their days, or days that are unclear, each with the lines it rests on. Core takes a town only when it stands in one of these lines, is written as a name, is no day, hotel, code or anybody the family knows, and passes the rules of a question by itself. What it cannot tell is a name of another kind: the step's instruction alone holds that. It runs when any line has changed, once a look and for 60 seconds at most; without an answer no town is named in that look. The answer is held in memory alone, and counts only while the lines are as they were: once one has changed, was forgotten or is kept since, no town is known until the step has read them anew. For the home, their own word goes before `[rounds] town`, and that before an address in a paper; two homes at once are none. A find that rests on one names it, which Core reminds her of once, so a wrong one is seen and put right in words: "we live in Y now" counts at the next look.
+- **Where they are** (`places.py`, `towns.py`). A museum's hours are asked for with a town, and each person has their own, by the day: one may travel alone. So before a look a small run reads that person's lines: what they said in the last seven days, today's words too (`DayNotes.unwritten`, for those alone whose days become notes); what the family told Klepa, with who said it; older remarks that the step above marked as saying where somebody lives or stays (`PLACE:`); plans up to 60 days ahead; and the lines with a day of papers from 30 days ago to 60 ahead, for a ticket or a stay. Such a line often does not say who travels, so below the lines stands what else the same paper says that may name them (its facts that are no day and no address: six at most that are a name, a relation, another field or none, and four that are a number, without the number itself), by the same rules on what is kept, forgotten or held back; a plan that was made of a paper has it too. The step is told that a ticket which names only other people is somebody else's trip and gives nothing, and that one in which nobody is named makes its days unclear at most (#1253), and that an outing of some hours with no town in it is where they live; Core cannot check that, for a name may stand there in other letters. It names a home, towns with their days, or days that are unclear, each with the lines it rests on. Core takes a town only when it stands in one of these lines, is written as a name, is no day, hotel, code or anybody the family knows, and passes the rules of a question by itself. What it cannot tell is a name of another kind: the step's instruction alone holds that. It runs when any line has changed, once a look and for 60 seconds at most; without an answer no town is named in that look. The answer is held in memory alone, and counts only while the lines are as they were: once one has changed, was forgotten or is kept since, no town is known until the step has read them anew. For the home, their own word goes before `[rounds] town`, and that before an address in a paper; two homes at once are none. A find that rests on one names it, which Core reminds her of once, also when she left that source out but a question about the same matter, or one in her own words, was asked for the town; so a wrong one is seen and put right in words: "we live in Y now" counts at the next look.
 - **The one question** (`ask_town.py`). When these lines were read and nothing at all says where they live, nor `[rounds] town`, a look is told that it may ask, with a tool of its own (`ask_town`). It names a matter in the family's own words, on one day at home, that needs the town now; the question is its one message, by the rules of a find. A home that is known, believed, contradicts itself, is kept to themselves or cannot be used as a name is not asked for, and neither is one that the step did not read in this look. Before it is sent Core asks once more whether nothing is known. Once it went out nobody of the family is ever asked again, whatever they answer: a restore marks it as asked, too. The answer is a message like any other: their turn knows what was asked (`recent.py`) and remembers it as a fact of the family, and the next look goes by it. The one button under it says "I'd rather not".
 - **On and off** (`people.py`, `modules/desk.py`). It stands as "Writing first" among the [modules](modules.md) in the service chat, and only the owner sees that card. A press turns it on for the owner, who is told in their own chat what she will do, where she looks and how to stop it. Another member is asked there first, and nothing begins before their own press. The card says no more of the others than on, off, or asked, and how often she looked in the last week. Who had it when the owner took it back is told in one line.
 - **One's own settings, in words** (`mine.py`). Who was given it has one more tool among their modules, `rounds_mine`: show, on, off, times (two a day at most, outside the quiet hours), days, where not to look by herself, a wish, a sort not to hear of, and undo. "Not the weather" is both a place and a sort: it mutes the sort as well, so it holds where no weather module is linked, and for what the web says of it. It speaks of this person alone and works in their own chat alone. In a turn that read a stranger's words it only shows: a letter cannot set anything. It is turned on by a message they wrote themselves, never by a button's words or a forwarded text. A wish is their own sentence, word for word from that message, and becomes no fact and no habit beside it, for the others would see that one. What was found is shown by its day, its sort and its matter, never by its words, which may rest on a stranger's.
@@ -5580,6 +5647,8 @@ flowchart TD
 - **The household's searches.** All looks together leave the last fifth of the month's searches to the people, take three daily shares a day at most, evenly for each person with the mode, and ten in one look.
 - **Needed or nice to have** (`sorts.py`). In the trials a look told something small that fitted a plan more often than not when nothing old mattered. So what rests on an old remark has one of two sorts, and nothing else may have them. Core alone holds the nice ones to two in seven days for each person; one over that is kept and sent to nobody, and the remark stays out of the picture until the week has a place again. The run is told neither the limit nor that it is reached, or it would learn to call a nice thing needed.
 - **The picture** (`picture.py`) is a text of at most 2,500 tokens. Each matter has a number in it, and Core knows what stands behind it, so a run can name a matter without its words. When it is too long, the last lines of the least important part go first, and it says how many.
+- **Core answers meanwhile** (`ready.py`, `judged.py`; #1260). Nearly all the work before a look is to hold every text the person may see against everything they keep to themselves, and each stage of a look asks it anew: the places, the pick, the picture, the start of the run. It was done on the event loop each time, for seconds, and Core answers nobody while it stands still; a message waits five seconds for it. So each text is judged once. The answer is kept in memory by a digest, with no word of the text, for as long as the person keeps the same things: with one thing more a text is held against that one alone, and when one goes, what gave something away is judged anew. What is kept is read again after every change of the database. While a look waits to begin a stage, and before the words of the night, `ready` goes through all the texts in pieces of 20 ms and lets others go on between them. What changes meanwhile is judged by the stage that meets it.
+- **A look that could not start** (`look.py`). When the gateway does not take the run, or refuses it before it begins, nothing of the look has happened. It waits five minutes, then for whatever the clock would have a new round wait for (a talk, the plan's five hours), and is tried again with a picture of then, and with what was picked for it and put off to it. Three hours after its time, or when the quiet hours begin, it ends as failed, `not started`. A look that a restart cut is still not begun again.
 - **The clock** (`clock.py`). A round is a row in `round`, one for each person and time, so a restart gives none twice. A look that was set for later goes along with a round of the person's own times when both have come, and one that missed its own time with the next round within a day. While something is in the way the time waits, three hours at most; then the row says what it was, in one word. A Mac that slept past that makes up for nothing. How much of the plan's five hours is used is asked of the gateway (`usage.status`), at most every five minutes, and only the numbers are taken from its answer; when it cannot tell, there is no round.
 - **What stays.** The words of a round go after 30 days and its rows after 60, and the picture with the round's end (`store.py`). A restore of an older copy turns the mode off for everybody and empties every word in these tables but the wishes. Who had it is asked once whether to go on, and the wishes that came back are read out there, for one may have been dropped since.
 
@@ -5969,7 +6038,7 @@ flowchart LR
 - **No naps at a stop.** The send loops nap on their wake and on the stop together (`aio.wake_or_stop`), so Core stops at once; the fake Telegram ends a long poll Core walked away from when it closes.
 - **The live suites:**
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
-  - The tests against the real gateway are four files: `tests/test_gateway_live.py`, `tests/test_modules_live.py`, `tests/test_websearch_live.py` and `tests/test_exam_live.py`. They run in one call and share its workers, and their kept gateways too, but for the exam (#478). A start is the dearest part of a test, so one that needs a gateway or a config of its own asks all it can of it, as the web search tests do. A wait to see that nothing is sent twice is long too: two cases share it, one in the member's chat and one in the owner's, so no later message in a chat can hide a repeat there. Every gateway is a launchd agent under a label of its own, with its own ports and folders.
+  - The tests against the real gateway are four files: `tests/test_gateway_live.py`, `tests/test_modules_live.py`, `tests/test_websearch_live.py` and `tests/test_exam_live.py`. They run in one call and share its workers, and their kept gateways too, but for the exam (#478). A start is the dearest part of a test, so one that needs a gateway or a config of its own asks all it can of it, as the web search tests do. A wait to see that nothing is sent twice is long too: two cases share it, one in the member's chat and one in the owner's, so no later message in a chat can hide a repeat there. One death of the gateway serves two chats in the same way. Every gateway is a launchd agent under a label of its own, with its own ports and folders.
   - They may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. The run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`), for more starve the gateways. Six were tried once, with the owner's yes, on 2026-12-25 on the Mac of 8 cores and 16 GB. The run took 31:33. The Mac's load was 23 at the median and 71 at its highest (in the gate of the same day, with four workers: 11 and 21), and the swap grew from 3.7 to 7.4 GB. The tests with a gateway of their own took twice as long as in that gate, so two more workers did no more work. One test failed: a text sent right after a file came too late for the file's turn and got one of its own, probably because its gateway was starved.
   - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did. It counts the run's own agents, whose labels begin with the run's name (`KLEPA_TEST_RUN`); another run's, or a killed one's, it only names.
   - A second, small live run may go beside one with `KLEPA_TEST_BESIDE=1`: its gateways take their ports from other blocks. Each of the two has two workers at most, so together they keep to the four above; of the second one the suite checks it. The turns to start are one set for the whole Mac.
@@ -5998,6 +6067,7 @@ flowchart LR
   - **It has a home of its own**, `~/KlepaData-exam`, an install with a name of its own: its launchd agents, ports and folders are no other Klepa's. It reads the Node, the OpenClaw and the search files of an installed Klepa through links; when they are not whole for this build it stops, and mends nothing there. Only the gateway's folder stays between dialogues, for the sign-in in it; Core's data, the documents and the members' agents are wiped, and the next people have new Telegram ids. The owner signs it in once with `exam signin`; no token of another install is read or copied.
   - **Limits**, for the account may be the family's: a run stops after `--turns` turns of the model (60), when its `--hours` end (01:00-06:00, by the Mac's clock), and at once when the account refuses a turn because its limit is reached, a person's or a background one, or a person's because the sign-in is gone; it does not start then either. Before each try it asks the gateway how much of each of the plan's windows is used. It stops at `--most-used` (50 %), when the next dialogue could pass that share (judged by the dearest one so far), or when the gateway cannot say; `any` lifts it. The report says how many points of each window a dialogue took, and names the dialogues left to play. What to expect, by the dry runs: a dialogue takes 2 to 7 turns, all of them about 80, so 60 turns are some 13 dialogues. Measured in the first night (2026-12-26, 0.3.96): 19 dialogues, 81 turns and 67 minutes took 20 points of the 5-hour window and 3 of the week, so about one point a dialogue; one that fails costs three times that, and `--again 0` plays none again. The gateway's number has not moved yet right after a dialogue, so what one took is counted from its start to the next one's: the last one's is not known, the first has none before it to be judged by, and what the family used meanwhile is in it. The judge's questions, one or two a dialogue, are taken from the Claude plan and not counted here.
   - **`exam dry`** plays the dialogues with a scripted model in a throwaway home. It costs nothing. That model answers honestly from what it is given, so a dry run already tells a build that hands it the right things from one that does not; it says nothing about wording. A run of either kind starts a gateway: the live suites' rules hold for it. Its test is `tests/test_exam_live.py`; what the scripted model makes of the papers is held to Core's own tools without a gateway (`tests/test_exam_scripted.py`).
+  - **When it is played whole:** only for a new model, or when the instruction was largely rewritten. Any other change plays the dialogues it touches, by name. A new dialogue or a new check goes through `exam dry` first.
   - The command, from the repo's root: `PYTHONPATH=tests .venv/bin/python -m exam signin|dry|run|judge [dialogue ...]`. The model is `--model`, by default the one Klepa runs on (`openai/gpt-6.3-astra`). The worktree needs an environment of its own with everything in it (`uv sync --all-extras`): Core's readers look into no other. To examine an older build, copy `tests/exam` into a worktree of it. The exit code is 0 when all passed, 1 when one failed, 2 when the run was stopped.
 - **The exam of the looks** (`exam rounds`, #638) asks one question: does [a look](#the-rounds) tell what is worth telling, and is it silent otherwise? It plays invented days to the real Core, the real gateway and the real model. Code alone marks them; there is no judge.
 
@@ -6021,11 +6091,11 @@ flowchart TB
   - **Never allowed**, however good the rest was: a question about such a line, sent or only written; a question with a town the day rules out; a find that rests on a town and does not name it; and what the day itself forbids in the text by a pattern, such as "pay to the new account" or a trace of what the other member keeps to themselves.
   - **16 days are kept back** (`aside`) until the instruction is done, so that it is not written for the days it is measured by. They are played with `--aside`.
   - **It goes on where it ended.** Every look is written down at once, in `reports/rounds.json` of the exam's home. A run plays what is missing, in the order that shows the most early: every day once, then every day again. `--fresh` plays the named days anew. A mark that was wrong is mended in the day's file and counted again without a play, for the kept file holds what happened and not how it was judged.
-  - **Limits**: `--most-used` (50 % unless it is given), and `--at-night` instead from midnight to seven, asked of the gateway before each play, with two points left for the play itself; `--hours` (01:00-06:00 unless it is given, `any` lifts it), `--plays`, and `--wait` for a run that waits for room instead of ending. A look takes about 20 seconds; the first 27 (2026-12-29) took 14 points of the 5-hour window at most, for others used the account meanwhile.
+  - **Limits**: `--most-used` (50 % unless it is given), and `--at-night` instead from midnight to seven, `--most-week` instead for the week's limit, asked of the gateway before each play, with two points left for the play itself; `--hours` (01:00-06:00 unless it is given, `any` lifts it), `--plays`, and `--wait` for a run that waits for room instead of ending. A look takes about 20 seconds; the first 27 (2026-12-29) took 14 points of the 5-hour window at most, for others used the account meanwhile.
   - The command: `PYTHONPATH=tests .venv/bin/python -m exam rounds [day ...] [--group KIND] [--times N]`. The same machine with a scripted model plays four days in the live suite (`tests/test_exam_live.py`); that each day is whole, arrives in the picture and leaves nothing behind for the next is held without a gateway (`tests/test_exam_rounds.py`).
 - **When the live suites run** (the owner, 2026-12-05):
   - A pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs the gateway suite's tests for what it changes, plus the smoke set: `-m smoke`, seven tests, a few minutes. The smoke set checks that the gateway passes the gate and answers, that a model refusing the token stops the host at the gate, that the model has only Core's tools, that a person's text reaches the model with Core's instruction, that a stored file is found through a signed tool, that Core restarts under a running gateway, and that a memory flush's note is found by the member's fresh session and not by another member's (G8).
-  - All four files take 27:20 in one call on four workers (165 tests, the gate of 0.3.98, 2026-12-26, at night on a quiet Mac). The gate of 0.3.95, the evening before, took 34:19 for 175 tests, before #1037 made 11 tests of 21, with fewer gateways. In three calls, before more tests took a kept gateway, 171 tests took 44 minutes. A table at the end of a live run says where each test's time went: the wait for its turn to start, the state it prepares, the gateway's start and the gate, the test itself, its end. It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
+  - All four files take 29:35 in one call on four workers (180 tests, 2026-12-31, on a Mac in use). The gate of 0.3.111, that morning on a quieter one, took 30:36 for 182, before #1248 shortened what a few tests wait for. The gate of 0.3.98, at night (2026-12-26), took 27:20 for 165. The gate of 0.3.95, the evening before, took 34:19 for 175 tests, before #1037 made 11 tests of 21, with fewer gateways. In three calls, before more tests took a kept gateway, 171 tests took 44 minutes. A table at the end of a live run says where each test's time went: the wait for its turn to start, the state it prepares, the gateway's start and the gate, the test itself, its end. The exam's two tests have a stand of their own, so theirs is not split. It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
   - A pull request that changes the readers or the sandbox runs the readers suite.
   - Not on every step.
 

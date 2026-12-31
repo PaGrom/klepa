@@ -1353,6 +1353,7 @@ def _rounds(
                 language=LANGUAGES.get(cfg.locale.code, "English"),
                 web_title=cfg.locale.text("rounds_search"))  # fmt: skip
     clock = Clock(conn, own.members, zone, cfg.quiet_hours, limit.used, events, again=look.again)
+    look.against = clock.against  # before one that could not start is tried again
     look.sending = Sending(conn, outbox, cfg.locale, own.members, zone, cfg.quiet_hours, look.still,
                            look.town, tools.knowledge, events)  # fmt: skip
     if tools.reactions is not None:  # #1255
@@ -1766,6 +1767,7 @@ def _restore_forget(
         return forget.pending() or (chat is not None and (reset.holds(chat) or repairs.repairing(chat)))
 
     host.queue.held = held
+    host.supervisor.channel_waits = forget.before_channel
     assert host.tools.forgetting is not None
     host.tools.forgetting.held = forget.pending  # what was to be forgotten is looked for once the talks begin anew
     return forget

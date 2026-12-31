@@ -1247,6 +1247,16 @@ def birth_words() -> frozenset[str]:
 def load_locale(code: str, directory: Path | None = None) -> Locale:
     if not isinstance(code, str) or not _CODE.match(code):
         raise LocaleError(f"bad locale code: {code!r}")
+    return _of_the_package(code) if directory is None else _loaded(code, directory)
+
+
+@functools.cache
+def _of_the_package(code: str) -> Locale:
+    """Read once: every list of words above is made of all of them (#1260)."""
+    return _loaded(code, None)
+
+
+def _loaded(code: str, directory: Path | None) -> Locale:
     source = (directory if directory is not None else _packaged()).joinpath(f"{code}.toml")
     if not source.is_file():
         raise LocaleError(f"unknown locale: {code}")

@@ -421,7 +421,15 @@ class SessionPruner:
 class RestoreForget:
     """After a restore, people's sessions still hold the turns that came after the snapshot, facts hidden since
     among them. Every one is forgotten once the gateway runs, before any person's message is served (the queue's
-    `held`), at any hour: nobody is mid-conversation, since nothing was served yet."""
+    `held`), at any hour: nobody is mid-conversation, since nothing was served yet.
+
+    The channel waits for it (`before_channel`): OpenClaw drops for good a message whose talk begins anew before the
+    plugin is asked about it (#1264). After TRIES_BEFORE_CHANNEL failed tries it opens all the same, or nobody could
+    reach Klepa; the messages wait in Core, and only the talks still owed are tried again. A `retry` passes between a
+    failed try and the opening, for the gateway may still carry out a call that failed, and another before the next.
+    A gateway that was away closed the channel, so when it is back all this begins again."""
+
+    TRIES_BEFORE_CHANNEL = 2
 
     def __init__(
         self,
@@ -441,31 +449,62 @@ class RestoreForget:
         self.ready = ready
         self.clock = clock
         self.retry = retry
+        self._tries = 0
+        self._channel_may_open = False
+        self._begun: set[str] = set()  # by this Core; `held` keeps every turn from them until all have begun
 
     def pending(self) -> bool:
         return self.conn.execute("SELECT 1 FROM host_setting WHERE key = ?", (RESTORE_MARK,)).fetchone() is not None
 
+    def before_channel(self) -> bool:
+        return not self._channel_may_open and self.pending()
+
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set() and self.pending():
             if not self.ready():
+                self._tries, self._channel_may_open = 0, False
                 await sleep_or_stop(stop, min(self.retry, 1.0))
                 continue
-            failed = []
-            for person, (_, key) in self.members.items():
-                if await self.forget(key):
-                    self.conn.execute(
-                        "INSERT INTO host_setting(key, value) VALUES (?, ?) "
-                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        (f"session_forgotten:{person}", repr(self.clock())),
-                    )
-                else:
-                    failed.append(person)
-                    self.events.log("session_forget_failed", {"person": person, "after": "restore"})
-            if not failed:
+            if self._tries >= self.TRIES_BEFORE_CHANNEL and not self._channel_may_open:
+                self._channel_may_open = True
+                await self._pause(stop)  # what waited at Telegram comes in now
+                continue
+            self._tries += 1
+            if await self._try():
                 self.conn.execute("DELETE FROM host_setting WHERE key = ?", (RESTORE_MARK,))
                 self.events.log("restore_sessions_forgotten", {"people": len(self.members)})
                 return
-            await sleep_or_stop(stop, self.retry)
+            await self._pause(stop)
+
+    async def _pause(self, stop: asyncio.Event) -> None:
+        """`retry` seconds, or until the gateway goes away."""
+        left = self.retry
+        while left > 0 and self.ready() and not stop.is_set():
+            await sleep_or_stop(stop, min(left, 1.0))
+            left -= 1.0
+
+    async def _try(self) -> bool:
+        """Every talk still owed, once; whether all have begun anew."""
+        failed = False
+        for person, (_, key) in self.members.items():
+            if person in self._begun:
+                continue
+            try:
+                begun = await self.forget(key)
+            except Exception as exc:  # one person's must not keep the others from theirs
+                log.warning("a session was not forgotten after a restore: %s", type(exc).__name__)
+                begun = False
+            if begun:
+                self._begun.add(person)
+                self.conn.execute(
+                    "INSERT INTO host_setting(key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (f"session_forgotten:{person}", repr(self.clock())),
+                )
+            else:
+                failed = True
+                self.events.log("session_forget_failed", {"person": person, "after": "restore"})
+        return not failed
 
 
 class MainPrune:
