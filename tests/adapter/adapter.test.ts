@@ -448,6 +448,74 @@ test("register arms the hooks and a heartbeat service that beats at once", async
   }
 });
 
+test("a Core that is away is asked each second 120 times, and one that is there never more often", async (t) => {
+  const { dir, path } = keyFile();
+  const source = join(dir, "index.ts");
+  writeFileSync(source, "x");
+  const services: { start(): void; stop(): void }[] = [];
+  let failure: Error | undefined;
+  let beats = 0;
+  const core = fakeCore(() => ({ ok: true, problems: [] }));
+  const post: typeof core.post = async (...sent) => {
+    beats += 1;
+    if (failure !== undefined) throw failure;
+    return core.post(...sent);
+  };
+  const api = {
+    config: {},
+    pluginConfig: { socket: "/s", keyFile: path, policy: [] },
+    logger: { warn() {} },
+    on() {},
+    registerService(service: { start(): void; stop(): void }) {
+      services.push(service);
+    },
+  };
+  const seconds = async (count: number) => {
+    const before = beats;
+    for (let i = 0; i < count; i += 1) {
+      t.mock.timers.tick(1_000);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    return beats - before;
+  };
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
+  try {
+    register(api, post, source);
+    services[0]?.start();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(beats, 1);
+    assert.equal(await seconds(20), 4);
+
+    failure = Object.assign(new Error("connect ENOENT"), { code: "ENOENT" });
+    await seconds(5); // the next beat finds nobody there
+    const away = await seconds(60);
+    assert.ok(away >= 55 && away <= 75, `${away} tries in a minute`);
+    await seconds(60);
+    assert.equal(await seconds(60), 12); // away for long: as ever
+
+    failure = undefined;
+    await seconds(5); // it is back, and hears the next ones soon
+    assert.ok((await seconds(5)) >= 3);
+    assert.equal(await seconds(20), 4);
+
+    failure = new Error("Core did not answer in time");
+    assert.equal(await seconds(20), 4);
+
+    failure = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+    await seconds(5);
+    services[0]?.stop();
+    assert.equal(await seconds(20), 0);
+
+    failure = undefined;
+    services[0]?.start();
+    await seconds(5);
+    assert.equal(await seconds(20), 4);
+    services[0]?.stop();
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
 test("a hook OpenClaw refuses to register is left out of the heartbeat", async () => {
   const { dir, path } = keyFile();
   const source = join(dir, "index.ts");

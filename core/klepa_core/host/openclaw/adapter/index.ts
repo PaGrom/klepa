@@ -11,8 +11,8 @@
  * - before_agent_run asks Core whether the turn may reach the model;
  * - before_model_request masks what the provider sees; before_tool_call signs the calls of Core's tools;
  * - reply_payload_sending and message_sending let out only what an admitted run or Core wrote;
- * - a background service sends the heartbeat every 5 s: the hooks this plugin registered, the SHA-256 of this
- *   file, the configuration values Core checks, the model and the runtime.
+ * - a background service sends the heartbeat every 5 s, and each second for a while when no Core listens: the hooks
+ *   this plugin registered, the SHA-256 of this file, the configuration values Core checks, the model and the runtime.
  *
  * Without Core nothing goes through: before_dispatch then claims nothing, and before_agent_run, which OpenClaw
  * treats as a gate that fails closed, blocks the turn. The plugin never logs what people wrote.
@@ -77,6 +77,12 @@ const REMINDER_NOTE =
 export const TOOL_PREFIX = "klepa__"; // OpenClaw names an MCP tool <server>__<tool>
 export const TOOL_DOMAIN = "klepa-tool-call-v1";
 export const HEARTBEAT_MS = 5_000;
+// #1248: a Core that is not there is asked each second, so its return is not found out up to 5 s late. 120 times, a
+// restart's time, and then every 5 s again. Once it is back, 3 beats more come as soon: Core takes none for the gate
+// that came before its own look at the gateway.
+export const HEARTBEAT_SOON_MS = 1_000;
+export const HEARTBEAT_SOON_TRIES = 120;
+export const HEARTBEATS_AFTER_RETURN = 3;
 export const REQUEST_TIMEOUT_MS = 5_000;
 export const MAX_ANSWER_BYTES = 64 * 1024;
 export const SIGNATURE_HEADER = "x-klepa-signature";
@@ -356,6 +362,12 @@ export function postUnix(
       }
     });
   });
+}
+
+/** Whether the call failed because no Core listens: its socket, or the key it makes at its start, is not there. */
+export function nobodyThere(error: unknown): boolean {
+  const code = isRecord(error) ? error.code : undefined;
+  return code === "ENOENT" || code === "ECONNREFUSED";
 }
 
 /**
@@ -3835,6 +3847,15 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
   const sha256 = fileSha256(source);
   const tabs = new Tabs(() => loadBindings(), warn);
   let timer: ReturnType<typeof setInterval> | undefined;
+  let next: ReturnType<typeof setTimeout> | undefined; // the one beat between two of the timer's, never more
+  let missed = 0; // tries in a row that found nobody
+  let after = 0;
+  const soon = () => {
+    clearTimeout(next);
+    if (timer === undefined) return; // stopped meanwhile
+    next = setTimeout(beat, HEARTBEAT_SOON_MS);
+    next.unref();
+  };
   const beat = () => {
     link.send("heartbeat", { ...heartbeatFields(api, config, registrations, sha256), tabs: tabs.problem }).then(
       (answer) => {
@@ -3844,19 +3865,31 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
         spool.push(link).catch((error: unknown) => warn(`spooled: ${why(error)}`));
         const problems = Array.isArray(answer.problems) ? answer.problems.filter((p) => typeof p === "string") : [];
         if (problems.length > 0) warn(`Core rejects the heartbeat: ${problems.slice(0, 5).join(", ")}`);
+        if (missed > 0) after = HEARTBEATS_AFTER_RETURN;
+        missed = 0;
+        if (after > 0) {
+          after -= 1;
+          soon();
+        }
       },
-      (error: unknown) => warn(`heartbeat: ${why(error)}`),
+      (error: unknown) => {
+        warn(`heartbeat: ${why(error)}`);
+        if (!nobodyThere(error)) return; // a Core that is there and slow, or refuses, is not asked more often
+        missed += 1;
+        if (missed <= HEARTBEAT_SOON_TRIES) soon();
+      },
     );
   };
   api.registerService({
     id: "klepa-heartbeat",
     start() {
-      beat();
       timer = setInterval(beat, HEARTBEAT_MS);
       timer.unref();
+      beat();
     },
     stop() {
       clearInterval(timer);
+      clearTimeout(next);
       timer = undefined;
     },
   });
