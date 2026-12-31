@@ -204,6 +204,7 @@ async def _live_stand(
         await model.start()
     if old is not None:
         await keptgateway.move_in(old, install, fake_tg, service_tg, model)
+        keptgateway.signed_in(monkeypatch)
         proxy_port = old.ports["proxy"]
     elif folder is not None:
         proxy_port = await keptgateway.ports_of_its_own(fake_tg, service_tg, model)

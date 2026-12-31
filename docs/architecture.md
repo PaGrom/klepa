@@ -5979,6 +5979,10 @@ flowchart LR
   - *What is each test's own:* Core, started afresh and through the whole gate; `core.db`, the journal, the documents;
     the fake Telegram and the model, on the ports the gateway knows; a config of its own, for Core restarts the gateway
     itself when what it gives the gateway changed.
+  - *What the gate does not look at twice* (#1248): the first look for the model's sign-in, a process of OpenClaw's of
+    2 s, is answered by the stand, for a gate has seen it at the gateway's last start, and no test that keeps its gateway takes
+    it away. The model's probe comes after it all the same. Every later look in the test is the real one: of a Core that
+    starts again, or of a gateway that does, also for this test's own config.
   - *What stays:* OpenClaw's process, its config, its log and its state, without the saved media. The chats are reset as
     Core forgets one, and every other session is deleted. A chat is not deleted: OpenClaw's Telegram plugin would put
     its last messages into the next turn, and a reset after it would make the chat the gateway owner's (#766). Telegram's ids and Core's message numbers go on from the last test's,
