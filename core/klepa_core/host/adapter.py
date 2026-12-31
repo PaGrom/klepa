@@ -674,11 +674,13 @@ class AdapterServer:
             }
         recent = self.recent.block(sender_id) if self.recent is not None else ""  # 1b-6
         replayed = REPLAYED_SENDER if run_id.startswith(REPLAY_PREFIX) else ""  # #577
-        answering = searching = modules = ""
+        answering = searching = modules = asking = ""
         own = self._own_turn(run_id, sender_id, message) if run is RunKind.MEMBER else None
         if own is not None:
             answering = answer_now_part()
             extra.append(ANSWER_NOW)
+            if self.reactions is not None and sender_id is not None:  # #1255
+                asking = self.reactions.asking(run_id, sender_id, own)
         if own is not None and self._offer_search(run_id, own):
             searching = web_search_part()
             extra.append(WEB_SEARCH)
@@ -696,6 +698,7 @@ class AdapterServer:
             + modules
             + self._habits(sender_id)
             + recent
+            + asking
             + replayed
             + memory
             + (self._morning(message) if own is not None else ""),

@@ -3028,7 +3028,7 @@ async def test_channel_presses_reach_core_and_never_the_model(stand_args, fake_m
 
 
 # ---- #1255: a member's reactions ----
-UP = "\N{THUMBS UP SIGN}"
+UP, DOWN = "\N{THUMBS UP SIGN}", "\N{THUMBS DOWN SIGN}"
 
 
 def reactions_seen(live):
@@ -3079,6 +3079,58 @@ async def test_channel_a_reaction_starts_no_turn_and_the_next_one_is_told_of_it_
         [line] = [line for line in request.system.splitlines() if line.startswith(f"- {UP} on your answer of ")]
         assert line.endswith(" to: how long is the permit valid")
         assert not [r for r in fake_model.requests if "Telegram reaction added" in r.body]
+        no_notices(live)
+
+
+async def test_channel_after_three_bad_ones_she_asks_once_and_the_press_is_learned(stand_args, fake_model):
+    """#1255, step 3: a forward's turn is not told of them, the next one of the person's own words is, once; the press
+    on the label that says the change is what is learned."""
+    habit = {"kind": "length", "value": "shorter answers", "quote": "Shorter answers"}
+
+    def script(request):
+        said = request.human
+        if said.endswith("is the pool open") and not request.tool_results:
+            return fakemodel.Call("klepa__offer_answers", {"answers": ["Shorter answers", "All is well"]})
+        if said.endswith("Shorter answers") and not request.tool_results:
+            return fakemodel.Call("klepa__learn_habit", habit)
+        return fakemodel.Say("ANSWER to " + said.rpartition("] ")[2])
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model, host="reactions = true\n") as live:
+        await channel_open(live)
+        await told_of_reactions(live)
+        now = time.time()
+        with contextlib.closing(sqlite3.connect(live.cfg.core_db_path, timeout=10)) as conn, conn:
+            conn.executemany(
+                "INSERT INTO reaction(chat_id, message_id, person_id, emoji, sense, kind, about, at) "
+                "VALUES (?, ?, 'member', ?, 'bad', 'answer', '1', ?)",
+                [(MEMBER, message, DOWN, now - days * 86400) for message, days in ((2, 3), (3, 2), (4, 1))],
+            )
+        origin = {"type": "hidden_user", "sender_user_name": "Somebody", "date": 1}
+        live.telegram.add_text(MEMBER, "the pool closes in May", forward_origin=origin)
+        await wait_until(lambda: any("the pool closes in May" in r.human for r in fake_model.requests), timeout=90)
+        await wait_until(lambda: any(text.startswith("ANSWER to") for text in live.sent()), timeout=60)
+        assert not [r for r in fake_model.requests if "\n## Reactions\n" in r.system]
+        used = "SELECT COUNT(*) AS n FROM reaction WHERE used = 1"
+        assert query(live.cfg, used)[0]["n"] == 0
+        await answer_to(live, "is the pool open")
+        told = last_request(fake_model, "is the pool open").system
+        assert "They put a bad reaction on 3 of your answers lately" in told
+        assert told.count(f"\n- {DOWN} ") == 3
+        await wait_until(lambda: query(live.cfg, used)[0]["n"] == 3, timeout=30)
+
+        def buttons():
+            keyboards = [edit["reply_markup"]["inline_keyboard"] for edit in live.telegram.unbuttoned]
+            return [button for rows in keyboards for row in rows for button in row]
+
+        await wait_until(buttons, timeout=30)
+        [question] = [i for i in live.telegram.sent if i["params"].get("text") == "ANSWER to is the pool open"]
+        [label] = [one for one in buttons() if one["text"] == "Shorter answers"]
+        live.telegram.press(MEMBER, question["message"], label["callback_data"])
+        await wait_until(lambda: query(live.cfg, "SELECT 1 FROM habit"), timeout=90)
+        [learned] = query(live.cfg, "SELECT person_id, kind, value FROM habit")
+        assert (learned["person_id"], learned["kind"], learned["value"]) == ("member", "length", "shorter answers")
+        assert "\n## Reactions\n" not in last_request(fake_model, "Shorter answers").system
         no_notices(live)
 
 

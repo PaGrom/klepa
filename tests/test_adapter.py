@@ -2987,6 +2987,25 @@ async def test_an_answer_that_was_sent_is_known_by_its_message(channel):
     assert [facts[1:] for facts in seen.sent] == [(10, 11, 1600, True)]
 
 
+async def test_only_a_persons_own_turn_may_be_told_to_ask_about_bad_ones(channel):
+    adapter_server, adapter, conn, _ = channel
+    adapter_server.turns.agents = Agents({MEMBER: "m1", OWNER: "m2"})
+    adapter_server.reactions = seen = Seen()
+    seen.asking = lambda run, chat, person: f"\n\n## Reactions\n{run} {chat} {person}\n"
+    built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
+    asking = f"\n\n## Reactions\nrun-1 {MEMBER} member\n"
+    assert built["instruction"] == instruction("en") + answer_now_part() + asking
+    for run_id, ids in {"another": OWNER_IDS | {"sender_id": "5"}, "main": CHANNEL_IDS, REVIEW_RUN: REVIEW_IDS}.items():
+        built = (await adapter.send("prompt_built", run_id=run_id, **ids))[1]
+        assert "## Reactions" not in built.get("instruction", ""), run_id
+    message = job_message(conn, MEMBER)  # a reminder's words, on their own agent
+    adapter_server.turns.preregister(f"job-{message}", adapter.boot_id, message)
+    adapter_server.voice = SimpleNamespace(is_turn=lambda host_message_id: host_message_id == message)
+    ids = {**MEMBER_IDS, "session_key": f"agent:m1:klepa-say:{message}"}
+    built = (await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]
+    assert "## Reactions" not in built["instruction"]
+
+
 async def test_the_owner_hears_once_that_reactions_come_no_more(channel):
     adapter_server, adapter, *_ = channel
     adapter_server.alerts = FakeAlerts()

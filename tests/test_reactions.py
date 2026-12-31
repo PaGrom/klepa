@@ -14,7 +14,7 @@ from klepa_core.host.reactions import NOTE, Reactions, forget_old, plain
 from klepa_core.host.recent import Recent
 from klepa_core.host.tools import ToolRefused
 from klepa_core.privacy import PrivacyJournal
-from test_memory_tools import PERMIT, call, mem, turn  # noqa: F401
+from test_memory_tools import PERMIT, call, mem, record, turn  # noqa: F401
 from test_tools import KEY, NOW
 
 ZONE = ZoneInfo("Europe/Berlin")
@@ -298,3 +298,271 @@ def test_recall_says_so_while_they_were_not_told(mem, seen):  # noqa: F811
     turn(mem, OWNER, "run-10", "what do you know of me", 10)
     [item] = call(mem, "recall", {"mine": True}, run_id="run-10")["items"]
     assert str(item["heeded"]).startswith("not yet")
+
+
+# ---- the one question (#1255, step 3) --------------------------------------------------------------------------------
+BORED = "\N{YAWNING FACE}"
+DAY = 86400.0
+
+
+def reacted(seen, message, sign, *, ago=0.0, kind="answer", used=0, length=900, asked=None, chat=OWNER):
+    """One of theirs, put there so many days ago; on an answer, to the message before it."""
+    person = {OWNER: "owner", MEMBER: "member"}[chat]
+    at = seen.now[0] - ago * DAY
+    about = str(asked or message - 1) if kind == "answer" else f"{kind}:{message}:{person}"
+    seen.conn.execute(
+        "INSERT INTO reaction(chat_id, message_id, person_id, emoji, sense, kind, about, at, used) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (chat, message, person, sign, rx._SENSE[sign], kind, about, at, used),
+    )
+    if kind == "answer":
+        seen.conn.execute(
+            "INSERT INTO sent_answer(chat_id, message_id, asked, length, at) VALUES (?, ?, ?, ?, ?)",
+            (chat, message, int(about), length, at),
+        )
+
+
+def waits(mem, message, text="and what about Saturday", *, chat=OWNER, **raw):  # noqa: F811
+    """A message of theirs that waits for its answer, as Core read it at Telegram; `asking` for its turn."""
+    box, queue, journal = mem
+    update = 50_000 + message
+    said = {"message_id": message, "chat": {"id": chat}, "text": text, "as_sent": True} | raw
+    journal.append_batch([{"update_id": update, "message": said}], "t")
+    queue.enqueue(update, chat, message, chat, 1)
+    row = box.conn.execute("SELECT id FROM host_message WHERE message_id = ? AND chat_id = ?", (message, chat))
+    box.conn.execute(
+        "INSERT INTO host_update(update_id, host_message_id, issued_at) VALUES (?, ?, 0)", (update, row.fetchone()[0])
+    )
+
+
+def ask(seen, chat=OWNER, run="run-now"):
+    return seen.asking(run, chat, {OWNER: "owner", MEMBER: "member"}[chat])
+
+
+def three(seen, **more):
+    for number, ago in enumerate((3, 2, 1)):
+        reacted(seen, 101 + 2 * number, DOWN, ago=ago, **more)
+
+
+def test_three_bad_ones_have_one_turn_told(mem, seen):  # noqa: F811
+    turn(mem, OWNER, "run-100", "how long is the permit valid", 100)
+    seen.conn.execute("UPDATE host_message SET answered_at = 1")
+    three(seen)
+    reacted(seen, 111, HEART, ago=2, length=80)
+    waits(mem, 200)
+    told = ask(seen)
+    at = [f"{datetime.fromtimestamp(NOW - ago * DAY, ZONE):%Y-%m-%d %H:%M}" for ago in (3, 2, 1)]
+    assert told == rx.ASKING.format(
+        count=3,
+        what="answers",
+        share="length, form, tone",
+        label="Shorter answers",
+        bad=f"- {DOWN} {at[2]}, 900 characters\n- {DOWN} {at[1]}, 900 characters\n"
+        f"- {DOWN} {at[0]}, 900 characters, to: how long is the permit valid\n",
+        good=f"good ones on:\n- {HEART} {at[1]}, 80 characters\n",
+    )
+    assert "\\" not in told
+    assert "Learn nothing before they answer." in told
+    assert ask(seen) == told  # another attempt, or the replay after a turn that failed
+    seen.answered(OWNER, 199, 201, 5)  # an answer to something else
+    assert ask(seen) == told
+    seen.answered(OWNER, 200, 202, 5)
+    assert ask(seen) == ""
+    assert seen.conn.execute("SELECT SUM(used) FROM reaction").fetchone()[0] == 4
+    assert seen.conn.execute("SELECT 1 FROM host_setting WHERE key LIKE 'reactions_asked:%'").fetchone() is None
+
+
+def test_an_answer_whose_message_is_not_known_uses_them_up_too(mem, seen):  # noqa: F811
+    three(seen)
+    waits(mem, 200)
+    assert ask(seen)
+    seen.answered(OWNER, 200, None, None)
+    assert ask(seen) == ""
+
+
+def test_one_that_came_while_she_asked_counts_for_the_next_time(mem, seen):  # noqa: F811
+    three(seen)
+    waits(mem, 200)
+    ask(seen)
+    seen.now[0] += 5
+    reacted(seen, 131, DOWN)
+    seen.answered(OWNER, 200, 202, 5)
+    assert seen.conn.execute("SELECT message_id FROM reaction WHERE used = 0").fetchall()[0][0] == 131
+    seen.conn.execute("UPDATE host_message SET answered_at = 1")
+    waits(mem, 210)
+    reacted(seen, 133, DOWN)
+    assert ask(seen) == ""
+    seen.now[0] += DAY
+    reacted(seen, 135, BORED)
+    assert "on 3 of your answers" in ask(seen)
+
+
+@pytest.mark.parametrize(
+    ("those", "asks"),
+    [
+        ([(DOWN, 3), (DOWN, 2)], False),
+        ([(DOWN, 0), (DOWN, 0), (DOWN, 0)], False),  # all of one day
+        ([(DOWN, 1), (DOWN, 0), (BORED, 0)], True),
+        ([(DOWN, 61), (DOWN, 2), (DOWN, 1)], False),  # nobody looks so far back
+        ([(DOWN, 3), (DOWN, 2), (DOWN, 1), (UP, 1), (UP, 2), (HEART, 3)], False),  # no more than the good ones
+        ([(DOWN, 3), (DOWN, 2), (DOWN, 1), (UP, 1), (UP, 2)], True),
+        ([(DOWN, 3), (DOWN, 2), (DOWN, 1), (UP, 70), (UP, 70), (UP, 70)], True),
+    ],
+)
+def test_when_it_is_enough(mem, seen, those, asks):  # noqa: F811
+    for number, (sign, ago) in enumerate(those):
+        reacted(seen, 101 + 2 * number, sign, ago=ago)
+    waits(mem, 200)
+    assert bool(ask(seen)) is asks
+
+
+def test_each_kind_counts_alone_and_each_person(mem, seen):  # noqa: F811
+    reacted(seen, 101, DOWN, ago=2)
+    reacted(seen, 103, DOWN, ago=1)
+    reacted(seen, 105, DOWN, ago=1, kind="reminder")
+    reacted(seen, 105, DOWN, ago=1, chat=MEMBER)
+    waits(mem, 200)
+    waits(mem, 201, chat=MEMBER)
+    assert ask(seen) == ask(seen, MEMBER) == ""
+    reacted(seen, 107, DOWN, ago=3)
+    assert "answers" in ask(seen)
+    assert ask(seen, MEMBER) == ""
+
+
+@pytest.mark.parametrize(("kind", "label"), [("reminder", "Fewer reminders"), ("week_summary", "Shorter summaries")])
+def test_reminders_and_summaries_are_told_with_their_own_words(mem, seen, kind, label):  # noqa: F811
+    for number in range(3):
+        message = 101 + number
+        sent(seen.conn, f"{kind}:{message}:owner", OWNER, message, text="Pay the water {today}")
+        assert seen.take(OWNER, message, OWNER, DOWN) == "kept"
+        seen.now[0] += DAY
+    waits(mem, 200)
+    told = ask(seen)
+    assert f"'{label}'" in told
+    assert told.count("21 characters, Pay the water {today}\n") == 3
+
+
+def test_the_kind_with_the_most_is_asked_of_first_and_the_other_the_next_time(mem, seen):  # noqa: F811
+    three(seen)
+    for number in range(4):
+        sent(seen.conn, f"reminder:{120 + number}:owner", OWNER, 120 + number)
+        reacted(seen, 120 + number, DOWN, ago=number, kind="reminder")
+    waits(mem, 200)
+    assert "4 of your reminders" in ask(seen)
+    seen.answered(OWNER, 200, 202, 5)
+    seen.conn.execute("UPDATE host_message SET answered_at = 1")
+    waits(mem, 210)
+    assert "3 of your answers" in ask(seen)
+
+
+def test_only_a_turn_of_their_own_words_is_told(mem, seen):  # noqa: F811
+    """Core knows at this moment which messages wait, and not yet which one the turn answers."""
+    three(seen)
+    assert ask(seen) == ""  # none waits
+    waits(mem, 200, forward_origin={"type": "hidden_user"})
+    assert ask(seen) == ""
+    seen.conn.execute("UPDATE host_message SET answered_at = 1")
+    waits(mem, 210, as_sent=False)  # Core could not read it at Telegram: it may be a forward
+    assert ask(seen) == ""
+    seen.conn.execute("UPDATE host_message SET answered_at = 1")
+    waits(mem, 220, via_bot={"id": 1})
+    assert ask(seen) == ""
+    seen.conn.execute("UPDATE host_message SET answered_at = 1")
+    waits(mem, 230)
+    assert ask(seen)
+    waits(mem, 232)  # two wait: whose turn this is, nobody knows
+    assert ask(seen) == ""
+
+
+def test_a_press_a_file_and_a_joined_message_are_not_told_and_an_own_voice_message_is(mem, seen):  # noqa: F811
+    box, queue, journal = mem
+    three(seen)
+    journal.append_batch([{"update_id": 7, "callback_query": {"id": "1", "data": "x"}}], "t")
+    queue.enqueue(7, OWNER, 200, OWNER, 1)
+    issue = "INSERT INTO host_update(update_id, host_message_id, issued_at) SELECT id, id, 0 FROM host_message"
+    box.conn.execute(issue)
+    assert ask(seen) == ""
+    for update, name, kind in ((8, "file1", "photo"), (9, "voice1", "voice")):
+        box.conn.execute("DELETE FROM host_update")
+        record(box.conn, name, chat_id=OWNER, message_id=200 + update, kind=kind)
+        said = {"message_id": 200 + update, "as_sent": True}
+        journal.append_batch([{"update_id": update, "message": said}], "t")
+        box.conn.execute("UPDATE arrival SET update_id = ? WHERE evidence_id = ?", (update, name))
+        box.conn.execute(
+            "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) VALUES (?, 1, 'words', 'w', 0)",
+            (name,),
+        )
+        row = queue.enqueue_attachment(OWNER, [(update, 200 + update, name)])
+        box.conn.execute("INSERT INTO host_update(update_id, host_message_id, issued_at) VALUES (?, ?, 0)", (row, row))
+        assert bool(ask(seen)) is (kind == "voice")
+    waits(mem, 300)
+    box.conn.execute("DELETE FROM host_update WHERE host_message_id = ?", (row,))
+    assert ask(seen)
+    box.conn.execute(
+        "UPDATE host_message SET joined_to = (SELECT id FROM host_message WHERE message_id = 300) WHERE id = ?", (row,)
+    )
+    assert ask(seen) == ""
+
+
+def test_not_told_when_off_or_after_a_strangers_words(mem, seen, monkeypatch):  # noqa: F811
+    three(seen)
+    waits(mem, 200)
+    monkeypatch.setattr(rx, "read_a_stranger", lambda _, run: run == "run-mail")
+    assert ask(seen, run="run-mail") == ""
+    assert ask(seen)
+    seen.allow("owner", False)
+    assert ask(seen) == ""
+
+
+def test_another_bad_sign_on_the_same_answer_is_no_new_one(mem, seen):  # noqa: F811
+    reacted(seen, 101, DOWN, ago=1, used=1)
+    turn(mem, OWNER, "run-100", "words", 100)
+    assert seen.take(OWNER, 101, OWNER, BORED) == "kept"
+    assert tuple(seen.conn.execute("SELECT emoji, used FROM reaction").fetchone()) == (BORED, 1)
+    seen.take(OWNER, 101, OWNER, UP)
+    assert tuple(seen.conn.execute("SELECT emoji, used FROM reaction").fetchone()) == (UP, 0)
+
+
+def test_what_was_forgotten_is_not_told_of(mem, seen):  # noqa: F811
+    turn(mem, OWNER, "run-100", "valid until 07.11.2026", 100)
+    fact = call(mem, "remember", PERMIT, run_id="run-100")["fact"]
+    seen.conn.execute("UPDATE host_message SET answered_at = 1")
+    three(seen)
+    waits(mem, 200)
+    assert "07.11.2026" in ask(seen)
+    call(mem, "forget", {"item": fact}, run_id="run-100")
+    assert ask(seen) == ""  # two are left
+
+
+def test_a_fault_costs_the_question_and_not_the_answer(mem, seen, monkeypatch):  # noqa: F811
+    three(seen)
+    waits(mem, 200)
+    monkeypatch.setattr(rx, "one_line", lambda *_: 1 / 0)
+    assert ask(seen) == ""
+    logged = seen.conn.execute("SELECT data FROM event_log WHERE kind = 'reactions_asking_failed'").fetchone()
+    assert json.loads(logged[0]) == {"error": "ZeroDivisionError"}
+
+
+def test_the_press_on_the_label_is_learned_and_a_bare_yes_is_not(mem, seen):  # noqa: F811
+    """Why the label has to say the change: a press is the person's message with that text, and no more."""
+    box, queue, journal = mem
+    sent(box.conn, "x", OWNER, 199)
+    for message, label in ((200, "Shorter answers"), (210, "Yes")):
+        ident = f"{message:032d}"
+        box.conn.execute(
+            "INSERT INTO button_action(id, chat_id, action, outbound_key, expires_at) VALUES (?, ?, ?, 'x', ?)",
+            (ident, OWNER, f"answer:{label}", NOW + 600),
+        )
+        press = {"id": "1", "from": {"id": OWNER}, "data": f"klepa:{ident}"}
+        journal.append_batch([{"update_id": message, "callback_query": press}], "t")
+        queue.enqueue(message, OWNER, message, OWNER, 1)
+        box.conn.execute(
+            "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, "
+            "registered_at, expires_at) SELECT ?, 'boot', ?, ?, ?, id, ?, ? FROM host_message WHERE message_id = ?",
+            (f"run-{message}", OWNER, OWNER, NOW, NOW, NOW + 600, message),
+        )
+    habit = {"kind": "length", "value": "shorter answers"}
+    done = call(mem, "learn_habit", habit | {"quote": "Shorter answers"}, run_id="run-200")
+    assert done["status"] == "learned"
+    with pytest.raises(ToolRefused):
+        call(mem, "learn_habit", habit | {"quote": "Yes"}, run_id="run-210")
