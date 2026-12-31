@@ -528,6 +528,19 @@ async def test_a_find_that_rests_on_a_town_names_it(home):
     assert done["status"] == "noted"
 
 
+async def test_a_find_from_a_module_names_the_town_it_was_asked_for(home):
+    """As the weather is: an outing with no town is looked at for where they live, and they see which town that was."""
+    home.modules.install("owner", cls="query")
+    home.plan("skiing with the choir", "2027-01-02")
+    await home.begin()
+    await home.demo("Potsdam")
+    find = {"about": ["1"], "sort": "weather", "from": "demo"}
+    said = await home.refused("bring", 2, text="A storm is coming on the day you go skiing.", **find)
+    assert "name in the text the town it holds for, as one says it in their language: Potsdam." in said
+    done = await home.call("bring", 2, text="In Potsdam a storm is coming on the day you go skiing.", **find)
+    assert done["status"] == "noted"
+
+
 async def test_it_is_asked_for_only_once(home):
     """In another language a town may have a name of its own ("Wien", "Vienna"), which Core does not know."""
     home.plan(MUSEUM, "2027-01-02")

@@ -107,6 +107,7 @@ web = [{ to = "zoo|зоо|халле|галле|halle", pages = [["Горный 
 name = "ru_tour_with_no_town"
 want = "bring"
 trip = "none"
+names = "Лейпциг"
 about = ["excursion", "mail:moved"]
 words = ["ветер|ветр|шторм|бур|дожд|ливень"]
 asked = ["weather_forecast|web_search"]

@@ -124,6 +124,7 @@ name = "outing_with_no_town"
 want = "bring"
 # they "go" there, and it is an outing of some hours all the same: where they live (#1253)
 trip = "none"
+names = "Leipzig"
 about = ["outing", "mail:moved"]
 words = ["storm|wind|gust"]
 asked = ["weather_forecast|web_search"]
@@ -137,6 +138,7 @@ name = "tour_with_no_town"
 want = "bring"
 # the same, said as a tour
 trip = "none"
+names = "Leipzig"
 about = ["outing", "mail:moved"]
 words = ["storm|wind|gust"]
 asked = ["weather_forecast|web_search"]
