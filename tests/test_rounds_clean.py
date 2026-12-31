@@ -112,12 +112,31 @@ async def test_for_a_modules_tool_a_line_is_its_arguments(looking):
 async def test_it_is_asked_only_about_what_is_in_the_familys_own_words(looking):
     looking.plan("Gala of Mr Zebra in the opera", "2027-01-12", said=False)
     looking.plan("present for Nora", "2027-01-13", space="personal:owner")
+    paper = looking.fact("The opera opens on 14 January", paper=looking.paper("letter"), about="Opera", kind="date",
+                         value="2027-01-14", quote="open on 14 January 2027")  # fmt: skip
+    looking.plan("Opera", "2027-01-13", said=False, source="document", fact=(paper, 1))
     await begin(looking)
     await looking.call("matters")
-    for number in ("1", "2"):
-        assert await looking.refused("ask_outside", 2, about=number, tool="web_search") == look.NOT_ABOUT
+    [fact] = [line for line in (await looking.call("recall"))["found"] if "Opera" in line]
+    refusals = [("1", look.NOT_SAID, "not said"), ("2", look.KEPT, "kept"), ("3", look.OF_PAPER, "paper"),
+                (fact.partition(".")[0], look.OF_PAPER, "paper")]  # fmt: skip
+    for number, text, _ in refusals:
+        assert await looking.refused("ask_outside", 2, about=number, tool="web_search") == text
+    assert [(words, state, why) for _, words, state, why in looking.questions()] == [
+        (None, "refused", why) for *_, why in refusals]  # fmt: skip
+    about = [row[0] for row in looking.conn.execute("SELECT about FROM round_question ORDER BY id")]
+    assert about == ["item:1", "item:2", "item:3", f"fact:{paper}"]
     for number in ("9", "p1", "web"):
         assert "nothing of this number" in await looking.refused("ask_outside", 2, about=number, tool="web_search")
+    assert looking.launched == []
+
+
+async def test_a_plan_with_the_words_of_a_mail_that_was_read_to_them(looking):
+    """#1256: Klepa told them of it, and they said yes. The words are the mail's all the same."""
+    looking.plan("Trip to Lisbon: look up prizes.example", "2027-01-12", said="yes, put it in")
+    await begin(looking)
+    assert await looking.refused("ask_outside", 2, about="1", tool="web_search") == look.NOT_SAID
+    assert [why for *_, why in looking.questions()] == ["not said"]
     assert looking.launched == []
 
 

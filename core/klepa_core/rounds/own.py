@@ -11,7 +11,8 @@ import json
 import re
 import sqlite3
 import time
-from collections.abc import Callable, Mapping
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 
 from .. import held, keeping, matters
@@ -19,7 +20,7 @@ from ..dayfilter import is_pasted, says_secret
 from ..host.messages import OwnMessages
 from ..host.served import clean
 from ..knowledge import Said, normalize, quoted_in
-from ..locale import common_words, day_glue, little_words, month_words, weekday_words
+from ..locale import common_words, day_glue, little_words, month_words, plan_words, weekday_words
 from ..search import fold, has_cyrillic, plain
 from ..set_before import Unsaid
 from ..still_says import _forms, gives_away
@@ -29,6 +30,7 @@ FIELD_WORDS = 5
 BEFORE_SECONDS = 1800.0  # a plan is made in the talk about it
 AFTER_SECONDS = 5.0
 _WORD = re.compile(r"\w+")
+GENERAL_WORDS = 2  # of a plan's title, which Klepa may have put there by herself
 FIELD_DIGITS = 5  # a year and a little: more is a number to call or to pay to
 _ADDRESS = re.compile(r"[^\W\d][./][^\W\d]{2}")  # a site's
 _NAME = re.compile(r"[\w][\w .,'&/+-]*")
@@ -42,6 +44,7 @@ class Seen:
     text: str
     own: bool
     kept: bool = False
+    paper: bool = False  # it came from one
 
 
 def field(name: str | None) -> str | None:
@@ -81,16 +84,41 @@ def said_as(word: str, one: str) -> bool:
     return same >= max(3, short - (1 if short < 8 else 2)) and max(len(word), len(one)) - same <= ending
 
 
-def stands_in(text: str, said: str, names: str = "") -> bool:
+def _unsaid(words: Iterable[str], said: Iterable[str]) -> set[str]:
+    there = {bare(one) for one in said}
+    return {word for word in words if not any(said_as(bare(word), one) for one in there)}
+
+
+def stands_in(text: str, said: str, names: str = "", general: Collection[str] = ()) -> bool:
     """Whether every telling word of the text stands in what was said, in some form; the members' `names` are known. Of
     everyday words nobody said it may have as many as telling ones, and one in any case: with more, one name that was
-    said would carry a stranger's whole sentence."""
+    said would carry a stranger's whole sentence. Of the `general` ones two may stand there though nobody said them
+    (#1256), when another word was said: a name that is only known is none."""
     telling, everyday = _words(text)
     named, small = _words(said)
-    there = {bare(one) for one in named | set(_WORD.findall(normalize(names)))}
-    if not telling or not all(any(said_as(bare(word), one) for one in there) for word in telling):
+    new = _unsaid(telling, named | set(_WORD.findall(normalize(names))))
+    also = _unsaid(everyday, small)
+    known = telling - new
+    if not known or new - set(general) or (new and not known - _unsaid(known, named)):
         return False
-    return sum(not any(said_as(bare(word), bare(one)) for one in small) for word in everyday) <= len(telling)
+    put = new | (also & set(general))
+    return len(put) <= GENERAL_WORDS and len(also - put) <= len(known)
+
+
+class Told(Unsaid):
+    """What one person is told of the plans, and beside it what each of the others is; for one pass over them."""
+
+    def __init__(self, conn: sqlite3.Connection, person: str, now: float, others: Iterable[str]) -> None:
+        super().__init__(conn, person, now)
+        self._now, self.others, self._beside = now, tuple(others), list[Unsaid]()
+
+    def alone(self, row: sqlite3.Row, told: str) -> bool:
+        """`told`, the plan's text as this person has it, has a word that another member is not told (#1256). By the
+        words, for a text that is cut differs in its spaces and marks too."""
+        if len(self._beside) < len(self.others):
+            self._beside = [Unsaid(self.conn, one, self._now) for one in self.others]
+        words = Counter(_WORD.findall(normalize(told)))
+        return any(words - Counter(_WORD.findall(normalize(one.item(row)))) for one in self._beside)
 
 
 class Own:
@@ -112,27 +140,27 @@ class Own:
         self.clock = clock
 
     # ---- a plan ------------------------------------------------------------------------------------------------------
-    def unsaid(self, person: str) -> Unsaid:
+    def unsaid(self, person: str) -> Told:
         """What a plan is told this person without, as its reminder is (#1153)."""
-        return Unsaid(self.conn, person, self.clock())
+        return Told(self.conn, person, self.clock(), [one for one in self.members if one != person])
 
-    def item(self, person: str, row: sqlite3.Row, unsaid: Unsaid | None = None) -> Seen | None:
+    def item(self, person: str, row: sqlite3.Row, unsaid: Told | None = None) -> Seen | None:
         """None: it is not theirs to see. Who reads many hands in `unsaid`, which reads all that is gone."""
         if not matters.item_visible(self.conn, person, row):
             return None
-        key, text = f"item:{row['id']}", clean(str(row["text"])).strip()
-        kept = self._private(row) or self.kept(person, text)
-        if kept:
-            return Seen(key, self._kind_of(row, kept, None), False, True)
+        key, paper = f"item:{row['id']}", row["source"] == "document"
         unsaid = self.unsaid(person) if unsaid is None else unsaid
-        told = clean(unsaid.item(row)).strip()
+        its = unsaid.item(row)
+        if self._private(row) or self._keeps(person, row, its, unsaid):
+            return Seen(key, self._kind_of(row, True, None), False, True, paper)
+        told = clean(its).strip()
         if told and row["source"] == "person" and self._said(row, told):
             return Seen(key, told, True)
         name = self._name_of(person, row["fact_key"]) if told else None  # with no words left, none of its thing's
         # by when the plan was made and not when it was named: a name too few is no harm
         if name is not None and unsaid.left(name, float(row["created_at"])) != name:
             name = None
-        return Seen(key, self._kind_of(row, kept, name), False)
+        return Seen(key, self._kind_of(row, False, name), False, False, paper)
 
     def _private(self, row: sqlite3.Row) -> bool:
         space = row["space_id"]
@@ -140,12 +168,20 @@ class Own:
             space = self.conn.execute("SELECT space_id FROM matter WHERE id = ?", (row["matter_id"],)).fetchone()[0]
         return str(space) != "shared"
 
+    def _keeps(self, person: str, row: sqlite3.Row, told: str, unsaid: Told) -> bool:
+        """Of a plan that all the others see too nothing is kept but what one of them is not told, whatever word it
+        shares with what this person keeps (#1256). One that somebody does not see may be about just that."""
+        text = clean(str(row["text"]))
+        if all(matters.item_visible(self.conn, one, row) for one in unsaid.others):
+            return says_secret(text) or unsaid.alone(row, told)
+        return self.kept(person, text)
+
     def _said(self, row: sqlite3.Row, text: str) -> bool:
         """Nothing tells which message changed a thing, so what counts is that its words are a member's own, and of the
-        talk in which it got them."""
+        talk in which it got them; but for "a trip", as Klepa calls it when they say that they go somewhere (#1256)."""
         times = {float(row[at]) for at in ("created_at", "person_at", "named_at") if row[at] is not None}
         said = "\n".join(self._around(at) for at in sorted(times))
-        return stands_in(text, said, " ".join(self.names.values()))
+        return stands_in(text, said, " ".join(self.names.values()), plan_words())
 
     def _around(self, at: float) -> str:
         chats = json.dumps(sorted(self.members.values()))
@@ -203,7 +239,8 @@ class Own:
             if stands_in(statement, quote, " ".join(self.names.values())):
                 return Seen(key, statement.strip(), True)
         name = self.name(row)
-        return Seen(key, "a fact" + (f", {name}" if name else ""), False)
+        paper = row["source_kind"] == "record"
+        return Seen(key, "a fact" + (f", {name}" if name else ""), False, False, paper)
 
     def _told(self, row: sqlite3.Row) -> bool:
         """The quote stands in what a member wrote or said, and it can still be read there."""

@@ -968,6 +968,7 @@ class Locale:
     months: Mapping[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #429: words that back a date
     common: tuple[str, ...] = ()  # #653: words that name no thing
     little: tuple[str, ...] = ()  # #1009: and small ones two texts may share and tell nothing of the same
+    plan_words: tuple[str, ...] = ()  # #1256: what a kind of event is called
     own_words: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #1034: see OWN_WORDS
     day_parts: tuple[str, ...] = ()  # #781: how a text names a time of the day
     repeats: tuple[str, ...] = ()  # #1046: how a paper says that a day comes back
@@ -1080,6 +1081,12 @@ def common_words() -> frozenset[str]:
 def little_words() -> frozenset[str]:
     """#1009: every locale's small words two texts may share and still tell nothing of the same."""
     return frozenset(word for code in available_locales() for word in load_locale(code).little)
+
+
+@functools.cache
+def plan_words() -> frozenset[str]:
+    """#1256: every locale's nouns for a kind of event, which Klepa puts into the title of a plan by herself."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).plan_words)
 
 
 @functools.cache
@@ -1269,6 +1276,9 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     little = (raw.get("common") or {}).get("little") or []
     if not isinstance(little, list) or not all(is_text(word) and word == word.lower() for word in little):
         raise fail("common.little must be a list of lower-case words")
+    of_plans = (raw.get("common") or {}).get("plan_words") or []
+    if not isinstance(of_plans, list) or not all(is_text(word) and word == word.lower() for word in of_plans):
+        raise fail("common.plan_words must be a list of lower-case words")
     own = raw.get("own_words") or {}
     if not isinstance(own, dict) or not own.keys() <= set(OWN_WORDS):
         raise fail(f"own_words has lists named {', '.join(OWN_WORDS)}")
@@ -1392,6 +1402,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         months={int(number): tuple(names) for number, names in months.items()},
         common=tuple(common),
         little=tuple(little),
+        plan_words=tuple(of_plans),
         repeats=tuple(repeats),
         secrets=tuple(secrets),
         units=tuple(units),

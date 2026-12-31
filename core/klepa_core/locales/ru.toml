@@ -985,6 +985,15 @@ little = [
     "добавил", "добавила", "скоро", "скажи", "сказал", "сказала", "сказать", "хочу", "хочет", "знает", "знаю",
     "кто", "что", "где", "когда", "который", "которая", "дома", "домой",
 ]
+# #1256: nouns for a kind of event, and the family: Klepa puts them into a plan's title by herself, so up to two of them
+# make nobody else's words of it. No verb, nothing of buying, paying, ordering or cancelling, nothing of health or the law
+plan_words = [
+    "поездка", "поездки", "поездку", "путешествие", "путешествия", "визит", "визита", "посещение", "посещения",
+    "экскурсия", "экскурсии", "экскурсию", "прогулка", "прогулки", "прогулку", "пикник", "пикника", "встреча",
+    "встречи", "встречу", "ужин", "обед", "завтрак", "праздник", "праздника", "вечеринка", "вечеринки",
+    "отпуск", "отпуска", "каникулы", "событие", "мероприятие", "семья", "семьи", "семью", "семьёй", "семьей",
+    "семейный", "семейная", "семейное", "семейную", "семейные",
+]
 
 # #1034: whether a fact says no more than the person's own words. A closed list: a word that is in none of these and not
 # in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;

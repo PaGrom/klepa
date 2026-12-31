@@ -865,6 +865,13 @@ little = [
     "added", "got", "gets", "visit", "visits", "visited", "home", "say", "says", "said", "soon", "today", "let",
     "make", "made", "want", "wants", "need", "needs", "know", "knows", "who", "what", "when", "where", "which",
 ]
+# #1256: nouns for a kind of event, and the family: Klepa puts them into a plan's title by herself, so up to two of them
+# make nobody else's words of it. No verb, nothing of buying, paying, ordering or cancelling, nothing of health or the law
+plan_words = [
+    "trip", "journey", "outing", "excursion", "visit", "picnic", "appointment", "meeting", "gathering",
+    "dinner", "lunch", "breakfast", "brunch", "party", "celebration", "holiday", "holidays", "vacation",
+    "event", "family",
+]
 
 # #1034: whether a fact says no more than the person's own words. A closed list: a word that is in none of these and not
 # in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;

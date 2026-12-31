@@ -909,6 +909,18 @@ little = [
     "урадио", "урадила", "додај", "додати", "додао", "додала", "ускоро", "реци", "рекао", "рекла", "рећи", "хоћу",
     "хоће", "зна", "знам", "ко", "шта", "где", "када", "који", "која", "кући",
 ]
+# #1256: nouns for a kind of event, and the family: Klepa puts them into a plan's title by herself, so up to two of them
+# make nobody else's words of it. No verb, nothing of buying, paying, ordering or cancelling, nothing of health or the law
+plan_words = [
+    "putovanje", "putovanja", "izlet", "izleta", "poseta", "posete", "posetu", "piknik", "sastanak", "sastanka",
+    "termin", "okupljanje", "večera", "večere", "večeru", "ručak", "ručka", "doručak", "proslava", "proslave",
+    "proslavu", "žurka", "žurke", "žurku", "praznik", "odmor", "odmora", "raspust", "događaj", "porodica",
+    "porodice", "porodicu", "porodicom", "porodični", "porodična", "porodično", "porodičnu", "путовање",
+    "путовања", "излет", "излета", "посета", "посете", "посету", "пикник", "састанак", "састанка", "термин",
+    "окупљање", "вечера", "вечере", "вечеру", "ручак", "ручка", "доручак", "прослава", "прославе", "прославу",
+    "журка", "журке", "журку", "празник", "одмор", "одмора", "распуст", "догађај", "породица", "породице",
+    "породицу", "породицом", "породични", "породична", "породично", "породичну",
+]
 
 # #1034: whether a fact says no more than the person's own words. A closed list: a word that is in none of these and not
 # in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;

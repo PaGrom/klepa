@@ -169,7 +169,8 @@ class Laying:
 
     # ---- plans -------------------------------------------------------------------------------------------------------
     def _plan(self, one: Mapping[str, Any], dates: Dates) -> str:
-        """`kept`: theirs alone. `both`: the two of them have it. `says`: the words it was made of, if others."""
+        """`kept`: theirs alone. `both`: the two of them have it. `says`: the words it was made of, if others;
+        `mails`: a letter's are in it, so none of it is the family's."""
         person, at = one.get("by", "first"), self._at(one.get("ago", 5))
         self._says(one.get("says", one["plan"]), person, at - 20)
         kind, on = one.get("kind", "event"), one.get("on")
