@@ -46,6 +46,8 @@ class Judged:
         upto = its.texts.get(one, 0)
         if upto is not None and upto < its.change:
             rows = self._rows(person) if rows is None else rows
+            if len(its.texts) >= MOST:
+                its.texts.clear()
             new = [said for key, said in rows.items() if its.keeps[key] > upto]
             its.texts[one] = None if any(gives_away(text, "", said, self.names) for said in new) else its.change
         return its.texts.get(one, 0) is None
@@ -59,8 +61,6 @@ class Judged:
         if new := there - its.keeps.keys():
             its.change += 1
             its.keeps |= dict.fromkeys(new, its.change)
-        if len(its.texts) > MOST:
-            its.texts = {}
 
     def _rows(self, person: str) -> dict[bytes, Said]:
         rows = self.conn.execute(

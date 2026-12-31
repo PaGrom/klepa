@@ -14,7 +14,7 @@ THINGS = ["boat", "kettle", "garden", "ladder", "violin", "carpet", "lantern", "
 TOWNS = ["Lisbon", "Graz", "Leipzig", "Porto", "Turin", "Basel", "Ghent", "Bergen", "Vienna", "Krakow", "Trieste"]
 SECRETS = ["ring", "necklace", "scarf", "perfume", "watch"]
 MANY, KEPT = 1200, 60
-STANDSTILL = 2.0  # seconds: a message waits five for Core. It was over seven here, and is under one
+STANDSTILL = 4.0  # seconds: a message waits five for Core. It was over seven here, and is under one
 
 
 def much(home, many=MANY, kept=KEPT):

@@ -172,6 +172,42 @@ async def test_a_look_that_was_put_off_to_it_stays_with_it(looking):
     assert "First of all" in looking.launches[-1][1]
 
 
+async def test_while_it_waits_nothing_is_made_ready_for_it(looking, monkeypatch):
+    """That goes through all they have, and the reader comes by every second."""
+    made = []
+
+    async def ready(own, days, person):
+        made.append(person)
+
+    monkeypatch.setattr("klepa_core.rounds.steps.ready", ready)
+    await refused(looking, None)
+    made.clear()
+    assert await tried(looking, 120) == 0
+    assert made == []
+    looking.reader.launch = looking.launch
+    assert await tried(looking, 1800) == 1
+    assert "owner" in made
+
+
+async def test_before_it_is_tried_again_the_clock_is_asked_again(looking):
+    """The plan's five hours may be used up by then, or they are in the middle of a talk."""
+    asked, why = [], ["limit"]
+
+    async def against(person, but):
+        asked.append((person, but))
+        return why[0]
+
+    looking.look.against = against
+    await refused(looking)
+    assert asked == []  # the clock had said yes to the first try
+    looking.reader.launch = looking.launch
+    assert await tried(looking, 1800) == 0
+    assert asked == [("owner", looking.round)]  # and not at every second
+    why[0] = None
+    assert await tried(looking, 120) == 1
+    assert looking.row()["state"] == "running"
+
+
 async def test_three_hours_after_its_time_it_is_given_up(looking):
     await refused(looking)
     looking.now[0] = at("2026-12-28 13:59")

@@ -13,7 +13,7 @@ import asyncio
 import contextlib
 import json
 import sqlite3
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import replace
 from datetime import datetime
 from datetime import time as time_of_day
@@ -52,6 +52,7 @@ NO_SEARCH = "The web cannot be searched in this look. Go on without it, and gues
 NO_ENDING = "no ending"  # `round.why` of a run that said nothing
 NOT_STARTED = "not started"  # the gateway did not take it, or its run was refused before it began
 RETRY_SECONDS = 300.0  # what held it up is hardly over at once
+ASK_SECONDS = 60.0  # what the clock has against it is asked again after this
 NO_TOOL = "There is no such tool in this look. {these}"
 KEPT = "That one is kept, so nothing is asked outside about it. Go on without asking."
 NOT_SAID = "Nothing is asked outside about that one: its words are not the family's own. Go on without asking about it."
@@ -90,6 +91,9 @@ class Look:
         self._searched: dict[tuple[str, str], tuple[str, str | None]] = {}
         self._old: dict[int, list[str]] = {}  # the keys of the remarks laid into its picture
         self._waits: dict[int, float] = {}  # one that could not start: not before this
+        self._cleared: set[int] = set()  # one of these that may begin
+        # what the clock has against a round of this person now, but for this one itself
+        self.against: Callable[[str, int], Awaitable[str | None]] | None = None
         self.shown, self.language, self.web_title = Shown(), language, web_title
         self.still = Still(own_box.own, own_box.days, own_box.paper, clock=self.pictures.clock)
         self.again = Again(self.pictures, self.marks, self.still, quiet)
@@ -117,7 +121,7 @@ class Look:
             if int(row["attempts"]) and not self._in_time(row):
                 self._end(number, "failed", NOT_STARTED)
                 continue
-            if self.pictures.clock() < self._waits.get(number, 0.0):
+            if int(row["attempts"]) and number not in self._cleared:
                 continue
             if self.news is None:
                 return number, person
@@ -127,6 +131,20 @@ class Look:
             elif self._new[number].done():
                 return number, person
         return None
+
+    async def may_begin(self, number: int, person: str, tried: bool) -> bool:
+        """Whether a queued one waits for nothing but its turn. One that could not start waits its minutes, and then
+        for whatever the clock would have a new one wait for (#1260)."""
+        if not tried:
+            return True
+        self._cleared.discard(number)
+        if self.pictures.clock() < self._waits.get(number, 0.0):
+            return False
+        if self.against is not None and await self.against(person, number) is not None:
+            self._waits[number] = self.pictures.clock() + ASK_SECONDS
+            return False
+        self._cleared.add(number)
+        return True
 
     def started(self, number: int, message: int) -> None:
         self.conn.execute(
@@ -188,6 +206,7 @@ class Look:
         with a picture of then."""
         self.conn.execute("UPDATE round SET state = 'queued', started_at = NULL WHERE id = ?", (number,))
         self._waits[number] = self.pictures.clock() + RETRY_SECONDS
+        self._cleared.discard(number)
         self._let_go(number, well=False)
         self.events.log("look_put_back", {})
 
@@ -198,6 +217,7 @@ class Look:
         )
         well = state == "done" and why != REFUSED  # else all of it may come again
         self._waits.pop(number, None)
+        self._cleared.discard(number)
         self._let_go(number, well=well)
         self.again.ended(number, self._person(number), well=well)
         self.events.log("look_over", {"state": state, "why": why})

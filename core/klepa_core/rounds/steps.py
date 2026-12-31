@@ -73,10 +73,15 @@ class Steps:
 
     async def ready(self, served: Collection[str]) -> None:
         """The long work of the looks that wait, in pieces, before anything of them begins."""
-        waiting = "SELECT DISTINCT person_id FROM round WHERE state = 'queued' ORDER BY person_id"
-        for (person,) in self.conn.execute(waiting).fetchall():
-            if person in served and person in self.pictures.chats:
-                await ready(self.pictures.own, self.pictures.days, str(person))
+        waiting = "SELECT id, person_id, attempts FROM round WHERE state = 'queued' ORDER BY queued_at, id"
+        people = dict[str, None]()
+        for number, person, attempts in self.conn.execute(waiting).fetchall():
+            if person not in served or person not in self.pictures.chats:
+                continue
+            if self.look is None or await self.look.may_begin(int(number), str(person), bool(attempts)):
+                people[str(person)] = None
+        for person in people:
+            await ready(self.pictures.own, self.pictures.days, person)
 
     def of_message(self, message: int) -> Unit | None:
         """Whose step this background message is."""

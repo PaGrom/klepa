@@ -1339,6 +1339,7 @@ def _rounds(
                 language=LANGUAGES.get(cfg.locale.code, "English"),
                 web_title=cfg.locale.text("rounds_search"))  # fmt: skip
     clock = Clock(conn, own.members, zone, cfg.quiet_hours, limit.used, events, again=look.again)
+    look.against = clock.against  # before one that could not start is tried again
     look.sending = Sending(conn, outbox, cfg.locale, own.members, zone, cfg.quiet_hours, look.still,
                            look.town, tools.knowledge, events)  # fmt: skip
     steps = Steps(picking, words, look)
