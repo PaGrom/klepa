@@ -2,6 +2,7 @@
 stay due and come without it."""
 
 import json
+import re
 from datetime import UTC, datetime, time
 
 import pytest
@@ -816,7 +817,7 @@ def test_what_another_keeps_is_not_told_by_the_answer_to_a_forget(home):
     call(home, "remember", ring | {"private": True}, says(home, OWNER, "Only for me: I am giving Member a ring"))
     done = forgets(home, room, who=MEMBER)
     assert "from now on" in done["say"]
-    assert "ring" not in json.dumps(done)
+    assert re.search(r"\bring\b", json.dumps(done)) is None  # the word: "bring" is another
 
 
 # ---- the lines to somebody else --------------------------------------------------------------------------------------

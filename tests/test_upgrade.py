@@ -385,7 +385,7 @@ def test_a_removal_that_fails_never_undoes_the_upgrade(runtimes, monkeypatch):
     monkeypatch.setattr(upgrade.shutil, "rmtree", refused)
     (w.root / "venv-0.1.0").mkdir()
     assert w.go() is upgrade.Outcome.UPGRADED
-    assert [text for _, _, text in w.sent] == [w.cfg.locale.service_text("upgrade_done", version=NEW)]
+    assert (news(w)["key"], news(w)["values"]) == ("upgrade_done", {"version": NEW})
 
 
 def test_a_log_that_cannot_be_written_never_undoes_the_upgrade(runtimes, monkeypatch):
@@ -401,7 +401,7 @@ def test_a_log_that_cannot_be_written_never_undoes_the_upgrade(runtimes, monkeyp
 
     monkeypatch.setattr(upgrade._Steps, "__call__", full)
     assert w.go() is upgrade.Outcome.UPGRADED
-    assert [text for _, _, text in w.sent] == [w.cfg.locale.service_text("upgrade_done", version=NEW)]
+    assert (news(w)["key"], news(w)["values"]) == ("upgrade_done", {"version": NEW})
 
 
 def test_each_version_names_its_own_runtime_folders():
@@ -559,10 +559,8 @@ def test_an_upgrade_switches_the_agents_to_the_new_venv_after_the_databases_are_
     assert service[-2:] == ["--python", str(w.new_py)]
     assert [path.name for path in w.cfg.data_dir.glob("before-upgrade-*")] == [f"before-upgrade-{OLD}-20270115T080000Z"]
     assert _tables(w.cfg.core_db_path) == {"t", "migrated"}
-    ((url, chat, text),) = w.sent
-    assert url == "https://api.test/bot999:SERVICE-SECRET/sendMessage"
-    assert chat == 4242
-    assert text == w.cfg.locale.service_text("upgrade_done", version=NEW)
+    assert w.sent == []  # Core says it, with what is new (#1148)
+    assert (news(w)["key"], news(w)["values"]) == ("upgrade_done", {"version": NEW})
     assert (w.root / "venv").is_dir()  # the version before stays, for going back by hand
 
 
@@ -575,7 +573,8 @@ def test_a_gate_that_never_passes_puts_the_old_venv_and_the_databases_back(world
     ]  # fmt: skip
     assert w.now[0] - SINCE >= upgrade.GATE_SECONDS
     assert _tables(w.cfg.core_db_path) == {"t"}
-    ((_, _, text),) = w.sent
+    ((url, chat, text),) = w.sent
+    assert (url, chat) == ("https://api.test/bot999:SERVICE-SECRET/sendMessage", 4242)
     since = datetime.fromtimestamp(SINCE, ZoneInfo(w.cfg.timezone)).strftime("%H:%M")
     log = w.cfg.data_dir / "logs" / "upgrade.log"
     assert text == w.cfg.locale.service_text("upgrade_rolled_back", version=NEW, previous=OLD, since=since, log=log)
@@ -606,9 +605,9 @@ def test_a_call_for_help_nobody_got_is_told_as_a_rollback_later(world):
 
 
 def test_what_the_owner_was_told_is_not_kept_nor_an_older_word(world):
-    w = world()
+    w = world(gate=False)
     upgrade_job.keep_news(w.cfg, "upgrade_not_done", {"version": "0.0.1", "log": "l"}, SINCE)
-    assert w.go() is upgrade.Outcome.UPGRADED
+    assert w.go() is upgrade.Outcome.ROLLED_BACK
     assert news(w) is None
 
 
@@ -643,6 +642,31 @@ def test_when_it_cannot_be_left_to_core_the_upgrade_says_it_itself(world, monkey
     monkeypatch.setattr(upgrade, "keep_news", lambda *args: (_ for _ in ()).throw(OSError("full")))
     assert w.go() is upgrade.Outcome.UPGRADED
     assert [text for _, _, text in w.sent] == [w.cfg.locale.service_text("upgrade_done_paused", version=NEW)]
+
+
+@pytest.mark.parametrize("fault", [OSError("full"), RuntimeError("odd")])
+def test_that_it_is_done_is_said_by_the_upgrade_when_it_cannot_be_left_to_core(world, monkeypatch, fault):
+    """#1148: and no fault of it takes back an upgrade that passed."""
+    w = world()
+    monkeypatch.setattr(upgrade, "keep_news", lambda *args: (_ for _ in ()).throw(fault))
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert [text for _, _, text in w.sent] == [w.cfg.locale.service_text("upgrade_done", version=NEW)]
+
+
+def test_a_fault_before_it_can_be_left_to_core_takes_nothing_back(world, monkeypatch):
+    w = world()
+    went = upgrade.withdraw_starting
+    calls = []
+
+    def withdraw(cfg):
+        calls.append(cfg)
+        if len(calls) > 1:  # the first is the upgrade's own, before the copy
+            raise RuntimeError("odd")
+        return went(cfg)
+
+    monkeypatch.setattr(upgrade, "withdraw_starting", withdraw)
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert len(calls) > 1
 
 
 def test_the_log_says_why_the_gate_did_not_pass(world):
@@ -997,7 +1021,7 @@ def test_a_core_db_that_cannot_be_opened_never_stops_the_word_to_the_owner(world
 
     monkeypatch.setattr(upgrade.sqlite3, "connect", refused)
     assert w.go() is upgrade.Outcome.UPGRADED
-    assert [text for _, _, text in w.sent] == [w.cfg.locale.service_text("upgrade_done", version=NEW)]
+    assert (news(w)["key"], news(w)["values"]) == ("upgrade_done", {"version": NEW})
 
 
 def test_an_upgrade_that_failed_early_withdraws_the_upgrading_line_too(world):

@@ -1016,6 +1016,40 @@ def test_the_links_card_is_the_one_the_owner_agreed_to():
     assert ru("module_links_off", person="Анна") == "Готово. Анна: ссылки выключены. Клепа их больше не открывает."
 
 
+def test_the_web_search_texts_are_the_ones_the_owner_agreed_to():
+    """#1238, 2026-12-30."""
+    ru = load_locale("ru").service_text
+    assert ru("web_search_card", month=1000).split("\n") == [
+        "🔎 Поиск в интернете",
+        "",
+        "Клепа сможет искать в интернете погоду, цены, часы работы, новости. Слова запроса и адрес домашнего "
+        "интернета увидит поисковик Brave. Адреса почты и длинные номера Клепа в запрос не пустит, имена старается "
+        "не писать.",
+        "",
+        "Brave берёт 5 долларов за 1000 запросов, но каждый месяц даёт 5 долларов бесплатно. Больше 1000 запросов "
+        "за 31 день Клепа не сделает.",
+    ]
+    steps = ru("web_search_steps", word="отмена")
+    assert steps.startswith("Чтобы искать, нужен ключ Brave.")
+    assert "Но он пройдёт через серверы Telegram." in steps
+    assert steps.endswith("Жду три часа. Передумаешь, напиши: отмена.")
+    assert ru("web_search_on_soon", person="Анна") == (
+        "Анна: поиск включу. Мне нужно перезапуститься, это займёт минуту или две. Сделаю это, когда ни с кем не "
+        "буду разговаривать, и напишу сюда."
+    )
+
+
+@pytest.mark.parametrize("code", available_locales())
+def test_the_web_search_texts_name_the_buttons_as_they_are(code):
+    say = load_locale(code).service_text
+    about = say("module_list_more_button", title=say("module_web_search_title"))
+    for key in ("web_search_key_unasked", "web_search_key_unasked_left", "web_search_key_own_chat",
+                "web_search_key_own_chat_left", "alert_web_search_no_key"):  # fmt: skip
+        text = say(key, command="klepa")
+        assert say("module_list_button") in text, key
+        assert about in text, key
+
+
 def test_every_tool_of_klepas_own_modules_has_words_for_a_person():
     """#1138: "New: file." told the owner nothing. A new tool needs words in every locale."""
     for language in available_locales():

@@ -44,6 +44,7 @@ The readers suite runs alone (`-n 0`). The tests against the gateway run on four
 - **Issue first.** One issue, one branch, one pull request. The PR description says `Closes #N`.
 - **Tests first.** Write the failing test, watch it fail, then make it pass. Anything that touches intake, storage or delivery also gets an acceptance test against the fake Telegram (`tests/faketg.py`).
 - **The README stays true.** A change that a family notices updates the README's list of what Klepa does in the same pull request, and says there when it is off by default.
+- **News for the owner.** Such a change also brings `core/klepa_core/news/<number of the pull request>.toml`: `text`, one plain English sentence of 10 to 200 characters on what the family can do or see now, and `needs = "<module>"` when only families with that module have it. After the upgrade Klepa tells of it in her own words. A repair that nobody noticed is no news, and a change that arrives with a module's own update stands in that module's `[changes]` instead.
 - **Linear history.** Rebase on `main`; pull requests are merged by fast-forward.
 - **Commits.** Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat`, `fix`, `docs`, `test`, `refactor`, `style`, `build`, `ci`, `chore`). The subject is imperative and at most 72 characters; the body explains why.
 

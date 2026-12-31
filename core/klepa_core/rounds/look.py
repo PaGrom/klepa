@@ -47,7 +47,12 @@ LOOK_TOOLS = frozenset({*BOX, "remembered", "ask_outside", *ENDINGS, ASK_TOWN})
 NO_SEARCH = "The web cannot be searched in this look. Go on without it, and guess nothing."
 NO_ENDING = "no ending"  # `round.why` of a run that said nothing
 NO_TOOL = "There is no such tool in this look. {these}"
-NOT_ABOUT = "Nothing can be asked outside about that one: it is not in the family's own words, or somebody keeps it."
+KEPT = "That one is kept, so nothing is asked outside about it. Go on without asking."
+NOT_SAID = "Nothing is asked outside about that one: its words are not the family's own. Go on without asking about it."
+OF_PAPER = (
+    "That one is from a paper, so nothing is asked outside about it. If one of the family's own plans belongs to it, "
+    "ask about that plan. Else go on without asking."
+)
 
 
 class Look:
@@ -308,7 +313,9 @@ class Look:
             raise ToolRefused(f"That one asks nothing outside. These do: {asks or 'none'}.", reason="round tool")
         key, seen = self.box.matter(turn, str(params["about"]))
         if not seen.own or seen.kept:
-            raise ToolRefused(NOT_ABOUT, reason="round about")
+            why, said = ("kept", KEPT) if seen.kept else ("paper", OF_PAPER) if seen.paper else ("not said", NOT_SAID)
+            self.marks.turned_down(turn.number, tool, key, why)
+            raise ToolRefused(said, reason=f"round about {why}")
         line = self.box.line(turn, key, seen)
         schema, described = None, web_line()
         if tool != WEB_SEARCH:

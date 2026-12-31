@@ -615,7 +615,7 @@ alert_host_model_limited_open = "⏳ The model's usage limit is used up, and the
 alert_egress_failed = "⚠️ The egress proxy does not start. The host cannot reach the model."
 alert_processing_unavailable = "⚠️ Attachments are kept but not read ({missing}). They wait: once what is missing is installed and Core restarts, they are read."
 alert_memory_search_degraded = "⚠️ Memory search works by keywords only: the files of the local search are missing or changed. Notes are still kept. To fetch the files again: {command} host install --config {config}"
-alert_web_search_no_key = "⚠️ Web search is off: there is no Brave key. To store one: {command} web-search key --config {config}"
+alert_web_search_no_key = "⚠️ Web search is off: there is no Brave key. Press “Modules”, then “About: Web search”, and I say how to connect it. Or enter the key on the Mac, in the Terminal:\n{command} web-search key --config {config}"
 alert_notes_search_off = "⚠️ What was to be forgotten is out of a member's notes, but OpenClaw's search still knows the old notes. So that member's notes are not searched for now; everything else works. Core keeps trying. Check the gateway:\n{klepa} host status --config {config}"
 module_card_needed_by = "Needed by: {modules}"
 module_card_needs = "It works only with: {modules}. What is missing comes with it; it gets nothing of theirs."
@@ -748,6 +748,50 @@ module_own_on_button = "Turn on: {person}"
 module_own_off_button = "Turn off: {person}"
 module_links_on = "Done. {person}: links are on. They can now simply send Klepa a link in the chat."
 module_links_off = "Done. {person}: links are off. Klepa no longer opens them."
+module_web_search_title = "Web search"
+module_does_web_search = "Klepa looks up the weather, prices, opening hours and news on the internet."
+module_own_soon = "• {person}: on after the restart"
+web_search_card = """\
+🔎 Web search
+
+Klepa can look up the weather, prices, opening hours and news on the internet. The search service Brave sees the words of the query and your home's internet address. Klepa lets no e-mail address and no long number into a query, and tries to leave names out.
+
+Brave charges 5 dollars for 1000 queries, but gives 5 dollars free every month. Klepa makes no more than {month} queries in 31 days."""
+web_search_connect_button = "Connect"
+web_search_new_key_button = "New key"
+web_search_steps = """\
+To search, I need a Brave key. It is a long line of letters and digits that tells Brave whose query it is.
+
+1. Open api-dashboard.search.brave.com and sign up.
+2. Under Plans choose the Search plan. Brave asks for a bank card, though 5 dollars a month are free.
+3. Under API Keys create a key. Allow it Web Search, and choose \"never\" for when it expires, or search stops working one day.
+4. Copy the key at once: it is not shown a second time. Send it here, alone in a message.
+
+I take it out of the chat and keep it on the Mac, and the model does not see it. But it passes through Telegram's servers. If you do not want that, enter it on the Mac, in the Terminal:
+{klepa} web-search key --config {config}
+
+I wait for three hours. If you change your mind, write: {word}."""
+web_search_key_taken = "I have it, and took it out of the chat. Trying a search."
+web_search_key_taken_left = "I have it. Trying a search."
+web_search_key_works = "The key works. Who gets web search?"
+web_search_key_new_works = "The new key works. I search with it after a restart, which takes a minute or two. I do that when I am talking to nobody, and write here."
+web_search_key_unknown = "Brave does not know this key, and I did not keep it. Send it again, the whole of it, alone in a message, or create a new one. If you change your mind, write: {word}."
+web_search_key_refused = "Brave knows the key but does not let it search, so I did not keep it. Check on Brave's site: the key is not paused and has not expired, it is allowed Web Search, the Search plan is on, and there is money on the account. Then send the key again. If you change your mind, write: {word}."
+web_search_key_failed = "I could not check or keep the key just now. Send it again in a few minutes. If you change your mind, write: {word}."
+web_search_key_among = "There is something besides the key in it, so I did not take it. I removed the message from the chat. Send only the key, alone in a message."
+web_search_key_among_left = "There is something besides the key in it, so I did not take it. Send only the key, alone in a message."
+web_search_key_wait = "I am waiting for the Brave key, as text, alone in a message. If you change your mind, write: {word}."
+web_search_key_unasked = "This looks like a key, but I was not waiting for one. I removed it from the chat and sent it nowhere. To connect web search, press “Modules”, then “About: Web search”."
+web_search_key_unasked_left = "This looks like a key, but I was not waiting for one and sent it nowhere. To connect web search, press “Modules”, then “About: Web search”."
+web_search_key_own_chat = "This looks like a Brave key. I removed it from the chat and sent it nowhere. Web search is connected in the service chat: “Modules”, then “About: Web search”."
+web_search_key_own_chat_left = "This looks like a Brave key. I sent it nowhere. Web search is connected in the service chat: “Modules”, then “About: Web search”."
+web_search_stopped = "All right, I am not connecting web search."
+web_search_key_kept = "All right, the key stays the one it was."
+web_search_on_soon = "{person}: I am turning web search on. I need to restart, which takes a minute or two. I do that when I am talking to nobody, and write here."
+web_search_on_now = "Web search is on: {people}. You can ask, for example: “What is the weather tomorrow?”"
+web_search_on = "{person}: web search is on."
+web_search_off = "{person}: web search is off."
+web_search_unchanged = "I could not change that, and all is as it was. Try again."
 module_rounds_title = "“Writing first”"
 module_rounds_button = "Writing first"
 module_rounds_card = """\
@@ -864,6 +908,13 @@ little = [
     "also", "about", "into", "again", "please", "buy", "bought", "keep", "kept", "my", "your", "own", "add",
     "added", "got", "gets", "visit", "visits", "visited", "home", "say", "says", "said", "soon", "today", "let",
     "make", "made", "want", "wants", "need", "needs", "know", "knows", "who", "what", "when", "where", "which",
+]
+# #1256: nouns for a kind of event, and the family: Klepa puts them into a plan's title by herself, so up to two of them
+# make nobody else's words of it. No verb, nothing of buying, paying, ordering or cancelling, nothing of health or the law
+plan_words = [
+    "trip", "journey", "outing", "excursion", "visit", "picnic", "appointment", "meeting", "gathering",
+    "dinner", "lunch", "breakfast", "brunch", "party", "celebration", "holiday", "holidays", "vacation",
+    "event", "family",
 ]
 
 # #1034: whether a fact says no more than the person's own words. A closed list: a word that is in none of these and not

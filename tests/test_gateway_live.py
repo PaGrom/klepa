@@ -3868,6 +3868,44 @@ async def test_channel_a_bill_due_today_is_nudged_and_its_button_closes_it(stand
         assert "TEMPLATE" not in live.sent()
 
 
+async def test_channel_after_an_upgrade_one_message_says_what_is_new(stand_args, fake_model, tmp_path, monkeypatch):
+    """#1148: the upgrade leaves the word that it is done to Core; the owner's reader writes what is new, with its own
+    instruction and one tool, and one message of the service bot brings both."""
+    from functools import partial
+
+    from klepa_core import __version__, upgrade_job, whatsnew
+
+    (tmp_path / "news").mkdir()
+    (tmp_path / "news" / "9999.toml").write_text('text = "A photo of a paper is put to its older one."\n')
+    monkeypatch.setattr("klepa_core.app.WhatsNew", partial(whatsnew.WhatsNew, folder=tmp_path / "news"))
+    seen = []
+
+    def script(request):
+        if "klepa__write_news" in request.human:
+            seen.append(request.system)
+            if not request.tool_results:
+                return fakemodel.Call("klepa__write_news", {"text": "NEWS: photos find their paper", "ids": ["n1"]})
+            return fakemodel.Say("done")
+        return fakemodel.Say("ANSWERED")
+
+    fake_model.script = script
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
+        await channel_open(live)
+        upgrade_job.keep_news(live.cfg, "upgrade_done", {"version": __version__}, time.time())
+
+        def told():
+            texts = [each["params"].get("text", "") for each in live.alerts.sent]
+            return [text for text in texts if text.startswith("✅ Klepa is now version")]
+
+        await wait_until(told, timeout=170)
+        done = live.cfg.locale.service_text("upgrade_done", version=__version__)
+        assert told() == [f"{done}\n\nNEWS: photos find their paper"]
+        assert seen
+        assert all("# Klepa's news" in system for system in seen)
+        assert "NEWS:" not in live.sent()
+        assert query(live.cfg, "SELECT name FROM news_told WHERE name = '9999'")
+
+
 async def test_channel_an_imported_group_becomes_its_pdf_by_a_job(stand_args, fake_model, tmp_path):
     """#412: two photos the importer brought over, read, grouped: a job of the agent RPC with the arrange instruction
     calls make_pdf with both; Core builds the PDF with its real renderer, keeps it, and sends nothing."""

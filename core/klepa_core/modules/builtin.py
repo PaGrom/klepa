@@ -117,11 +117,11 @@ MODULES_CARD = Builtin(
         "card": {
             "class": "builtin",
             "description": "A card in their service chat. all: what modules there are, or a new one. "
-            "links, rounds (you write first): on, off. A press changes it.",
+            "links, rounds (you write first), search (web): on, off.",
             "logged": ("which",),
             "schema": {
                 "type": "object",
-                "properties": {"which": {"type": "string", "enum": ["all", "links", "rounds"]}},
+                "properties": {"which": {"type": "string", "enum": ["all", "links", "rounds", "search"]}},
                 "required": ["which"],
             },
         }

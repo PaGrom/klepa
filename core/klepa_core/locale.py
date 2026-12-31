@@ -828,6 +828,34 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_own_off_button": ("person",),
     "module_links_on": ("person",),
     "module_links_off": ("person",),
+    "module_web_search_title": (),
+    "module_does_web_search": (),
+    "module_own_soon": ("person",),
+    "web_search_card": ("month",),
+    "web_search_connect_button": (),
+    "web_search_new_key_button": (),
+    "web_search_steps": ("klepa", "config", "word"),
+    "web_search_key_taken": (),
+    "web_search_key_taken_left": (),
+    "web_search_key_works": (),
+    "web_search_key_new_works": (),
+    "web_search_key_unknown": ("word",),
+    "web_search_key_refused": ("word",),
+    "web_search_key_failed": ("word",),
+    "web_search_key_among": (),
+    "web_search_key_among_left": (),
+    "web_search_key_wait": ("word",),
+    "web_search_key_unasked": (),
+    "web_search_key_unasked_left": (),
+    "web_search_key_own_chat": (),
+    "web_search_key_own_chat_left": (),
+    "web_search_stopped": (),
+    "web_search_key_kept": (),
+    "web_search_on_soon": ("person",),
+    "web_search_on_now": ("people",),
+    "web_search_on": ("person",),
+    "web_search_off": ("person",),
+    "web_search_unchanged": (),
     "module_rounds_title": (),
     "module_rounds_button": (),
     "module_rounds_card": ("people",),
@@ -968,6 +996,7 @@ class Locale:
     months: Mapping[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #429: words that back a date
     common: tuple[str, ...] = ()  # #653: words that name no thing
     little: tuple[str, ...] = ()  # #1009: and small ones two texts may share and tell nothing of the same
+    plan_words: tuple[str, ...] = ()  # #1256: what a kind of event is called
     own_words: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #1034: see OWN_WORDS
     day_parts: tuple[str, ...] = ()  # #781: how a text names a time of the day
     repeats: tuple[str, ...] = ()  # #1046: how a paper says that a day comes back
@@ -1080,6 +1109,12 @@ def common_words() -> frozenset[str]:
 def little_words() -> frozenset[str]:
     """#1009: every locale's small words two texts may share and still tell nothing of the same."""
     return frozenset(word for code in available_locales() for word in load_locale(code).little)
+
+
+@functools.cache
+def plan_words() -> frozenset[str]:
+    """#1256: every locale's nouns for a kind of event, which Klepa puts into the title of a plan by herself."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).plan_words)
 
 
 @functools.cache
@@ -1269,6 +1304,9 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     little = (raw.get("common") or {}).get("little") or []
     if not isinstance(little, list) or not all(is_text(word) and word == word.lower() for word in little):
         raise fail("common.little must be a list of lower-case words")
+    of_plans = (raw.get("common") or {}).get("plan_words") or []
+    if not isinstance(of_plans, list) or not all(is_text(word) and word == word.lower() for word in of_plans):
+        raise fail("common.plan_words must be a list of lower-case words")
     own = raw.get("own_words") or {}
     if not isinstance(own, dict) or not own.keys() <= set(OWN_WORDS):
         raise fail(f"own_words has lists named {', '.join(OWN_WORDS)}")
@@ -1392,6 +1430,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         months={int(number): tuple(names) for number, names in months.items()},
         common=tuple(common),
         little=tuple(little),
+        plan_words=tuple(of_plans),
         repeats=tuple(repeats),
         secrets=tuple(secrets),
         units=tuple(units),
