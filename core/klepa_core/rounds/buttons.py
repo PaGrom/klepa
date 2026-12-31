@@ -24,6 +24,7 @@ from .ask_town import SORT as TOWN
 from .endings import ASKED_FOR
 from .mine import QUIET_SORTS, mute, told_keys
 from .still import sender_of
+from .store import FORGOTTEN, withdraw
 
 QUESTION = "find_no"  # the first part of the outbox's key of what she asks after "not for me"
 BUTTON_SECONDS = 7 * 86400.0
@@ -102,6 +103,9 @@ class FindButtons:
         with transaction(self.conn):
             if not self._spent(str(button["outbound_key"])):
                 return False
+            self.conn.execute(  # a press is final: no reaction changes it any more
+                "UPDATE reaction SET applied = 0 WHERE kind = 'find' AND about = ?", (row["outbox_key"],)
+            )
             if choice in ("useful", "not"):
                 said = USEFUL if choice == "useful" else NOT
                 self.conn.execute("UPDATE find SET pressed = ? WHERE id = ?", (said, number))
@@ -116,6 +120,45 @@ class FindButtons:
             self.outbox.retire_buttons(str(button["outbound_key"]), self.chats[person], str(button["id"]))
         self.events.log("find_pressed", {"choice": choice, "sort": row["sort"]})
         return True
+
+    def reacted(self, key: str, person: str, good: bool, applied: bool) -> bool:
+        """A reaction under the find sent as `key` (#1255), in the caller's transaction. A good one is noted as "useful"
+        and leaves the buttons, for a double tap is easily made; a bad one is "not for me", with its question. True:
+        what is noted now is the reaction's. `applied`: it was so before, and no button was pressed since."""
+        row = self.conn.execute("SELECT * FROM find WHERE outbox_key = ? AND state = 'sent'", (key,)).fetchone()
+        if row is None or row["person_id"] != person or person not in self.chats or row["sort"] == TOWN:
+            return False
+        if row["why"] == FORGOTTEN or row["sent_at"] + BUTTON_SECONDS <= self.clock():
+            return False
+        open_ = self._open(key)
+        if not open_ and not applied:  # a button was pressed
+            return False
+        said = USEFUL if good else NOT
+        if row["pressed"] == said:
+            return True
+        number, chat = row["id"], self.chats[person]
+        self.conn.execute("UPDATE find SET pressed = ? WHERE id = ?", (said, number))
+        if not good or not open_:
+            self._spent(key)
+            choice = "useful" if good else "not"
+            ticked = self.outbox.button_of(key, f"{FIND_ACTION}{number}:{choice}")
+            self.outbox.retire_buttons(key, chat, ticked, anew=not open_)
+        if good:
+            self._ask_no_more(f"{QUESTION}:{number}", chat)
+        elif open_ and (rows := self._choices(row, person)):  # asked once, however often they change it
+            self.send(f"{QUESTION}:{number}", chat, self.locale.text("find_what"), rows)
+        self.events.log("find_reacted", {"good": good, "sort": row["sort"]})
+        return True
+
+    def _open(self, key: str) -> bool:
+        """Whether the find's own buttons under this message still work."""
+        sql = "SELECT 1 FROM button_action WHERE outbound_key = ? AND used_at IS NULL AND action LIKE ?"
+        return self.conn.execute(sql, (key, f"{FIND_ACTION}%")).fetchone() is not None
+
+    def _ask_no_more(self, question: str, chat: int) -> None:
+        if self._spent(question):
+            withdraw(self.conn, "idempotency_key = ?", (question,))  # one that has not left yet
+            self.outbox.retire_buttons(question, chat)
 
     def _spent(self, key: str) -> bool:
         """None of the find's own buttons under this message works any more; the one to have it done still does."""

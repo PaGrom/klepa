@@ -226,11 +226,12 @@ def test_the_app_connects_them_where_there_is_a_reader(work, monkeypatch, tmp_pa
         supervisor=None,
         adapter=SimpleNamespace(turns=work.turns, masks=None, searches=None, searchers=()),
     )
-    work.box.knowledge = work.knowledge
+    work.box.knowledge, work.box.reactions = work.knowledge, SimpleNamespace(on_find=None)
     given = (work.week, Outbox(work.conn, None, None), EventLog(work.conn))
     parts = app._rounds(work.cfg, work.conn, host, *given)
     assert [name for name, _ in parts.loops] == ["when_words", "rounds", "round_clean", "round_clean_sessions"]
     assert work.reader.steps.look.sending.still is work.reader.steps.look.still
+    assert work.box.reactions.on_find == work.reader.steps.look.sending.buttons.reacted  # #1255
     assert work.turns.is_clean == work.reader.steps.is_clean
     assert work.reader.steps is work.box.steps is not None
     assert set(rounds.TOOLS) < set(work.box.tools)

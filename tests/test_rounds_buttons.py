@@ -5,6 +5,8 @@ import json
 import pytest
 
 from helpers import MEMBER, OWNER
+from klepa_core.events import EventLog
+from klepa_core.host.reactions import Reactions
 from klepa_core.host.recent import Recent
 from klepa_core.host.tools import Caller, ToolRefused, _forget
 from klepa_core.knowledge import Refused
@@ -310,3 +312,147 @@ def test_their_turn_knows_what_a_find_was_about_and_what_they_pressed(told):
     assert f"find:1, about i{told.item_id}, pressed: not for me: {TEXT}" in recent.block(OWNER)
     told.forgotten.find("owner", "find:1")
     assert "find:1" not in recent.block(OWNER)
+
+
+# ---- a reaction under it (#1255) -------------------------------------------------------------------------------------
+UP, DOWN = "\N{THUMBS UP SIGN}", "\N{THUMBS DOWN SIGN}"
+THANKS, THINKING = "\N{PERSON WITH FOLDED HANDS}", "\N{THINKING FACE}"
+
+
+@pytest.fixture
+def react(looking):
+    """Puts a sign on a message Core sent; what Core made of it."""
+    reactions = Reactions(
+        looking.conn, looking.messages, {OWNER: "owner", MEMBER: "member"}, EventLog(looking.conn), ZONE,
+        clock=looking.clock,
+    )  # fmt: skip
+    looking.conn.execute("INSERT INTO host_setting(key, value) VALUES ('reactions_told:owner', 't')")
+    reactions.on_find = looking.sending.buttons.reacted
+
+    def put(sign, key="find:1"):
+        looking.arrive()
+        sql = "SELECT telegram_message_id FROM outbound WHERE idempotency_key = ?"
+        return reactions.take(OWNER, looking.conn.execute(sql, (key,)).fetchone()[0], OWNER, sign)
+
+    put.reactions = reactions
+    return put
+
+
+def labels(looking, message="find:1"):
+    """The buttons under it as they stand in the chat now."""
+    sql = (
+        "SELECT payload FROM outbound WHERE method = 'editMessageReplyMarkup' "
+        "AND json_extract(payload, '$.message_id') = "
+        "(SELECT telegram_message_id FROM outbound WHERE idempotency_key = ?) ORDER BY id DESC LIMIT 1"
+    )
+    row = looking.conn.execute(sql, (message,)).fetchone()
+    if row is None:
+        return None
+    return [button["text"] for line in json.loads(row[0])["reply_markup"]["inline_keyboard"] for button in line]
+
+
+def test_a_good_reaction_is_useful_and_the_buttons_stay(told, react):
+    assert react(UP) == "applied"
+    assert pressed(told) == "useful"
+    assert labels(told) is None
+    assert told.texts("find_no") == []
+    assert react(UP) == "applied"  # handed over twice
+    assert told.press("Not for me")  # the tap was made by accident
+    assert pressed(told) == "not for me"
+    assert react("\N{FIRE}") == "kept"  # and a press is final
+    assert pressed(told) == "not for me"
+
+
+def test_a_bad_reaction_is_not_for_me_with_its_question(told, react):
+    assert react(DOWN) == "applied"
+    assert pressed(told) == "not for me"
+    assert labels(told) == ["Put this down", "Useful", "✓ Not for me"]
+    assert not told.press("Useful")
+    assert told.texts("find_no")[0][0] == "Got it. What should I not write first about any more?"
+    assert react(DOWN) == "applied"
+    assert len(told.texts("find_no")) == 1
+    assert tastes(told) == []
+    assert told.press("Only this")
+    assert tastes(told) == [("matter", f"item:{told.item_id}")]
+    assert react(UP) == "kept"  # something was chosen: it has its Undo
+    assert pressed(told) == "not for me"
+    assert told.press("Undo")
+    assert react(DOWN) == "kept"
+    assert pressed(told) is None
+
+
+def test_a_good_one_in_place_of_a_bad_one_takes_the_question_back(told, react):
+    react(DOWN)
+    told.arrive()
+    assert react(UP) == "applied"
+    assert pressed(told) == "useful"
+    assert labels(told) == ["Put this down", "✓ Useful", "Not for me"]
+    assert labels(told, "find_no:1") == ["Only this", "Nothing about what is missing"]
+    assert not told.press("Only this")
+    assert react(DOWN) == "applied"
+    assert pressed(told) == "not for me"
+    assert labels(told) == ["Put this down", "Useful", "✓ Not for me"]
+    assert len(told.texts("find_no")) == 1  # not asked again
+
+
+def test_a_question_that_has_not_left_never_does(told, react):
+    message = told.conn.execute("SELECT telegram_message_id FROM outbound WHERE idempotency_key = 'find:1'").fetchone()
+    react(DOWN)
+    react.reactions.take(OWNER, message[0], OWNER, UP)  # before Telegram had it
+    state = told.conn.execute("SELECT state FROM outbound WHERE idempotency_key = 'find_no:1'").fetchone()[0]
+    assert state == "FAILED"
+
+
+def test_a_press_is_final(told, react):
+    told.press("Useful")
+    assert react(DOWN) == "kept"
+    assert pressed(told) == "useful"
+    assert told.texts("find_no") == []
+
+
+def test_the_button_to_have_it_done_leaves_the_reactions(told, react):
+    told.conn.execute("UPDATE button_action SET used_at = 't' WHERE action LIKE 'answer:%'")
+    assert react(DOWN) == "applied"
+
+
+def test_politeness_and_an_unclear_sign_do_nothing_and_keep_what_was_done(told, react):
+    assert react(THANKS) == "polite"
+    assert react(THINKING) == "kept"
+    assert pressed(told) is None
+    react(DOWN)
+    assert react(THANKS) == "polite"
+    assert react(THINKING) == "kept"
+    assert pressed(told) == "not for me"
+    assert react(UP) == "applied"  # still the reaction's, for nothing was pressed
+    assert pressed(told) == "useful"
+
+
+@pytest.mark.parametrize("change", ["why = 'forgotten'", "sort = 'home town'", "state = 'dropped'",
+                                    "person_id = 'member'"])  # fmt: skip
+def test_nothing_is_done_under_a_find_that_is_not_theirs_to_judge(told, react, change):
+    told.conn.execute(f"UPDATE find SET {change}")
+    react(DOWN)
+    assert pressed(told) is None
+    assert told.texts("find_no") == []
+
+
+def test_after_seven_days_nothing_is_done(told, react):
+    told.now[0] += 7 * 86400
+    assert react(DOWN) == "kept"
+    assert pressed(told) is None
+
+
+def test_a_fault_costs_this_reaction_alone(told, react, monkeypatch):
+    monkeypatch.setattr(told.sending.buttons, "_choices", lambda *_: 1 / 0)
+    assert react(DOWN) == "kept"
+    assert pressed(told) is None  # all or nothing
+    monkeypatch.undo()
+    assert react(DOWN) == "applied"
+
+
+def test_a_find_with_nothing_to_choose_asks_nothing(told, react, monkeypatch):
+    monkeypatch.setattr(told.sending.buttons, "_choices", lambda *_: [])
+    assert react(DOWN) == "applied"
+    assert told.texts("find_no") == []
+    assert react(UP) == "applied"
+    assert pressed(told) == "useful"

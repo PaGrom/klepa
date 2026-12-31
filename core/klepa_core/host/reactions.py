@@ -1,9 +1,10 @@
 """What a member's reaction under a message of Klepa's says (#1255).
 
 OpenClaw reads the reactions and the plugin hands each one over (`AdapterServer._reactions`). A reaction starts no turn,
-and it does nothing: it ticks nothing off, answers and confirms nothing, for a tap on a message twice sends one by
-accident. Those under an answer are shown to the model with the person's next message, for a day; those under a
-reminder, a summary or a find are kept. Each is its person's alone: nobody else's turn, card or summary has it.
+ticks nothing off, answers and confirms nothing, for a tap on a message twice sends one by accident. Under a find alone
+it does something, and no more than its two buttons do (`FindButtons.reacted`). Those under an answer are shown to the
+model with the person's next message, for a day; those under a reminder or a summary are kept. Each is its person's
+alone: nobody else's turn, card or summary has it.
 
 Nothing is taken before the person was told that reactions are seen, nor after they said that they want none heeded.
 Kept are ids, the emoji and the time, no words of any message, for 60 days.
@@ -79,6 +80,7 @@ class Reactions:
         self.clock = clock
         self.journal: PrivacyJournal | None = None
         self.notice: Callable[[int, str], object] | None = None  # sends a chat the notice, under this key
+        self.on_find: Callable[[str, str, bool, bool], bool] | None = None  # `FindButtons.reacted`
         self._swept: int | None = None  # the last entry of the privacy journal that was looked at
 
     # ---- who has it ----------------------------------------------------------------------------------------------
@@ -183,17 +185,38 @@ class Reactions:
         found = self._what(chat, message)
         if found is None:
             return "no message for it"
-        if sign in POLITE:  # in place of the one before it, which is gone at Telegram
-            self.conn.execute("DELETE FROM reaction WHERE chat_id = ? AND message_id = ?", (chat, message))
-            return "polite"
         kind, about = found
+        if sign in POLITE:  # in place of the one before it, which is gone at Telegram; what that one did stays
+            here = (chat, message)
+            self.conn.execute("DELETE FROM reaction WHERE chat_id = ? AND message_id = ? AND applied = 0", here)
+            self.conn.execute(
+                "UPDATE reaction SET emoji = ?, sense = ? WHERE chat_id = ? AND message_id = ?", (sign, UNCLEAR, *here)
+            )
+            return "polite"
         self.conn.execute(
             "INSERT INTO reaction(chat_id, message_id, person_id, emoji, sense, kind, about, at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(chat_id, message_id) DO UPDATE SET "
             "emoji = excluded.emoji, sense = excluded.sense, at = excluded.at, used = 0 WHERE emoji != excluded.emoji",
             (chat, message, person, sign, _SENSE.get(sign, UNCLEAR), kind, about, self.clock()),
         )
-        return "kept"
+        return "applied" if kind == "find" and self._apply(chat, message) else "kept"
+
+    def _apply(self, chat: int, message: int) -> bool:
+        """What a reaction under a find does. The same one again finds it done; a fault costs this one alone."""
+        here = (chat, message)
+        row = self.conn.execute("SELECT * FROM reaction WHERE chat_id = ? AND message_id = ?", here).fetchone()
+        if self.on_find is None or row["sense"] == UNCLEAR:
+            return False
+        try:
+            with transaction(self.conn):
+                done = self.on_find(row["about"], row["person_id"], row["sense"] == GOOD, bool(row["applied"]))
+                self.conn.execute(
+                    "UPDATE reaction SET applied = ? WHERE chat_id = ? AND message_id = ?", (int(done), *here)
+                )
+        except Exception as error:
+            self.events.log("reaction_failed", {"error": type(error).__name__})
+            return False
+        return done
 
     def _what(self, chat: int, message: int) -> tuple[str, str] | None:
         """What the message was, and the outbox's key or the id of the person's message that was answered. Only the
