@@ -1987,12 +1987,6 @@ ONE_AT_A_TIME = (
 SAID_DONE = "Done. Say it in your own words; Core adds nothing"
 
 
-def _reminders_of(box: ToolBox) -> Reminders:
-    if box.reminders is None:
-        raise ToolRefused("Klepa keeps no reminders here")
-    return box.reminders
-
-
 def _say_reminder(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     from ..reminders import ReminderRefused  # here: reminders imports what imports this module
 

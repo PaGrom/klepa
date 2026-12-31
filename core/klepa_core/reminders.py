@@ -116,11 +116,6 @@ def _message_key(firing: int, n: int, person: str) -> str:
     return f"reminder:{firing}:{person}" + (f":{n}" if n else "")
 
 
-def _gist(text: str) -> str:
-    """What a reminder is of, its case, spaces, punctuation and emoji aside."""
-    return "".join(ch for ch in text.casefold() if ch.isalnum())
-
-
 @dataclass(frozen=True)
 class Created:
     id: int

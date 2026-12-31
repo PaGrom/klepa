@@ -290,9 +290,6 @@ class Reader:
             self.queue.retire(message)
 
     # ---- what the adapter reports ------------------------------------------------------------------------------------
-    def is_reading(self, host_message_id: int | None) -> bool:
-        return self.current is not None and host_message_id == self.current.message_id
-
     def current_kind(self, peer: int | None, host_message_id: int | None = None) -> str | None:
         """What the peer's running background turn is: "reading", "extraction", "week", "arrange", "filing", "nudge",
         "news", "forget", "day", "pick", "when", or None; None too for a job of an earlier unit, by its message, when
