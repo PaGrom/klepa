@@ -3732,6 +3732,7 @@ sequenceDiagram
   the bad ones share something, it asks in one sentence, with quick answers whose first label says the change itself
   ("Shorter answers"); else it says nothing of them. What the person answers is learned as any habit
   (`klepa__learn_habit`), and a press is their message with the label's text: from a bare "Yes" nothing could be learned.
+  The turn after her question is told that she asked, and to call the tool before she promises anything.
 
   ```mermaid
   flowchart TD
@@ -3746,8 +3747,9 @@ sequenceDiagram
       T --> Q{do the bad ones share something?}
       Q -->|no| S[no word of them]
       Q -->|yes| Y["one question with quick answers"]
-      Y -->|the label with the change| H[a habit, learned from their words]
-      Y -->|all is well, or nothing| S
+      Y --> L["their next turn is told that she asked (reactions_open)"]
+      L -->|the label with the change| H[a habit, learned from their words]
+      L -->|all is well, or something else| S
   ```
 
   Core builds the prompt before it knows which message the run answers, and before the plugin tells of a forward. So it

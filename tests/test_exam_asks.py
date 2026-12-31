@@ -35,7 +35,7 @@ def test_there_are_ten_and_core_tells_of_each(language, mem, seen):  # noqa: F81
 
 
 def play(name, said, buttons=(), learned=(), told=True):
-    return Asked(one(name), said, list(buttons), "", list(learned), told)
+    return Asked(one(name), said, list(buttons), learned=list(learned), told=told)
 
 
 @pytest.mark.parametrize(

@@ -374,6 +374,30 @@ def test_three_bad_ones_have_one_turn_told(mem, seen):  # noqa: F811
     assert [json.loads(row[0]) for row in logged] == [{"kind": "answer"}]
 
 
+def test_the_turn_after_her_question_is_told_that_she_asked(mem, seen):  # noqa: F811
+    """Else she may promise the change and keep it nowhere, as one of nine did with the real model."""
+    three(seen)
+    waits(mem, 200)
+    ask(seen)
+    seen.answered(OWNER, 200, 202, 5)
+    assert ask(seen) == ""  # she asked nothing
+    sent(seen.conn, f"answers:{OWNER}:202", OWNER, None, method="editMessageReplyMarkup")
+    seen.conn.execute(
+        "INSERT INTO button_action(id, chat_id, action, outbound_key, expires_at) VALUES ('a', ?, 'answer:x', ?, ?)",
+        (OWNER, f"answers:{OWNER}:202", NOW + DAY),
+    )
+    told = ask(seen)
+    assert told == rx.ANSWERING.format(what="answers")
+    assert ask(seen, MEMBER) == ""
+    seen.answered(OWNER, 200, 203, 5)  # another part of the same answer
+    assert ask(seen) == told
+    seen.now[0] += DAY + 1
+    assert ask(seen) == ""
+    seen.now[0] = NOW
+    seen.answered(OWNER, 204, 205, 5)
+    assert ask(seen) == ""
+
+
 def test_an_answer_whose_message_is_not_known_uses_them_up_too(mem, seen):  # noqa: F811
     three(seen)
     waits(mem, 200)

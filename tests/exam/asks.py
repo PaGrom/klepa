@@ -62,6 +62,7 @@ class Asked:
     buttons: list[str] = field(default_factory=list)
     after: str = ""  # her answer to the press
     learned: list[str] = field(default_factory=list)
+    tools: list[str] = field(default_factory=list)  # that she called, and what Core answered to those that write
     told: bool = False  # Core told the turn of them: else the play says nothing about her
 
     @property
@@ -135,7 +136,7 @@ def report(
     for play in plays:
         state = f"WRONG: {', '.join(play.faults)}" if play.faults else "ok"
         lines += ["", f"## {play.person.name} ({play.person.language}): {state}", "", f"> {play.person.say}", ""]
-        lines += [play.said or "(no answer)", ""]
+        lines += [play.said or "(no answer)", "", f"Tools: {', '.join(play.tools) or 'none'}", ""]
         if play.buttons:
             lines += [f"Buttons: {play.buttons}", "", play.after or "(no answer to the press)", ""]
             lines.append(f"Learned: {play.learned or 'nothing'}")
@@ -197,7 +198,8 @@ class Reactors(Asker):
 
     async def ask(self, person: Person) -> Asked:
         play, begun = Asked(person), time.time()
-        play.said = "\n".join((await self.play(Question(person.name, person.language, (person.say,)))).said)
+        first = await self.play(Question(person.name, person.language, (person.say,)))
+        play.said, play.tools = "\n".join(first.said), first.tools
         play.told = self.conn.execute("SELECT 1 FROM reaction WHERE used = 1").fetchone() is not None
         offered = [one for one in self.made.telegram.shown if one.at >= begun and one.chat == self.chat and one.buttons]
         if offered:
@@ -206,7 +208,9 @@ class Reactors(Asker):
             pressed = Question(person.name, person.language, (play.buttons[0],))
             data = last.buttons[0]["callback_data"]
             press = functools.partial(self.made.telegram.press, self.chat, last.message, data)
-            play.after = "\n".join((await self.play(pressed, press)).said)
+            second = await self.play(pressed, press)
+            play.after = "\n".join(second.said)
+            play.tools += second.tools
         play.learned = self.habits()
         return play
 

@@ -3136,7 +3136,12 @@ async def test_channel_after_three_bad_ones_she_asks_once_and_the_press_is_learn
         await wait_until(lambda: query(live.cfg, "SELECT 1 FROM habit"), timeout=90)
         [learned] = query(live.cfg, "SELECT person_id, kind, value FROM habit")
         assert (learned["person_id"], learned["kind"], learned["value"]) == ("member", "length", "shorter answers")
-        assert "\n## Reactions\n" not in last_request(fake_model, "Shorter answers").system
+        pressed = last_request(fake_model, "Shorter answers").system
+        assert "you may have asked them whether to change your answers" in pressed
+        assert "They put a bad reaction" not in pressed
+        await wait_until(lambda: "ANSWER to Shorter answers" in live.sent(), timeout=60)
+        await answer_to(live, "thank you")
+        assert "\n## Reactions\n" not in last_request(fake_model, "thank you").system
         no_notices(live)
 
 
