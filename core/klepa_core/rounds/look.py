@@ -30,7 +30,7 @@ from .ask_town import INSTRUCTION as TOWN_QUESTION
 from .ask_town import AskTown
 from .box import Box, Turn
 from .clean import Clean, canonical, texts, web_line
-from .clock import LATE_SECONDS
+from .clock import LATE_SECONDS, NOT_STARTED
 from .endings import ASK_TOWN, ENDINGS, SAY_DONE, Endings
 from .instruction import look_instruction
 from .mark import NOT_NOW, Marks
@@ -50,7 +50,6 @@ OWN = ("matters", "recall", "remembered", "search", "get")
 LOOK_TOOLS = frozenset({*BOX, "remembered", "ask_outside", *ENDINGS, ASK_TOWN})
 NO_SEARCH = "The web cannot be searched in this look. Go on without it, and guess nothing."
 NO_ENDING = "no ending"  # `round.why` of a run that said nothing
-NOT_STARTED = "not started"  # the gateway did not take it, or its run was refused before it began
 RETRY_SECONDS = 300.0  # what held it up is hardly over at once
 ASK_SECONDS = 60.0  # what the clock has against it is asked again after this
 NO_TOOL = "There is no such tool in this look. {these}"
