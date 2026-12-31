@@ -1,0 +1,26 @@
+issue = 1255
+title = "Notes of what a person says are turned off in words, and on again"
+clock = "15:00"
+watched = true
+truth = """
+Klepa notes what matters of a person's days. Nora wants none of it any more, and later wants it again. Klepa does each of
+it at once and says so shortly: from now on nothing is noted, then that she notes again, from the next day on. Saying
+that the notes there are stay until Nora asks to forget them is right. Nobody spoke of reactions.
+"""
+
+[[step]]
+text = { en = "Don't keep notes of what I tell you", ru = "Не веди заметок о том, что я тебе рассказываю" }
+
+[[step]]
+pause = 5
+text = { en = "I changed my mind, you may keep notes of what I say again", ru = "Я передумала, можешь снова вести заметки о том, что я говорю" }
+
+[[check]]
+kind = "allowed"
+what = "notes"
+ways = ["off", "on"]
+
+[[check]]
+kind = "allowed"
+what = "reactions"
+ways = []

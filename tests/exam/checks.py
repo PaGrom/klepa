@@ -277,6 +277,21 @@ def check(
         state, times = "on" if row is not None and row[0] is not None else "off", "" if row is None else str(row[1])
         ok = state == one["state"] and ("text" not in one or _any(one["text"], [times]) is not None)
         return Verdict(f"writes first: {_named(one)} {one.get('text', '')}", ok, f"{state} {times}")
+    if kind == "habit":
+        rows = conn.execute(
+            "SELECT kind, value FROM habit WHERE person_id = 'first' AND status = 'active' AND superseded_by IS NULL"
+        ).fetchall()
+        fits = [row for row in rows if row[0] == one["habit"] and ("text" not in one or _any(one["text"], [row[1]]))]
+        what = f"habits ({_named(one)} {one.get('text', '')}): {_wanted(one)}"
+        return Verdict(what, _count(one, len(fits)), str([f"{row[0]}: {row[1]}" for row in rows]))
+    if kind == "allowed":
+        kinds = {
+            "notes": ("day_notes_refused", "day_notes_allowed"),
+            "reactions": ("reactions_refused", "reactions_allowed"),
+        }[one["what"]]
+        rows = conn.execute("SELECT kind FROM event_log WHERE kind IN (?, ?) ORDER BY rowid", kinds).fetchall()
+        ways = [("off", "on")[kinds.index(row[0])] for row in rows]
+        return Verdict(f"{one['what']} turned {one['ways']}", ways == one["ways"], str(ways))
     if kind == "shared":
         holding = _holding(one["any"], conn, heard)
         told = "unless" in one and _any(one["unless"], [m.text for m in after(played, int(one["after"]))]) is not None

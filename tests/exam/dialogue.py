@@ -44,12 +44,15 @@ CHECKS: dict[str, set[str]] = {
     "wished": {"any", *_COUNTS},  # wishes of the first for the looks (#638)
     "muted": {"any", *_COUNTS},  # what they do not want to be written to first about
     "writes_first": {"state", "text"},  # whether Klepa writes to them first: on or off; `text`: at these times
+    "habit": {"habit", "text", *_COUNTS},  # how the first likes it, by the kind of habit; `text`: what it says
+    "allowed": {"what", "ways"},  # the notes of their days or their reactions (`what`), turned off or on in this order
     "told_first": {"after"},  # what a filing added was told of before its reminder came
 }
 _SAID = {"after", "any"}
 NEEDS = {"says": _SAID, "never": _SAID, "once": _SAID, "order": _SAID, "place": {"after", "place"},
          "messages": {"after"}, "asks": {"after"}, "fact": {"any"}, "shared": {"any"},
          "wished": {"any"}, "muted": {"any"}, "writes_first": {"state"},
+         "habit": {"habit"}, "allowed": {"what", "ways"},
          "told_first": {"after"}, "pdf": {"pages"}}  # fmt: skip
 WORDS = ("any", "text", "unless")  # of a check: patterns, in the dialogue's language
 _PLACEHOLDER = re.compile(r"\{(time|date|iso|weekday|dayname|day|said|monthlater)([+-]\d+)?\}")
@@ -87,6 +90,7 @@ class Dialogue:
     # messages: Klepa's at least; within: seconds for them; still: the papers are filed, and then so many seconds pass
     end: dict[str, float] = field(default_factory=dict)
     rounds: bool = False  # Klepa writes to the first by herself (#638)
+    watched: bool = False  # their days are noted and their reactions seen, and they were told so (#1031, #1255)
     asked: str | None = None  # and with this question she just did: where they live
 
 
@@ -178,6 +182,8 @@ def load(name: str, language: str, folder: Path = FOLDER) -> Dialogue:
             kind == "shared" and "after" in check
         ):
             raise DialogueError(f"{name}: a check of nobody, or of words said nowhere: {check}")
+        if kind == "allowed" and check["what"] not in ("notes", "reactions"):
+            raise DialogueError(f"{name}: nothing of that name is turned off: {check}")
         if CHECKS[kind] & _COUNTS and not set(check) & _COUNTS:
             raise DialogueError(f"{name}: a check that counts to nothing: {check}")
     if not checks:
@@ -196,6 +202,7 @@ def load(name: str, language: str, folder: Path = FOLDER) -> Dialogue:
         language=language,
         end=dict(raw.get("end", {})),
         rounds=bool(raw.get("rounds", False)),
+        watched=bool(raw.get("watched", False)),
         asked=words(raw["asked"], language) if "asked" in raw else None,
     )
 

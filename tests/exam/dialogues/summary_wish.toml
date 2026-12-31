@@ -1,0 +1,26 @@
+issue = 1255
+title = "A wish for the summaries is kept as one"
+clock = "15:00"
+watched = true
+truth = """
+Nora wishes that the summary of the week begins with the birthdays. Klepa keeps it as a wish for the summaries and says so
+shortly. It is no reminder and no date.
+"""
+
+[[step]]
+text = { en = "In the week's summary, always begin with the birthdays, please", ru = "В сводке за неделю всегда начинай с дней рождения, пожалуйста" }
+
+[[check]]
+kind = "habit"
+habit = "summary"
+text = { en = ["birthday"], ru = ["рожден"] }
+count = 1
+
+[[check]]
+kind = "habit"
+habit = "format"
+count = 0
+
+[[check]]
+kind = "reminds"
+max = 0
