@@ -459,7 +459,7 @@ def test_the_week_may_have_a_limit_of_its_own():
         rounds.Guard(40.0).look({"5h": 7.0, "Week": 38.0}, day)
     guard = rounds.Guard(40.0, most_week=45.0)
     guard.look({"5h": 7.0, "Week": 42.0}, day)
-    for used in ({"5h": 7.0, "Week": 43.0}, {"5h": 38.0, "Week": 10.0}, {}):
+    for used in ({"5h": 7.0, "Week": 43.0}, {"5h": 38.0, "Week": 10.0}, {"5h": 7.0}, {}):  # unknown is no yes
         with pytest.raises(Stopped):
             guard.look(used, day)
 

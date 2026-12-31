@@ -67,7 +67,7 @@ class Guard:
         if not in_hours(self.hours, now):
             raise Stopped(f"runs go at {self.hours} only")
         week = {label: share for label, share in used.items() if label.lower() == "week" and self.most_week is not None}
-        if week:
+        if self.most_week is not None:  # and it stops when nobody can say
             may_go_on(week, self.most_week, dict.fromkeys(week, A_PLAY))
         may_go_on({label: share for label, share in used.items() if label not in week}, self.limit(now),
                   dict.fromkeys(used, A_PLAY))  # fmt: skip
