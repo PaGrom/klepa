@@ -2834,6 +2834,55 @@ async def test_the_owner_hears_once_of_a_tab_that_stays_unbound(server, monkeypa
     assert [name for name, *_ in adapter_server.alerts.raised] == ["tabs_unbound"]
 
 
+# ---- #1255: reactions ----
+class Seen:
+    def __init__(self):
+        self.members = {OWNER: "owner", MEMBER: "member"}
+        self.taken, self.sent = [], []
+
+    def take(self, *found):
+        self.taken.append(found)
+        return "kept"
+
+    def answered(self, *facts):
+        self.sent.append(facts)
+
+
+async def test_reactions_come_from_the_plugin_and_the_heartbeat_names_the_sessions(channel):
+    adapter_server, adapter, conn, _ = channel
+    assert "reactions" not in (await adapter.send("heartbeat"))[1]  # an install that reads none
+    found = [{"chat": str(MEMBER), "message": "42", "user": str(MEMBER), "emoji": "x"}, {"chat": True}, 5]
+    assert (await adapter.send("reactions", found=found))[1]["ok"] is True
+    adapter_server.reactions = seen = Seen()
+    sessions = (await adapter.send("heartbeat"))[1]["reactions"]
+    assert sessions == [adapter_server.turns.agents.person_key(chat) for chat in (OWNER, MEMBER)]
+    assert (await adapter.send("reactions", found=found))[1]["ok"] is True
+    assert seen.taken == [(MEMBER, 42, MEMBER, "x"), (None, None, None, None)]
+    assert [data["what"] for data in events_of(conn, "reaction")] == ["kept", "kept"]
+
+
+async def test_an_answer_that_was_sent_is_known_by_its_message(channel):
+    adapter_server, adapter, _, journal = channel
+    adapter_server.reactions = seen = Seen()
+    channel_row(adapter_server, journal, 1, 10, "hello")
+    await channel_turn(adapter, "run-1", "hello")
+    await adapter.send("turn_reply", run_id="run-1", error=False, one_message=True)
+    await adapter.send("turn_sent", run_id="run-1", success=True, message_id="11", length=5)
+    assert [facts[1:] for facts in seen.sent] == [(10, 11, 5)]
+
+
+async def test_the_owner_hears_once_that_reactions_come_no_more(channel):
+    adapter_server, adapter, *_ = channel
+    adapter_server.alerts = FakeAlerts()
+    await adapter.send("heartbeat", reactions="no peekSystemEventEntries")  # nobody asked for them
+    adapter_server.reactions = Seen()
+    await adapter.send("heartbeat")
+    assert adapter_server.alerts.raised == []
+    for _ in range(3):
+        await adapter.send("heartbeat", reactions="no peekSystemEventEntries")
+    assert [name for name, *_ in adapter_server.alerts.raised] == ["reactions_unseen"]
+
+
 # ---- #635: modules ----
 async def test_tools_allow_and_the_part_for_a_person_with_a_module(channel):
     from klepa_core.host.instruction import MEMBER_EXTRA, web_search_part

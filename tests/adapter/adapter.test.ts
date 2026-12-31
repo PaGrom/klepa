@@ -73,8 +73,10 @@ import {
   unmaskDeep,
   Waits,
   Witness,
+  Reactions,
   Tabs,
   loadBindings,
+  type SystemEvents,
   type TopicBindings,
 } from "../../core/klepa_core/host/openclaw/adapter/index.ts";
 
@@ -5442,4 +5444,131 @@ test("OpenClaw's own turn instructions never reach the model, wherever they stan
   } finally {
     cleanup();
   }
+});
+
+// ---- #1255: a person's reactions go to Core and never into a request ----
+const REACTED = "System: [Thu 2026-12-31 08:55:05 GMT+1] Telegram reaction added: \u{1F44D} by Test Person (@test) on msg 42";
+
+test("a reaction OpenClaw put into a turn is in no request, and nothing else goes with it", async () => {
+  const { link: one, cleanup } = link(fakeCore(() => ({ ok: true })).post);
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    const asked = async (payload: unknown) =>
+      (await hooks.before_model_request({ payload, requestKind: "turn" }, { sessionKey: "s-react" }))?.payload ?? payload;
+    const user = (content: unknown) => ({ role: "user", content });
+    const block = (text: string) => ({ type: "text", text });
+    for (const [given, kept] of [
+      [`${REACTED}\n\nis it paid?`, "is it paid?"],
+      [`${REACTED} is it on msg 7?`, " is it on msg 7?"], // OpenClaw may join with a space
+      [`${REACTED}\n${REACTED.replace("42", "43")}\n\nhello`, "hello"],
+      [`System: [Thu 08:55] another event\n${REACTED}\n\nhello`, "System: [Thu 08:55] another event\nhello"],
+      [`data:\n"${REACTED}\\nmore"`, 'data:\n"more"'], // in a block of data
+    ] as const) {
+      assert.deepEqual(await asked({ messages: [user(given)] }), { messages: [user(kept)] });
+      assert.deepEqual(await asked({ input: [user([block(given)])] }), { input: [user([block(kept)])] });
+    }
+    // what is empty then goes as a whole, in the history too
+    assert.deepEqual(await asked({ messages: [user(REACTED), user([block(REACTED)]), user([block(REACTED), block("hello")])] }), {
+      messages: [user([block("hello")])],
+    });
+    // a tool's result, the model's own words and a person's talk about reactions stay
+    const said = { messages: [
+      { role: "tool", content: REACTED }, { role: "assistant", content: REACTED },
+      user("Telegram reaction added: what is that? on msg 5"), user([{ type: "tool_result", content: REACTED }]),
+    ] };
+    assert.deepEqual(await asked(said), said);
+  } finally {
+    cleanup();
+  }
+});
+
+/** OpenClaw's queues, by session. */
+function queues(rows: Record<string, { id: number; contextKey?: string }[]>): SystemEvents {
+  return {
+    peekSystemEventEntries: (session) => [...(rows[session] ?? [])],
+    consumeSelectedSystemEventEntries: (session, events) => {
+      rows[session] = (rows[session] ?? []).filter((row) => !events.includes(row));
+    },
+  };
+}
+
+test("reactions are handed to Core by their key and leave the queue only then; other events stay", async () => {
+  let up = false;
+  const core = fakeCore(() => {
+    if (!up) throw new Error("Core is down");
+    return { ok: true };
+  });
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const rows = {
+      "s-1": [
+        { id: 1, contextKey: "telegram:reaction:add:222222:42:222222:\u{1F44D}" },
+        { id: 2, contextKey: "node:connected" },
+        { id: 3 },
+        { id: 4, contextKey: "telegram:reaction:add:222222:43:222222:custom_emoji:5" },
+        { id: 5, contextKey: "telegram:reaction:add:odd" },
+      ],
+      "s-2": [{ id: 6, contextKey: "telegram:reaction:add:333333:7:333333:\u{1F44E}" }],
+    };
+    const reactions = new Reactions(one, () => queues(rows), () => {});
+    await reactions.take(["s-1"]); // Core has not said yet that it wants them
+    assert.equal(core.seen.length, 0);
+    await reactions.keep(["s-1", "s-2"]);
+    assert.deepEqual([rows["s-1"].length, rows["s-2"].length], [5, 1]);
+    up = true;
+    core.seen.length = 0;
+    await reactions.keep(["s-1", "s-2"]);
+    assert.deepEqual(rows["s-1"].map((row) => row.id), [2, 3]);
+    assert.deepEqual(rows["s-2"], []);
+    assert.deepEqual(core.seen.map((m) => [m.type, m.found]), [
+      ["reactions", [
+        { chat: "222222", message: "42", user: "222222", emoji: "\u{1F44D}" },
+        { chat: "222222", message: "43", user: "222222", emoji: "custom_emoji:5" },
+      ]],
+      ["reactions", [{ chat: "333333", message: "7", user: "333333", emoji: "\u{1F44E}" }]],
+    ]);
+    await reactions.keep(["s-1", "s-2"]);
+    assert.equal(core.seen.length, 2); // nothing new, nothing said
+  } finally {
+    cleanup();
+  }
+});
+
+test("a Core that wants no reactions has OpenClaw's queues left alone", async () => {
+  let loads = 0;
+  const { link: one, cleanup } = link(fakeCore(() => ({ ok: true })).post);
+  const reactions = new Reactions(one, () => (loads++, queues({})), () => {});
+  await reactions.keep(undefined);
+  await reactions.take(["s-1"]);
+  assert.deepEqual([loads, reactions.problem], [0, undefined]);
+  cleanup();
+});
+
+test("an OpenClaw without its queues is told to Core once, and is not asked again", async () => {
+  let loads = 0;
+  const warned: string[] = [];
+  const { link: one, cleanup } = link(fakeCore(() => ({ ok: true })).post);
+  const load = () => {
+    loads++;
+    throw new Error("no peekSystemEventEntries");
+  };
+  const reactions = new Reactions(one, load, (reason) => warned.push(reason));
+  await reactions.keep(["s-1"]);
+  await reactions.keep(["s-1"]);
+  assert.deepEqual([loads, warned.length, reactions.problem], [1, 1, "no peekSystemEventEntries"]);
+  cleanup();
+});
+
+test("the reactions before a message are taken before Core has the message", async () => {
+  const core = fakeCore(() => ({ handled: false }));
+  const { link: one, cleanup } = link(core.post);
+  const taken: string[][] = [];
+  const reactions = { take: async (sessions: string[]) => void taken.push([...sessions, String(core.seen.length)]) };
+  const hooks = hookHandlers(one, () => {}, { reactions });
+  const say = () =>
+    hooks.before_dispatch({ content: "hello", messageId: "9", senderId: "222222", sessionKey: "s-1" }, { conversationId: "222222" });
+  await say();
+  assert.deepEqual(taken, [["s-1", "0"]]);
+  assert.equal(core.seen.filter((m) => m.type === "dispatch").length, 1);
+  cleanup();
 });

@@ -3596,6 +3596,58 @@ found no search by the words of the question brings it, so the heading says to r
 person may see now is named, and no voice message of their own, which is what they said and not a document. A forward is
 marked, and its words, somebody else's, are left out. Names and words are data, cleaned as in every served text.
 
+#### Reactions to her messages (#1255)
+
+Code: `klepa_core/host/reactions.py`, `Reactions` and `withoutReactions` in the plugin; tables `reaction` and `sent_answer`
+(schema 73). Off unless `[host] reactions` is on.
+
+```mermaid
+sequenceDiagram
+    participant P as Person
+    participant O as OpenClaw
+    participant Pl as Plugin
+    participant C as Core
+    P->>O: a reaction (message_reaction)
+    O->>O: a note in the session's queue, no turn
+    Pl->>O: with each heartbeat's answer, and before each dispatch: any reactions?
+    Pl->>C: reactions: chat, message, user, emoji
+    C->>C: a member's own chat, told, not off, a message of Klepa's: kept
+    C-->>Pl: ok
+    Pl->>O: out of the queue
+    P->>O: their next message
+    C-->>Pl: prompt: their last reactions on answers
+    Pl->>Pl: before_model_request: a note still there is cut out
+```
+
+- **A reaction does nothing.** It starts no turn, ticks nothing off, and answers and confirms nothing: a tap on a message
+  twice sends one by accident. What it was put on is known by `outbound.telegram_message_id` (a find, a reminder, a bill's
+  nudge, a week's or month's summary) or by `sent_answer`, where Core notes which Telegram message became the answer to
+  which message of the person's. A later part of a long answer counts as that answer while nothing else stands between. Under
+  anything else (a notice, a question of Core's, the System tab, the person's own words) it is dropped.
+- **What it says** is one list for every language: good, bad, only politeness (not kept), and unclear. A custom emoji comes
+  as a number and is dropped. A second one on the same message replaces the first.
+- **The next turns** see the last three on answers, for a day, under "What Klepa itself sent": the emoji, the answer's time
+  and the first words of the person's message, read from the inbound journal at that moment. Those under a find, a reminder
+  or a summary are kept and shown nowhere yet.
+- **The model never reads OpenClaw's own note** ("System: [time] Telegram reaction added: … on msg 42"), which would stand in
+  the next prompt when the plugin did not take it out in time. `before_model_request` cuts it out of every request, its
+  history too, up to the message's number and no further, for the person's words may follow on the same line. A block or a
+  message left empty goes as a whole (#815).
+- **`reactionNotifications` is `all`**: `own` knows only what OpenClaw sent itself, not Core's reminders and finds. OpenClaw
+  reports only reactions that were added; one taken off stays unseen until its Telegram channel calls
+  `before_channel_ingress` (its issue 229708).
+- **The peek** beside a closed channel names no kinds of updates in `getUpdates`: Telegram keeps those named last and drops
+  all others at once, so a list without reactions would lose them until OpenClaw polls again.
+- **Told first.** Each member gets the text `reactions_notice` once, outside quiet hours, and nothing is taken before
+  Telegram has it (`reactions_told:<person>`). A message that failed goes again at 19:00 or at Core's next start.
+- **Theirs alone.** No other member's turn, card or summary has them, the owner's neither. "What do you know of me"
+  (`klepa__recall`, `mine`) counts them; `klepa__forget` with the id `reactions` erases them; `klepa__learn_habit` with the
+  kind `reactions` turns them off, which erases them too, and on again only by the person's own words. All three hold after
+  a restore, by the privacy journal (`reactions:<person>`, `reactions_gone:<person>`). When what an answer was to, a find or
+  a reminder is forgotten, its reactions go. The rest goes after 60 days.
+- **When OpenClaw's queue cannot be read** any more, for instance after an update, the owner hears once
+  (`reactions_unseen`), and everything else goes on.
+
 ## Core's tools
 
 Code: `klepa_core/host/tools.py`, `klepa_core/host/instruction.py`, `klepa_core/search.py`.

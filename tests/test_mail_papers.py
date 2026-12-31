@@ -372,7 +372,8 @@ def test_schema_65_adds_the_papers_of_mails(tmp_path, make_config):
         older.setattr(db, "_v70", lambda conn: None)
         older.setattr(db, "_v71", lambda conn: None)
         older.setattr(db, "_v72", lambda conn: None)
-        assert db.migrate(conn) == 72
+        older.setattr(db, "_v73", lambda conn: None)
+        assert db.migrate(conn) == 73
     db.seed(conn, make_config())
     assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 64
     db.migrate(conn)
@@ -390,6 +391,7 @@ def test_schema_69_adds_the_bills(tmp_path, make_config):
         older.setattr(db, "_v70", lambda conn: None)
         older.setattr(db, "_v71", lambda conn: None)
         older.setattr(db, "_v72", lambda conn: None)
+        older.setattr(db, "_v73", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
     assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 68
@@ -400,7 +402,7 @@ def test_schema_69_adds_the_bills(tmp_path, make_config):
             "VALUES (?, 'owner', '', '', 'bill', 1, ?)",
             (one, settled),
         )
-    assert db.migrate(conn) == 72
+    assert db.migrate(conn) == 73
     rows = conn.execute("SELECT settled_at, accepted_at, payees FROM mail_paper ORDER BY evidence_id").fetchall()
     assert [tuple(row) for row in rows] == [(5.0, None, None), (None, None, None)]
     conn.execute("INSERT INTO mail_payee VALUES ('owner', 'a@b.example', 'DE1', 1, 1)")

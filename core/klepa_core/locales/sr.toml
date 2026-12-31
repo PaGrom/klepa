@@ -114,6 +114,8 @@ original_failed = "Nisam uspela da pošaljem fajl {name}. Zamoli me ponovo malo 
 forget_unsure = "O tvojoj molbi da nešto zaboravim: možda nisam sve uklonila iz svojih beleški, pa se to još može pojaviti."
 # told once, before the first night, only with reader.day_notes_notice on (#1031); the owner has the last word on it
 day_notes_notice = "Od sutra ću zapisivati do četiri rečenice dnevno od onoga što mi kažeš, od reči do reči, da bih ih kasnije pamtila. Koristi ih samo tvoja Klepa, a čuvaju se na porodičnom Macu i u rezervnim kopijama Klepe, tamo gde ih porodica drži. Kao i sve što mi pišeš, vidi ih model na kojem radim. Ako kažeš „zaboravi to“, izbrisaću. Ako kažeš „ne vodi beleške o meni“, prestajem, a ono što je već zapisano ostaje dok ne zatražiš da ga zaboravim."
+# told once, before any reaction is read (#1255); the Russian is the owner's
+reactions_notice = "Sada vidim reakcije na svoje poruke. 👍 ili 👎 ispod onoga što sam napisala prva reći će mi o čemu da ti pišem. Ispod običnih odgovora samo ću ih uzeti u obzir. Reakcija ništa ne označava kao urađeno i ništa ne potvrđuje: za to su dugmad i reči. Drugima ne pričam o tvojim reakcijama. Ako to ne želiš, napiši: „Ne računaj moje reakcije“."
 forget_many = "Tvoja molba od {when} da nešto zaboravim: u mojim beleškama o tome ima mnogo redova: {lines}. Da ih sve uklonim? Ako ne pritisneš u roku od jednog dana, ostaju, pa se to još može pojaviti."
 forget_many_button = "Ukloni sve ({lines})"
 interim_listening = "🎧 slušam…"
@@ -630,6 +632,7 @@ alert_service_peek_full = "⚠️ Gateway ne radi, a u Telegramu ga čeka sto il
 alert_spool_held = "⚠️ Poruku koju je porodični bot sačuvao dok Jezgro nije bilo dostupno nije bilo moguće preuzeti. Pošiljalac je zamoljen da je pošalje ponovo. Zapis je u {folder}, kao .held fajl."
 alert_tools_missing = "⚠️ Klepa je upravo nekome odgovorila bez dela svojih alata ({tools}), pa je možda rekla da nešto ne može da nađe ili zabeleži. Sa sledećom porukom pokušava ponovo. Ako se ponovi, proveri gateway:\n{klepa} host status --config {config}"
 alert_tabs_unbound = "⚠️ OpenClaw mi više ne dozvoljava da spojim moju karticu i ostatak četa u jedan razgovor. Za mene je to i dalje jedan razgovor, ali u mojoj kartici odgovori stižu malo kasnije. Ništa se ne gubi."
+alert_reactions_unseen = "⚠️ OpenClaw mi više ne prosleđuje reakcije na moje poruke, pa ih ne vidim. Sve ostalo radi kao i obično."
 alert_host_update_unread = "⚠️ Host je predao nešto što Core nije mogao da pročita ({shape}), pa niko nije odgovorio. Možda je ažuriranje gateway-a promenilo format četova."
 alert_host_model_auth = "⚠️ Model nije prihvatio prijavu: dok ponovo ne proradi, ljudi dobijaju fiksni odgovor. Pokreni\n{klepa} host login --config {config}\nnovi setup-token za Claude, ili se ponovo prijavi na ChatGPT. Ako je host zaustavljen, pritisni „Nastavi”."
 alert_host_model_unavailable = "⚠️ Model nije odgovorio na početnu proveru ({reason}). Host ipak radi: na svaku poruku ljudi dobijaju izvinjenje dok model ponovo ne odgovori."

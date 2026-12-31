@@ -70,6 +70,7 @@ class FakeTelegram:
         self._wakeup = asyncio.Event()
         self._closing = False
         self._runner: web.AppRunner | None = None
+        self.allowed_updates: list[str] = []
 
     async def start(self) -> None:
         app = web.Application(client_max_size=64 * 1024 * 1024)
@@ -207,6 +208,23 @@ class FakeTelegram:
         }
         return self.push({"callback_query": callback})
 
+    def react(self, from_id: int, message_id: int, emoji: str | None, before: str | None = None) -> bool:
+        """The person's reaction to a message, or None to take it off. As the server does it, it is dropped at once when
+        the bot's last poll that named the kinds did not name this one; whether it was taken."""
+        if "message_reaction" not in self.allowed_updates:
+            return False
+        sign = lambda one: [] if one is None else [{"type": "emoji", "emoji": one}]  # noqa: E731
+        reaction = {
+            "chat": {"id": from_id, "type": "private", "first_name": self.names.get(from_id, "Test")},
+            "message_id": message_id,
+            "user": {"id": from_id, "is_bot": False, "first_name": self.names.get(from_id, "Test")},
+            "date": int(time.time()),
+            "old_reaction": sign(before),
+            "new_reaction": sign(emoji),
+        }
+        self.push({"message_reaction": reaction})
+        return True
+
     def fail(
         self,
         method: str,
@@ -299,6 +317,9 @@ class FakeTelegram:
     async def _get_updates(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         offset = params.get("offset")
         self.offsets_seen.append(offset)
+        if "allowed_updates" in params:  # else those named last stand
+            named = params["allowed_updates"]
+            self.allowed_updates = json.loads(named) if isinstance(named, str) else list(named)
         if isinstance(offset, int) and offset > 0:
             self.updates = [u for u in self.updates if u["update_id"] >= offset]
         deadline = time.monotonic() + min(float(params.get("timeout", 0)), 1.0)

@@ -1931,7 +1931,7 @@ def own_server(fake_tg):
     return before_start
 
 
-def channel_stand(stand_args, fake_model, *, one_bot=False, seed=None, base=None, kept=False):
+def channel_stand(stand_args, fake_model, *, one_bot=False, seed=None, base=None, kept=False, host=""):
     server = own_server(stand_args[2])
 
     def based():
@@ -1945,7 +1945,7 @@ def channel_stand(stand_args, fake_model, *, one_bot=False, seed=None, base=None
     return live_stand(
         *stand_args,
         model=fake_model,
-        extra=CHANNEL,
+        extra=CHANNEL + host,
         base=based,
         before_start=before_start,
         one_bot=one_bot,
@@ -2972,6 +2972,88 @@ async def test_channel_presses_reach_core_and_never_the_model(stand_args, fake_m
         assert "press_answer_failed" not in events(live.cfg)
         assert len(fake_model.requests) == asked
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM host_message WHERE kind = 'text'")[0]["n"] == 0
+
+
+# ---- #1255: a member's reactions ----
+UP = "\N{THUMBS UP SIGN}"
+
+
+def reactions_seen(live):
+    rows = query(live.cfg, "SELECT data FROM event_log WHERE kind = 'reaction' ORDER BY id")
+    return [json.loads(row["data"])["what"] for row in rows]
+
+
+async def told_of_reactions(live):
+    """The notice, which Core sends itself, has reached the member; its message."""
+    notice = live.cfg.locale.text("reactions_notice")
+    mine = lambda: [  # noqa: E731
+        item
+        for item in live.telegram.sent
+        if item["params"].get("text") == notice and item["params"]["chat_id"] == MEMBER
+    ]
+    await wait_until(mine, timeout=60)
+    confirmed = "SELECT 1 FROM outbound WHERE idempotency_key LIKE 'reactions_told:member:%' AND state = 'CONFIRMED'"
+    await wait_until(lambda: query(live.cfg, confirmed), timeout=30)
+    return mine()[0]["message"]["message_id"]
+
+
+async def answer_to(live, text):
+    live.telegram.add_text(MEMBER, text)
+    await wait_until(lambda: f"ANSWER to {text}" in live.sent(), timeout=90)
+    [answer] = [item for item in live.telegram.sent if item["params"].get("text") == f"ANSWER to {text}"]
+    return answer["message"]["message_id"]
+
+
+async def test_channel_a_reaction_starts_no_turn_and_the_next_one_is_told_of_it_by_core(stand_args, fake_model):
+    from klepa_core.host.reactions import NOTE
+
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    async with channel_stand(stand_args, fake_model, host="reactions = true\n") as live:
+        await channel_open(live)
+        notice = await told_of_reactions(live)
+        answer = await answer_to(live, "how long is the permit valid")
+        asked, sent = len(fake_model.requests), len(live.telegram.sent)
+        assert live.telegram.react(MEMBER, answer, UP)  # OpenClaw's poll asks for them
+        await wait_until(lambda: reactions_seen(live) == ["kept"], timeout=30)
+        assert live.telegram.react(MEMBER, answer, None, before=UP)  # taken off: OpenClaw says nothing of it
+        assert live.telegram.react(MEMBER, notice, UP)  # what Core sent itself arrives too; this one says nothing
+        await wait_until(lambda: reactions_seen(live) == ["kept", "no message for it"], timeout=30)
+        await asyncio.sleep(3)
+        assert (len(fake_model.requests), len(live.telegram.sent)) == (asked, sent)
+        await answer_to(live, "thank you")
+        request = last_request(fake_model, "thank you")
+        assert NOTE in request.system
+        [line] = [line for line in request.system.splitlines() if line.startswith(f"- {UP} on your answer of ")]
+        assert line.endswith(" to: how long is the permit valid")
+        assert not [r for r in fake_model.requests if "Telegram reaction added" in r.body]
+        no_notices(live)
+
+
+async def test_channel_a_reaction_left_in_openclaws_queue_costs_no_answer_and_is_in_no_request(
+    stand_args, fake_model, monkeypatch
+):
+    """The plugin did not take it out: Core names no sessions here. OpenClaw then puts it into the next prompt."""
+    from klepa_core.host.adapter import AdapterServer
+
+    heartbeat = AdapterServer._heartbeat
+    monkeypatch.setattr(
+        AdapterServer, "_heartbeat", lambda *args: {k: v for k, v in heartbeat(*args).items() if k != "reactions"}
+    )
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    async with channel_stand(stand_args, fake_model, host="reactions = true\n") as live:
+        await channel_open(live)
+        await told_of_reactions(live)
+        answer = await answer_to(live, "the first question")
+        for text in ("is it paid?", "and the other one?"):
+            live.telegram.react(MEMBER, answer, UP)
+            await asyncio.sleep(3)
+            assert reactions_seen(live) == []
+            answer = await answer_to(live, text)
+        print("EVENTS", sorted(set(events(live.cfg))))
+        for request in fake_model.requests[-1:]:
+            print("BODY", request.body[-3000:])
+        assert not [r for r in fake_model.requests if "Telegram reaction added" in r.body]
+        no_notices(live)
 
 
 # ---- 1b-8 (#350): the model's quick answers in channel mode ----

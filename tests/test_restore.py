@@ -1541,6 +1541,38 @@ def test_a_no_said_after_the_snapshot_is_still_a_no(scene, last):
     assert conn.execute("SELECT 1 FROM host_setting WHERE key LIKE 'day_notes_from:%'").fetchone() is None
 
 
+@pytest.mark.parametrize("last", ["off", "on", "forgotten"])
+def test_what_was_said_of_reactions_after_the_snapshot_stands(scene, last):
+    """#1255: a no is still a no, and erased ones do not come back; an older yes takes nothing away."""
+    from klepa_core.host.messages import OwnMessages
+    from klepa_core.host.reactions import OFF, Reactions
+
+    journal = InboundJournal(scene.cfg.journal_path)
+    reactions = Reactions(
+        scene.conn, OwnMessages(scene.conn, journal), {OWNER: "owner"}, EventLog(scene.conn), ZoneInfo("Europe/Berlin")
+    )
+    reactions.journal = scene.knowledge.journal
+    for message, person in enumerate(("owner", "member")):
+        scene.conn.execute(
+            "INSERT INTO reaction(chat_id, message_id, person_id, emoji, sense, kind, about, at) "
+            "VALUES (1, ?, ?, 'x', 'good', 'answer', '1', ?)",
+            (message, person, time.time()),
+        )
+    folder = snapshot(scene)
+    if last == "forgotten":
+        reactions.forget("owner")
+    else:
+        reactions.allow("owner", False)
+    if last == "on":
+        reactions.allow("owner", True)
+    journal.close()
+    conn, report = restore(scene, folder)
+    off = conn.execute("SELECT 1 FROM host_setting WHERE key = ?", (f"{OFF}owner",)).fetchone()
+    assert (off is not None) == (last == "off")
+    assert [row[0] for row in conn.execute("SELECT person_id FROM reaction")] == ["member"]
+    assert report.unmatched_hides == 0
+
+
 def test_a_restore_turns_the_rounds_off(scene):
     """#638: what was said or forgotten since the snapshot is not known, so nobody is written to by themselves."""
     scene.conn.execute("INSERT INTO round_pref(person_id, given_at, on_since) VALUES ('owner', 1, 2)")

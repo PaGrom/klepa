@@ -15,6 +15,15 @@ from klepa_core.telegram.client import (
 )
 
 
+async def test_a_look_beside_openclaws_poll_leaves_the_kinds_it_named(fake_tg, api):
+    """#1255: Telegram drops what the last poll did not name, so a look that named less would lose reactions."""
+    fake_tg.allowed_updates = ["message", "message_reaction"]
+    await api.get_updates(None, 0)
+    assert fake_tg.allowed_updates == ["message", "message_reaction"]
+    await api.get_updates(5, 0)  # a poll of Core's own
+    assert fake_tg.allowed_updates == ["message", "callback_query"]
+
+
 async def test_get_updates_and_offset_ack(fake_tg, api):
     first = fake_tg.add_text(OWNER, "hello")
     updates = await api.get_updates(None, 0)
