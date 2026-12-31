@@ -789,7 +789,8 @@ def test_v61_takes_whatever_may_be_a_persons_for_a_persons(tmp_path, monkeypatch
         older.setattr(db, "_v70", lambda conn: None)
         older.setattr(db, "_v71", lambda conn: None)
         older.setattr(db, "_v72", lambda conn: None)
-        assert db.migrate(conn) == 72
+        older.setattr(db, "_v73", lambda conn: None)
+        assert db.migrate(conn) == 73
     db.seed(conn, make_config())
     for record, received in (("jan", "2027-01-02T10:00:00Z"), ("feb", "2027-02-02T10:00:00.500+00:00"), ("odd", "?")):
         store(conn, record, "owner", record, received=received)
@@ -851,7 +852,7 @@ def test_v61_takes_whatever_may_be_a_persons_for_a_persons(tmp_path, monkeypatch
     before = [tuple(row) for row in conn.execute("SELECT * FROM item ORDER BY id")]
     conn.execute("DELETE FROM schema_version WHERE version = 61")
 
-    assert db.migrate(conn) == 72
+    assert db.migrate(conn) == 73
     after = conn.execute("SELECT * FROM item ORDER BY id").fetchall()
     assert [tuple(row)[: len(before[0])] for row in after] == before
     found = {name: (after[item - 1]["person_at"], after[item - 1]["paper_at"]) for name, item in things.items()}

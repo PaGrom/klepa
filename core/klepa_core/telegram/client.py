@@ -155,7 +155,12 @@ class BotApi:
         raise Ambiguous(f"{method}: server error {code}")
 
     async def get_updates(self, offset: int | None, timeout: int) -> list[dict[str, Any]]:
-        params: dict[str, Any] = {"timeout": timeout, "allowed_updates": ["message", "callback_query"]}
+        """Without an offset and a wait it is a look beside OpenClaw's poll, which confirms nothing. Telegram keeps the
+        kinds of updates a bot named last and drops all others at once, so a look names none: OpenClaw's stand, and a
+        reaction of that time is not lost (#1255)."""
+        params: dict[str, Any] = {"timeout": timeout}
+        if offset is not None or timeout:
+            params["allowed_updates"] = ["message", "callback_query"]
         if offset is not None:
             params["offset"] = offset
         result = await self.call("getUpdates", params, timeout=timeout + 15)

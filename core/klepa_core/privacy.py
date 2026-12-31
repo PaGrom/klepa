@@ -38,6 +38,8 @@ _FORMAT_FIELDS = ("v", "detail")
 
 LINE = "line:"  # an item: a line of an agent's notes, by its print
 DAY_NOTES = "day_notes:"  # an item: that a person wants no notes of their days (daynotes.py)
+REACTIONS = "reactions:"  # an item: that a person wants none of their reactions heeded (host/reactions.py)
+REACTIONS_GONE = "reactions_gone:"  # an item: that a person had those there were erased
 
 
 def line_print(key: bytes, agent: str, line: str) -> str:

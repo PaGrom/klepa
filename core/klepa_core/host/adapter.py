@@ -90,6 +90,7 @@ from .websearch import REASONS, WEB_SEARCH, WebSearches
 
 if TYPE_CHECKING:
     from ..modules.hub import ModuleHub
+    from .reactions import Reactions
 
 SIGNATURE_HEADER = "X-Klepa-Signature"
 MAX_MESSAGE_BYTES = 64 * 1024
@@ -272,6 +273,8 @@ class AdapterServer:
         self.intake: Any = None  # the message OpenClaw read enters Core here (host/intake.py)
         self.replay: Any = None  # a message Core did not take comes back here (host/replay.py)
         self.recent: Any = None  # 1b-6: what Klepa itself sent the person lately (host/recent.py)
+        self.reactions: Reactions | None = None  # #1255: what members' reactions say; None: nobody's are read
+        self._reactions_told = False  # the owner knows that OpenClaw no longer hands them over
         # #494 part C: a member agent's memory part of its turns' prompt (host/memorypart.py), by agent id
         self.memory_part: Callable[[str], str] | None = None
         # #627: after a restore, a member's notes that may still hold what was to be forgotten
@@ -375,6 +378,7 @@ class AdapterServer:
             "turn_sent": self._turn_sent,
             "spooled": self._spooled,
             "press": self._press,
+            "reactions": self._reactions,
             "send_cancelled": self._send_cancelled,
             WEB_SEARCH: self._web_search,
             "web_found": self._web_found,
@@ -488,6 +492,7 @@ class AdapterServer:
     def _heartbeat(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         problems = self.supervisor.on_heartbeat(boot_id, message)
         self._tabs(message.get("tabs"))
+        self._no_reactions(message.get("reactions"))
         answer: dict[str, Any] = {"ok": not problems, "problems": problems}
         table = self.masks.table() if self.masks is not None else None
         if table is not None:  # 1b-6: what the plugin masks in every model request; none yet: turns wait
@@ -495,7 +500,29 @@ class AdapterServer:
         # #297: what the plugin says itself, with Core down, of a message it spooled
         answer["spooled_text"] = self.locale.text("spooled")
         answer["tabs"] = self.turns.tabs()  # #718: Klepa's tab and the chat itself are one conversation
+        if self.reactions is not None:  # #1255: where OpenClaw keeps those the plugin is to take out
+            answer["reactions"] = [self.turns.agents.person_key(chat) for chat in self.reactions.members]
         return answer
+
+    def _no_reactions(self, problem: object) -> None:
+        """#1255: the plugin cannot take them out of OpenClaw. The owner hears once; all else goes on."""
+        if self.reactions is None or not isinstance(problem, str) or self._reactions_told:
+            return
+        self._reactions_told = True
+        self.events.log("reactions_unseen", {"reason": problem[:200]})
+        if self.alerts is not None:
+            self.alerts.raise_("reactions_unseen")
+
+    def _reactions(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """#1255: what the plugin found in OpenClaw's queues. ok: Core has seen them, and they leave the queue."""
+        found = message.get("found")
+        if self.reactions is None or not isinstance(found, list):
+            return {"ok": True}
+        for one in found:
+            if isinstance(one, dict):
+                chat, about, user = (as_id(one.get(name)) for name in ("chat", "message", "user"))
+                self.events.log("reaction", {"what": self.reactions.take(chat, about, user, one.get("emoji"))})
+        return {"ok": True}
 
     def _tabs(self, problem: object) -> None:
         """#718: the plugin could not bind a tab to its chat's session. For a moment at a start or a stop of the channel
@@ -953,6 +980,8 @@ class AdapterServer:
             self._closed(run_id, "replied")  # also one the gateway sent after its restart: its report may have died
             asked = self.turns.asked(run_id)
             sent = as_id(message.get("message_id"))
+            if asked is not None and self.reactions is not None:
+                self.reactions.answered(*asked, sent, message.get("length"), in_parts=message.get("in_parts") is True)
             if asked is not None and self.answered_by is not None:  # 1b-8 (#350): the quick answers, on its last part
                 self.answered_by(*asked, run_id, sent, message.get("in_parts") is True)
             if asked is not None and self.answer_sent is not None:  # #541: Core's lines

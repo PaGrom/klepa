@@ -166,6 +166,8 @@ export const STRIP_REGISTRATION = "transforms:files";
 export const RENDER_REGISTRATION = "render:telegram";
 const RENDERER_PATH = "dist/extensions/telegram/api.js"; // in OpenClaw's package, beside openclaw.mjs
 const BINDINGS_PATH = "dist/plugin-sdk/conversation-binding-runtime.js"; // `openclaw/plugin-sdk/conversation-binding-runtime`
+const SYSTEM_EVENTS_PATH = "dist/plugin-sdk/system-event-runtime.js"; // `openclaw/plugin-sdk/system-event-runtime`
+const REACTIONS_MS = 1_500; // what a message may wait for Core to take the reactions before it
 const RENDER_WARM_MS = 60_000;
 const STRIPPED = "[a file's content: not shown here]";
 
@@ -2704,29 +2706,49 @@ const TURN_ENVIRONMENT = "## Turn Environment\n";
  *  paragraph of the block; the rest of it stays. Never a person's own words nor the model's. The same object when
  *  nothing changed. */
 export function withoutTurnEnvironment(payload: unknown): unknown {
+  return withCut(payload, ["assistant"], (text) =>
+    text.replace(CARRIER, (_all, begin: string, inside: string, end: string) =>
+      begin + inside.split("\n\n").filter((part) => !part.startsWith(TURN_ENVIRONMENT)).join("\n\n") + end));
+}
+
+/** A provider's request with `cut` applied to each text in its messages, but for those of these roles. A block or a
+ *  message a cut leaves empty goes as a whole: a provider may refuse an empty one, with every later request (#815).
+ *  The same object when nothing changed. */
+function withCut(payload: unknown, but: readonly string[], cut: (text: string) => string): unknown {
   if (!isRecord(payload)) return payload;
   const where = Array.isArray(payload.messages) ? "messages" : "input"; // OpenAI's Responses have their items there
   const said = payload[where];
   if (!Array.isArray(said)) return payload;
-  const cut = (text: string): string =>
-    text.replace(CARRIER, (_all, begin: string, inside: string, end: string) =>
-      begin + inside.split("\n\n").filter((part) => !part.startsWith(TURN_ENVIRONMENT)).join("\n\n") + end);
-  const items = said.map((item: unknown) => {
-    if (!isRecord(item) || item.role === "assistant") return item;
+  const items = said.flatMap((item: unknown) => {
+    if (!isRecord(item) || (typeof item.role === "string" && but.includes(item.role))) return [item];
     if (typeof item.content === "string") {
       const kept = cut(item.content);
-      return kept === item.content ? item : { ...item, content: kept };
+      return kept === item.content ? [item] : kept.trim() === "" ? [] : [{ ...item, content: kept }];
     }
-    if (!Array.isArray(item.content)) return item;
+    if (!Array.isArray(item.content)) return [item];
     const blocks: unknown[] = item.content;
-    const content = blocks.map((block) => {
-      if (!isRecord(block) || typeof block.text !== "string") return block;
+    const content = blocks.flatMap((block) => {
+      if (!isRecord(block) || typeof block.text !== "string") return [block];
       const kept = cut(block.text);
-      return kept === block.text ? block : { ...block, text: kept };
+      return kept === block.text ? [block] : kept.trim() === "" ? [] : [{ ...block, text: kept }];
     });
-    return content.some((block, i) => block !== blocks[i]) ? { ...item, content } : item;
+    if (content.length === blocks.length && content.every((block, i) => block === blocks[i])) return [item];
+    return content.length === 0 ? [] : [{ ...item, content }];
   });
-  return items.some((item, i) => item !== said[i]) ? { ...payload, [where]: items } : payload;
+  return items.length === said.length && items.every((item, i) => item === said[i]) ? payload : { ...payload, [where]: items };
+}
+
+// #1255: a reaction left in OpenClaw's queue, as the next turn's prompt has it. It ends with the message's number: the
+// person's own words may follow on the same line. In a block of data its line's end is written as \n
+const REACTION_LINE = /System: \[[^\]\n]{1,60}\] Telegram reaction added: (?:(?!\\n)[^\n]){1,300}? on msg \d+(?:\n{1,2}|\\n)?/g;
+
+/** #1255: with `reactionNotifications` on, OpenClaw tells a turn of each reaction the plugin did not take out before.
+ *  The model must not read one: it could take a thumbs-up under a reminder for "done". Core tells it of those under an
+ *  answer, and says what they are. Out of every request, its history too; never out of a tool's result or what the
+ *  model said. A person who types this very form loses it. */
+export function withoutReactions(payload: unknown): unknown {
+  return withCut(payload, ["assistant", "tool", "toolResult"], (text) =>
+    text.includes("Telegram reaction added: ") ? text.replace(REACTION_LINE, "") : text);
 }
 
 export const HELD = "[held: Klepa had no mask table yet]";
@@ -3048,6 +3070,7 @@ export interface Keeping {
   masker?: Masker; // what the model provider never sees
   render?: Render | null; // OpenClaw's renderer, the last check of a reply's defused text
   witness?: Witness; // the model-request guard's proof of life
+  reactions?: Pick<Reactions, "take">; // #1255: what stands in OpenClaw's queue before a turn
 }
 
 export function hookHandlers(
@@ -3110,6 +3133,8 @@ export function hookHandlers(
         });
       }
       memory.asSent();
+      const session = text(event?.sessionKey ?? ctx?.sessionKey);
+      if (session !== undefined) await keeping.reactions?.take([session]); // #1255: else this turn's prompt has them
       try {
         const messageId = text(event?.messageId ?? ctx?.messageId);
         // OpenClaw read this message itself: Core learns it here, over the signed socket, and never from a log
@@ -3499,7 +3524,7 @@ export function hookHandlers(
         }
       }
       const own = run !== undefined && internalRuns().has(run) ? withoutArchive(payload) : payload;
-      const next = guardPayload(withoutTurnEnvironment(sayLaterNames(own)), masker);
+      const next = guardPayload(withoutReactions(withoutTurnEnvironment(sayLaterNames(own))), masker);
       return next === payload ? undefined : { payload: next };
     },
     model_call_ended(event: HookFacts | undefined, ctx: HookFacts | undefined) {
@@ -3599,7 +3624,7 @@ export function hookHandlers(
           // 1b-8 (#350): the answer's Telegram message, which Core puts the model's quick answers on
           const parts = content !== undefined && content.length > ONE_MESSAGE_CHARS ? true : undefined; // #383
           const other = failedReply(runId, content, true) !== undefined ? true : undefined; // what failed is still lost
-          const sent = { run_id: runId, success: true, message_id: text(event.messageId), in_parts: parts, other };
+          const sent = { run_id: runId, success: true, message_id: text(event.messageId), in_parts: parts, other, length: content?.length };
           retries.send(link, "turn_sent", sent).catch((e: unknown) => warn(`turn_sent: ${why(e)}`));
         }
         return undefined;
@@ -3750,6 +3775,74 @@ export class Tabs {
   }
 }
 
+/** The part of OpenClaw's queues of system events (plugin-sdk/system-event-runtime) this plugin calls. */
+export interface SystemEvents {
+  peekSystemEventEntries(session: string): { contextKey?: unknown }[];
+  consumeSelectedSystemEventEntries(session: string, events: { contextKey?: unknown }[]): unknown;
+}
+
+const REACTION = /^telegram:reaction:add:(-?\d+):(\d+):(\w+):(.+)$/;
+
+/** #1255: OpenClaw notes a person's reaction in their session's queue, for the next turn's prompt. They are taken out
+ *  and handed to Core, by their key alone, for the text names the person. One leaves the queue once Core has seen it. */
+export class Reactions {
+  problem: string | undefined; // why they cannot be read, for Core
+  private events: SystemEvents | undefined;
+  private on = false; // Core wants them
+  private readonly link: Pick<CoreLink, "send">;
+  private readonly load: () => SystemEvents;
+  private readonly warn: (reason: string) => void;
+
+  constructor(link: Pick<CoreLink, "send">, load: () => SystemEvents, warn: (reason: string) => void) {
+    this.link = link;
+    this.load = load;
+    this.warn = warn;
+  }
+
+  /** The sessions Core names with each heartbeat: every member's chat; none from a Core that wants no reactions. */
+  async keep(sessions: unknown): Promise<void> {
+    this.on = Array.isArray(sessions);
+    if (Array.isArray(sessions)) await this.take(sessions.flatMap((one) => text(one) ?? []));
+  }
+
+  async take(sessions: string[]): Promise<void> {
+    if (!this.on || this.problem !== undefined) return;
+    try {
+      this.events ??= this.load();
+    } catch (error) {
+      this.problem = why(error); // for good: an OpenClaw without them gets them with an update, and starts anew
+      this.warn(`reactions: ${this.problem}`);
+      return;
+    }
+    try {
+      for (const session of sessions) {
+        const found = this.events
+          .peekSystemEventEntries(session)
+          .filter((event) => text(event.contextKey)?.startsWith("telegram:reaction:") === true);
+        if (found.length === 0) continue;
+        const rows = found.flatMap((event) => {
+          const [, chat, message, user, emoji] = REACTION.exec(String(event.contextKey)) ?? [];
+          return emoji === undefined ? [] : [{ chat, message, user, emoji } as Record<string, Json>];
+        });
+        await within(this.link.send("reactions", { found: rows }), REACTIONS_MS);
+        this.events.consumeSelectedSystemEventEntries(session, found);
+      }
+    } catch (error) {
+      this.warn(`reactions: ${why(error)}`); // they stay in the queue, and the next look finds them
+    }
+  }
+}
+
+export function loadSystemEvents(entry: string | undefined = process.argv[1]): SystemEvents {
+  const root = rendererRoot(entry);
+  if (root === null) throw new Error("no OpenClaw package above the entry");
+  const api = createRequire(join(root, "package.json"))(join(root, SYSTEM_EVENTS_PATH)) as Partial<SystemEvents>;
+  for (const name of ["peekSystemEventEntries", "consumeSelectedSystemEventEntries"] as const) {
+    if (typeof api[name] !== "function") throw new Error(`no ${name}`);
+  }
+  return api as SystemEvents;
+}
+
 const UNAVAILABLE = "unavailable";
 
 /** A call of OpenClaw's that must not hold up the next heartbeat's for ever. */
@@ -3806,7 +3899,8 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
     if (at >= 0) registrations.splice(at, 1);
   };
   const render = lazyRenderer(process.argv[1], unrendered);
-  const handlers = hookHandlers(link, warn, { retries: processRetries(warn), spool, waits: new Waits(config.spoolDir), render });
+  const reactions = new Reactions(link, () => loadSystemEvents(), warn); // the service and before_dispatch share it
+  const handlers = hookHandlers(link, warn, { retries: processRetries(warn), spool, waits: new Waits(config.spoolDir), render, reactions });
   for (const name of [...HOOKS, ...CHANNEL_HOOKS]) {
     try {
       api.on(name, handlers[name as HookName] as (event: never, ctx: never) => unknown);
@@ -3878,11 +3972,12 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
   const tabs = new Tabs(() => loadBindings(), warn);
   let timer: ReturnType<typeof setInterval> | undefined;
   const beat = () => {
-    link.send("heartbeat", { ...heartbeatFields(api, config, registrations, sha256), tabs: tabs.problem }).then(
+    link.send("heartbeat", { ...heartbeatFields(api, config, registrations, sha256), tabs: tabs.problem, reactions: reactions.problem }).then(
       (answer) => {
         processMasker().setTable(answer.mask);
         setSpooledText(answer.spooled_text);
         void tabs.keep(answer.tabs);
+        void reactions.keep(answer.reactions);
         spool.push(link).catch((error: unknown) => warn(`spooled: ${why(error)}`));
         const problems = Array.isArray(answer.problems) ? answer.problems.filter((p) => typeof p === "string") : [];
         if (problems.length > 0) warn(`Core rejects the heartbeat: ${problems.slice(0, 5).join(", ")}`);

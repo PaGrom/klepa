@@ -296,8 +296,9 @@ def test_schema_66_adds_the_accounts(tmp_path, make_config):
         older.setattr(db, "_v70", lambda conn: None)
         older.setattr(db, "_v71", lambda conn: None)
         older.setattr(db, "_v72", lambda conn: None)
+        older.setattr(db, "_v73", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
     assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] < 66
-    assert db.migrate(conn) == 72
+    assert db.migrate(conn) == 73
     conn.execute("INSERT INTO module_account(module_id, person_id, number, since) VALUES ('mail', 'owner', 1, 1)")
