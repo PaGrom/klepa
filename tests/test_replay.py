@@ -1950,3 +1950,16 @@ async def test_a_text_written_while_the_new_tab_is_made_waits_behind(stand):
     row_id = await stand.message()
     await stand.replay.press(5010)
     assert asking == [{row_id}]
+
+
+async def test_a_message_whose_start_core_missed_is_replayed_once(stand):
+    """#1262: no replay came, and nobody told its person anything more."""
+    row = await stand.message()
+    stand.turns.missed("run-1", BOOT, MEMBER, MEMBER, SESSION, answers=10)
+    await stand.replay.tick()
+    assert stand.calls == []  # its end is a moment old
+    stand.later(ENDED_GRACE_SECONDS + 1)
+    for _ in range(3):
+        await stand.replay.tick()
+        stand.later(60)
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row}"]

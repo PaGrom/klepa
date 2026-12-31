@@ -2951,6 +2951,41 @@ async def test_channel_message_core_did_not_take_is_answered_once_it_does(stand_
         assert rows == [(1, 1)]  # the message came back from the spool, as one row, answered
 
 
+@pytest.mark.parametrize("missed", ["_prompt_built", "_turn_start"])
+async def test_channel_message_whose_start_core_missed_is_answered(stand_args, fake_model, monkeypatch, missed):
+    """#1262: Core took the message, and did not answer the plugin at the start of its turn. The person reads that it
+    is saved, and Core's replay answers it, once."""
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    stalls = {"left": 0}
+    real = getattr(AdapterServer, missed)
+
+    async def late(self, boot_id, message):
+        await asyncio.sleep(14)  # past the plugin's 12 s
+        return real(self, boot_id, message)
+
+    def slow(self, boot_id, message):
+        if stalls["left"] and self._gate_probe(message) is None:
+            stalls["left"] -= 1
+            return late(self, boot_id, message)
+        return real(self, boot_id, message)
+
+    monkeypatch.setattr(AdapterServer, missed, slow)
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
+        await channel_open(live)
+        saved = live.cfg.locale.text("spooled")
+        stalls["left"] = 1
+        live.telegram.add_text(MEMBER, "while core stood still")
+        await wait_until(lambda: answers_to(live, "while core stood still"), timeout=120)
+        assert stalls["left"] == 0
+        await asyncio.sleep(20)
+        assert len(answers_to(live, "while core stood still")) == 1
+        assert [text for text in live.sent() if saved in text] == [saved]
+        assert not any("Klepa Core did not answer" in text for text in live.sent()), live.sent()
+        [row] = query(live.cfg, "SELECT spooled_at, answered_at FROM host_message WHERE kind = 'text'")
+        assert row["spooled_at"] is None
+        assert row["answered_at"] is not None
+
+
 async def test_channel_presses_reach_core_and_never_the_model(stand_args, fake_model):
     """1b-3: a press of Core's button (klepa:<id>) comes through the plugin's interactive handler, and an old bare
     button's press through before_dispatch; Core's press path answers both (here: the button no longer works), and

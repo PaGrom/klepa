@@ -2124,6 +2124,86 @@ async def test_a_spooled_turn_refused_for_a_reason_no_replay_mends_gets_the_fail
     assert [name for name, _ in adapter_server.alerts.raised] == ["host_turn_refused"]
 
 
+def run_row(conn, run_id):
+    return conn.execute("SELECT * FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+
+
+@pytest.mark.parametrize("heard", ["nothing", "the prompt", "the start"])
+async def test_a_run_whose_start_core_missed_is_an_ended_run_of_its_message(channel, heard):
+    """#1262: the plugin refused the run for want of Core's answer. Core learns of which message it was, whatever it
+    had taken in of the run by then, so the replay sees a message with no answer."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    if heard != "nothing":
+        await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    if heard == "the start":
+        await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS, answers="10")
+    assert (await adapter.send("start_missed", run_id="run-1", **CHANNEL_IDS, answers="10"))[1]["ok"] is True
+    run = run_row(conn, "run-1")
+    assert (run["host_message_id"], run["succeeded"], run["ended_at"] is None) == (row, 0, False)
+    assert not answered(conn, row)
+    assert adapter_server.alerts.raised == []  # its answer comes
+    await adapter.send("turn_end", run_id="run-1", success=False)  # OpenClaw's word of the block, at once
+    assert run_row(conn, "run-1")["ended_at"] == run["ended_at"]
+
+
+async def test_a_start_core_reads_late_wakes_no_run_the_plugin_gave_up(channel):
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    await adapter.send("start_missed", run_id="run-1", **CHANNEL_IDS, answers="10")
+    _, turn = await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS, answers="10")
+    assert (turn["outcome"], turn["message"]) == ("block", "")
+    assert run_row(conn, "run-1")["ended_at"] is not None
+    await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)  # another attempt of it is another matter
+    _, turn = await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS, answers="10")
+    assert turn["outcome"] == "pass"
+
+
+@pytest.mark.parametrize("why", ["answered", "another run has it", "another chat", "no message named", "a job"])
+async def test_a_missed_start_takes_no_message_that_is_not_its_own_to_open(channel, why):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    ids, run_id, answers = CHANNEL_IDS, "run-1", {"answers": "10"}
+    if why == "answered":
+        conn.execute("UPDATE host_message SET answered_at = 5 WHERE id = ?", (row,))
+    elif why == "another run has it":
+        assert (await channel_turn(adapter, "run-0", "hi"))["outcome"] == "pass"
+    elif why == "another chat":
+        ids = OWNER_IDS
+    elif why == "no message named":
+        answers = {}
+    else:
+        run_id = "job-9"
+    assert (await adapter.send("start_missed", run_id=run_id, **ids, **answers))[1]["ok"] is True
+    assert conn.execute("SELECT COUNT(*) FROM host_run WHERE run_id = ?", (run_id,)).fetchone()[0] == 0
+
+
+async def test_a_later_attempt_whose_start_core_missed_opens_its_message_again(channel):
+    """The first attempt ended with nothing said and closed the message, as `start` knows it."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_end", run_id="run-1", success=True)
+    assert answered(conn, row)
+    await adapter.send("start_missed", run_id="run-1", **CHANNEL_IDS, answers="10")
+    assert not answered(conn, row)
+    assert run_row(conn, "run-1")["succeeded"] == 0
+
+
+@pytest.mark.parametrize(("run", "again"), [("replay-{}", True), ("replay-{}-again", False)])
+async def test_a_replay_whose_start_core_missed_is_made_once_more_and_never_a_third_time(channel, run, again):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    run_id = run.format(row)
+    conn.execute("UPDATE host_message SET replayed_at = 5 WHERE id = ?", (row,))
+    adapter_server.turns.preregister(run_id, adapter.boot_id, row)
+    await adapter.send("start_missed", run_id=run_id, session_key=CHANNEL_IDS["session_key"])  # it names nobody
+    assert run_row(conn, run_id)["ended_at"] is not None
+    replayed = conn.execute("SELECT replayed_at FROM host_message WHERE id = ?", (row,)).fetchone()[0]
+    assert replayed == (None if again else 5)
+
+
 async def test_a_refused_channel_turn_of_a_person_alerts_the_owner(channel):
     """#334: turn_failed says the owner knows: a refused turn of a person's message tells the owner."""
     adapter_server, adapter, _, _ = channel

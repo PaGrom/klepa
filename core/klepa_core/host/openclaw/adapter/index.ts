@@ -78,6 +78,9 @@ export const TOOL_PREFIX = "klepa__"; // OpenClaw names an MCP tool <server>__<t
 export const TOOL_DOMAIN = "klepa-tool-call-v1";
 export const HEARTBEAT_MS = 5_000;
 export const REQUEST_TIMEOUT_MS = 5_000;
+// #1262: the two calls no turn starts without wait longer: a refused turn costs its person more than seconds. OpenClaw
+// gives each of their hooks 15 s, and past them shows words of its own.
+export const START_TIMEOUT_MS = 12_000;
 export const MAX_ANSWER_BYTES = 64 * 1024;
 export const SIGNATURE_HEADER = "x-klepa-signature";
 const WARN_EVERY_MS = 60_000;
@@ -118,7 +121,7 @@ export interface Reply {
   signature: string;
 }
 
-export type Post = (socket: string, body: Buffer, signature: string) => Promise<Reply>;
+export type Post = (socket: string, body: Buffer, signature: string, timeoutMs?: number) => Promise<Reply>;
 
 interface Logger {
   warn(message: string): void;
@@ -456,8 +459,8 @@ export class CoreLink {
   }
 
   /** Send one message and return Core's answer, or throw: unsigned, for another message, or refused. */
-  async send(type: string, fields: Record<string, Json | undefined>): Promise<Answer> {
-    return this.deliver(this.prepare(type, fields));
+  async send(type: string, fields: Record<string, Json | undefined>, timeoutMs?: number): Promise<Answer> {
+    return this.deliver(this.prepare(type, fields), false, timeoutMs);
   }
 
   /** One message, signed once: its seq is taken now, so sending it again is the same message, which Core takes once. */
@@ -470,9 +473,9 @@ export class CoreLink {
   }
 
   /** Core's answer to a signed message, or throw. Sent `again`, Core's 409 for its own seq says Core has it. */
-  async deliver(message: Signed, again = false): Promise<Answer> {
+  async deliver(message: Signed, again = false, timeoutMs?: number): Promise<Answer> {
     const key = this.signingKey();
-    const reply = await this.post(this.config.socket, message.body, message.signature);
+    const reply = await this.post(this.config.socket, message.body, message.signature, timeoutMs);
     if (!signedBy(key, reply.body, reply.signature)) throw new Error("Core's answer is not signed with the key");
     const answer: unknown = JSON.parse(reply.body.toString("utf8"));
     if (!isRecord(answer) || answer.boot_id !== this.bootId || answer.seq !== message.seq) {
@@ -1193,6 +1196,13 @@ function noteDispatched(sessionKey: unknown, id: unknown, content: unknown): voi
   sessions.delete(sessionKey);
   sessions.set(sessionKey, [...kept, { id, content, at: Date.now() }].slice(-KEEP_DISPATCHED));
   if (sessions.size > KEEP_RUNS) sessions.delete(sessions.keys().next().value as string);
+}
+
+const TAKEN = Symbol.for("klepa-adapter.taken");
+
+/** #1262: the messages Core took at their dispatch and left to a run of OpenClaw's, as "<session> <message id>". */
+function takenMessages(): Set<string> {
+  return runSet(TAKEN);
 }
 
 /** A text as before_dispatch and a run's prompt both hold it: OpenClaw puts spaces for a mention in the first only. */
@@ -3149,6 +3159,7 @@ export function hookHandlers(
         if (answer.secret === true) await memory.forget(facts.chat_id, facts.message_id, facts.text);
         if (answer.handled !== true) {
           noteDispatched(facts.session_key, facts.message_id, facts.text);
+          remember(takenMessages(), `${facts.session_key} ${facts.message_id}`);
           return undefined;
         }
         return typeof answer.text === "string" ? { handled: true, text: answer.text } : { handled: true };
@@ -3162,7 +3173,7 @@ export function hookHandlers(
         const facts = turnFacts(event, ctx);
         if (typeof facts.run_id === "string") instructedRuns().delete(facts.run_id); // each attempt needs its own
         const attempt = typeof facts.run_id === "string" ? nextAttempt(facts.run_id) : undefined;
-        const answer = await link.send("prompt_built", { ...facts, attempt });
+        const answer = await link.send("prompt_built", { ...facts, attempt }, START_TIMEOUT_MS);
         if (typeof answer.instruction !== "string") return undefined;
         if (typeof answer.failure === "string") {
           failureStore()[FAILURE] = answer.failure;
@@ -3198,25 +3209,42 @@ export function hookHandlers(
       const resumed = resumedRun(ctx) || resumedRun(event); // OpenClaw's own, of no message dispatched here
       const answers = resumed || run === undefined ? undefined : takeDispatched(run, session, event?.prompt);
       const spooled = resumed ? [] : takeSpooled(session, answers, run?.startsWith(REPLAY_PREFIX) !== true); // a replay takes none
-      // a message Core replays from the spool is answered: the person reads that, not "try again" (#297)
-      const unreachable = (spooled.length > 0 && failureStore()[SPOOLED_TEXT]) || UNREACHABLE;
+      const replayed = run?.startsWith(REPLAY_PREFIX) === true;
+      const taken = !replayed && answers !== undefined && takenMessages().has(`${session} ${answers}`);
+      // a message Core replays, from the spool or as it took it, is answered: the person reads that, not "try again"
+      // (#297, #1262)
+      const unreachable = ((spooled.length > 0 || taken) && failureStore()[SPOOLED_TEXT]) || UNREACHABLE;
+      // #1262: Core did not answer, so the run stops here. Core hears of which message it was, once it answers again,
+      // and its replay answers that one. Not waited for: the person reads their line now
+      const missed = () => {
+        if (run === undefined || !(replayed || taken)) return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
+        const attempt = runAttempts().get(run); // a later one of the run is another matter
+        const fields = { ...turnFacts(event, ctx), answers: replayed ? undefined : answers };
+        retries
+          .send(link, "start_missed", fields, () => (runAttempts().get(run) ?? 0) > (attempt ?? 0))
+          .catch((error: unknown) => warn(`start_missed: ${why(error)}`));
+        if (!replayed) return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
+        // a run of Core's own: Core makes the second one, or tells the person that the message was lost
+        remember(internalRuns(), run);
+        return { outcome: "block" as const, reason: "klepa-internal", message: "" };
+      };
       try {
         const facts = turnFacts(event, ctx);
         // Core may have answered prompt_built after this plugin gave up waiting: then the prompt lacks Core's
         // instruction, and the run never reaches the model, whatever Core says of it.
         if (typeof facts.run_id !== "string" || !instructedRuns().has(facts.run_id)) {
           warn("turn_start: no instruction from Core");
-          return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
+          return missed();
         }
         if (!masker.hasTable()) {
           // the masks come with Core's heartbeat answer: without them the provider would see who writes (1b-6)
           warn("turn_start: no mask table from Core yet");
-          return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
+          return missed();
         }
         // a message no longer in the spool is Core's: it knows whether an answer is still to come
         const waits = spooled.some((message) => spool.has(facts.chat_id ?? chatOf(ctx), message));
         const mark = spooled.length === 0 ? {} : { spooled: true, spooled_messages: spooled, in_spool: waits };
-        const answer = await link.send("turn_start", { ...facts, ...promptFacts(event), ...mark, answers });
+        const answer = await link.send("turn_start", { ...facts, ...promptFacts(event), ...mark, answers }, START_TIMEOUT_MS);
         if (answer.outcome === "pass" && answer.internal === true) {
           remember(internalRuns(), facts.run_id); // no person's turn: no approval, no reply target, no report
           return { outcome: "pass" };
@@ -3244,7 +3272,7 @@ export function hookHandlers(
         return blockWith("klepa", typeof answer.message === "string" ? answer.message : unreachable, chatOf(ctx));
       } catch (error) {
         warn(`turn_start: ${why(error)}`);
-        return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
+        return missed();
       }
     },
     // Each call of Core's tools carries its own signature (spec 4.5); a _klepa field the model wrote is replaced.
