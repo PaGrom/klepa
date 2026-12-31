@@ -976,7 +976,7 @@ class AdapterServer:
             asked = self.turns.asked(run_id)
             sent = as_id(message.get("message_id"))
             if asked is not None and self.reactions is not None:
-                self.reactions.answered(*asked, sent, message.get("length"))
+                self.reactions.answered(*asked, sent, message.get("length"), in_parts=message.get("in_parts") is True)
             if asked is not None and self.answered_by is not None:  # 1b-8 (#350): the quick answers, on its last part
                 self.answered_by(*asked, run_id, sent, message.get("in_parts") is True)
             if asked is not None and self.answer_sent is not None:  # #541: Core's lines

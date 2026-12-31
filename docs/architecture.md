@@ -3622,8 +3622,11 @@ sequenceDiagram
 - **A reaction does nothing.** It starts no turn, ticks nothing off, and answers and confirms nothing: a tap on a message
   twice sends one by accident. What it was put on is known by `outbound.telegram_message_id` (a find, a reminder, a bill's
   nudge, a week's or month's summary) or by `sent_answer`, where Core notes which Telegram message became the answer to
-  which message of the person's. A later part of a long answer counts as that answer while nothing else stands between. Under
-  anything else (a notice, a question of Core's, the System tab, the person's own words) it is dropped.
+  which message of the person's. A later part of an answer long enough to be split counts as that answer while nothing else
+  stands between. Under anything else (a notice, a question or a confirmation of Core's, the System tab, the person's own
+  words) it is dropped.
+- **In a topic the person made themselves** OpenClaw keeps a session of its own, which the heartbeat does not name: a
+  reaction there reaches Core with the next message in that topic.
 - **What it says** is one list for every language: good, bad, only politeness (not kept), and unclear. A custom emoji comes
   as a number and is dropped. A second one on the same message replaces the first.
 - **The next turns** see the last three on answers, for a day, under "What Klepa itself sent": the emoji, the answer's time

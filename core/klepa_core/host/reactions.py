@@ -144,6 +144,8 @@ class Reactions:
         """For "what do you know of me": how many of the last 60 days there are, under what."""
         if self._off(person):
             return {"id": "reactions", "kind": "reactions", "heeded": False}
+        if not self._told(person):
+            return {"id": "reactions", "kind": "reactions", "heeded": "not yet: they are told first"}
         rows = self.conn.execute(
             "SELECT kind, sense, COUNT(*) AS n FROM reaction WHERE person_id = ? AND at >= ? AND sense != ? "
             "GROUP BY kind, sense ORDER BY kind, sense",
@@ -155,13 +157,15 @@ class Reactions:
         return {"id": "reactions", "kind": "reactions", "heeded": True, "last_60_days": under}
 
     # ---- what comes ----------------------------------------------------------------------------------------------
-    def answered(self, chat: int, asked: int, sent: int | None, length: object) -> None:
-        """OpenClaw sent the model's answer to this message of the person's; of several parts it names the first."""
+    def answered(self, chat: int, asked: int, sent: int | None, length: object, *, in_parts: bool = False) -> None:
+        """OpenClaw sent the model's answer to this message of the person's; of several parts it names the first.
+        in_parts: so long that it may have been several."""
         if sent is None or chat not in self.members:
             return
         self.conn.execute(
-            "INSERT OR IGNORE INTO sent_answer(chat_id, message_id, asked, length, at) VALUES (?, ?, ?, ?, ?)",
-            (chat, sent, asked, length if isinstance(length, int) and length >= 0 else None, self.clock()),
+            "INSERT OR IGNORE INTO sent_answer(chat_id, message_id, asked, length, in_parts, at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (chat, sent, asked, length if isinstance(length, int) and length >= 0 else None, in_parts, self.clock()),
         )
 
     def take(self, chat: int | None, message: int | None, user: int | None, emoji: object) -> str:
@@ -192,28 +196,32 @@ class Reactions:
         return "kept"
 
     def _what(self, chat: int, message: int) -> tuple[str, str] | None:
-        """What the message was, and the outbox's key or the id of the person's message that was answered."""
+        """What the message was, and the outbox's key or the id of the person's message that was answered. Only the
+        family bot's: a System bot of its own counts the messages of the owner's chat anew, so the numbers meet."""
         row = self.conn.execute(
-            "SELECT idempotency_key, bot FROM outbound WHERE chat_id = ? AND telegram_message_id = ? "
+            "SELECT idempotency_key FROM outbound WHERE bot = 'family' AND chat_id = ? AND telegram_message_id = ? "
             "AND method IN ('sendMessage', 'sendDocument') ORDER BY id LIMIT 1",
             (chat, message),
         ).fetchone()
         if row is not None:
             kind = _KINDS.get(str(row["idempotency_key"]).split(":", 1)[0])
-            return None if kind is None or row["bot"] != "family" else (kind, str(row["idempotency_key"]))
+            return None if kind is None else (kind, str(row["idempotency_key"]))
         answer = self.conn.execute(
-            "SELECT message_id, asked FROM sent_answer WHERE chat_id = ? AND message_id <= ? "
+            "SELECT message_id, asked, in_parts FROM sent_answer WHERE chat_id = ? AND message_id <= ? "
             "ORDER BY message_id DESC LIMIT 1",
             (chat, message),
         ).fetchone()
         if answer is None:
             return None
-        if answer["message_id"] != message and self._between(chat, int(answer["message_id"]), message):
-            return None
-        return ANSWER, str(answer["asked"])
+        first = int(answer["message_id"])
+        # only a long answer has parts: what OpenClaw says for Core has no row anywhere
+        if first == message or (answer["in_parts"] and not self._between(chat, first, message)):
+            return ANSWER, str(answer["asked"])
+        return None
 
     def _between(self, chat: int, first: int, last: int) -> bool:
-        """Whether something else stands behind the answer, up to this message: else it is a later part of it."""
+        """Whether something else stands behind the answer, up to this message: else it is a later part of it. Any
+        bot's row counts: with one bot the System tab's are in the way, with two a reaction is lost at worst."""
         found = self.conn.execute(
             "SELECT 1 FROM outbound WHERE chat_id = ?1 AND telegram_message_id > ?2 AND telegram_message_id <= ?3 "
             "AND method IN ('sendMessage', 'sendDocument') UNION ALL "
@@ -225,7 +233,14 @@ class Reactions:
     # ---- what a turn is told -------------------------------------------------------------------------------------
     def part(self, chat: int, person: str) -> str:
         """The person's last reactions on answers, for their own turn; a line stays its day, for each change of the
-        prompt costs the provider's cache of the conversation."""
+        prompt costs the provider's cache of the conversation. A fault here costs the line, never the answer."""
+        try:
+            return self._part(chat, person)
+        except Exception as error:
+            self.events.log("reactions_part_failed", {"error": type(error).__name__})
+            return ""
+
+    def _part(self, chat: int, person: str) -> str:
         if self._off(person):
             return ""
         self.sweep()

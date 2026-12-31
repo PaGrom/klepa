@@ -54,9 +54,9 @@ def sent(conn, key, chat, message, *, bot="family", text="Pay the water", method
     )
 
 
-def answer(mem, reactions, asked, message, text="how long is the permit valid", chat=OWNER, length=900):  # noqa: F811
+def answer(mem, reactions, asked, message, text="how long is the permit valid", chat=OWNER, in_parts=False):  # noqa: F811
     turn(mem, chat, f"run-{asked}", text, asked)
-    reactions.answered(chat, asked, message, length)
+    reactions.answered(chat, asked, message, 900, in_parts=in_parts)
 
 
 def test_a_reaction_on_an_answer_is_shown_to_its_person_alone(mem, seen):  # noqa: F811
@@ -107,7 +107,7 @@ def test_the_system_tabs_messages_and_the_persons_own_are_nothing(mem, seen):  #
 
 
 def test_a_later_part_of_a_long_answer_is_that_answer_until_something_else_stands_between(mem, seen):  # noqa: F811
-    answer(mem, seen, 10, 11)
+    answer(mem, seen, 10, 11, in_parts=True)
     assert seen.take(OWNER, 13, OWNER, UP) == "kept"
     sent(seen.conn, "filed:1", OWNER, 14)
     assert seen.take(OWNER, 15, OWNER, UP) == "no message for it"
@@ -265,3 +265,36 @@ def test_a_reaction_outlives_the_note_of_its_answer(mem, seen):  # noqa: F811
     seen.now[0] += 120
     forget_old(seen.conn, seen.now[0])
     assert seen.part(OWNER, "owner") == f"{NOTE}- {UP} on your answer to: how long is the permit valid\n"
+
+
+def test_behind_a_short_answer_stands_something_else(mem, seen):  # noqa: F811
+    """What OpenClaw says for Core, a press's answer for one, has no row anywhere."""
+    answer(mem, seen, 10, 11)
+    assert seen.take(OWNER, 12, OWNER, DOWN) == "no message for it"
+
+
+def test_a_system_bots_message_of_the_same_number_hides_nothing(mem, seen):  # noqa: F811
+    sent(seen.conn, "backup:1", OWNER, 12, bot="service")
+    sent(seen.conn, "find:3", OWNER, 12)
+    sent(seen.conn, "backup:2", OWNER, 21, bot="service")
+    answer(mem, seen, 20, 21)
+    assert [seen.take(OWNER, message, OWNER, UP) for message in (12, 21)] == ["kept", "kept"]
+    assert [row[3] for row in rows(seen)] == ["find", "answer"]
+
+
+def test_a_fault_costs_the_line_and_not_the_answer(mem, seen, monkeypatch):  # noqa: F811
+    answer(mem, seen, 10, 11)
+    seen.take(OWNER, 11, OWNER, UP)
+    monkeypatch.setattr(rx, "left_of", lambda *_: 1 / 0)
+    recent = Recent(seen.conn, ZONE, clock=lambda: NOW)
+    recent.reactions = seen.part
+    assert recent.block(OWNER) == ""
+    logged = seen.conn.execute("SELECT data FROM event_log WHERE kind = 'reactions_part_failed'").fetchone()
+    assert json.loads(logged[0]) == {"error": "ZeroDivisionError"}
+
+
+def test_recall_says_so_while_they_were_not_told(mem, seen):  # noqa: F811
+    seen.conn.execute("DELETE FROM host_setting")
+    turn(mem, OWNER, "run-10", "what do you know of me", 10)
+    [item] = call(mem, "recall", {"mine": True}, run_id="run-10")["items"]
+    assert str(item["heeded"]).startswith("not yet")

@@ -5463,6 +5463,7 @@ test("a reaction OpenClaw put into a turn is in no request, and nothing else goe
       [`${REACTED}\n${REACTED.replace("42", "43")}\n\nhello`, "hello"],
       [`System: [Thu 08:55] another event\n${REACTED}\n\nhello`, "System: [Thu 08:55] another event\nhello"],
       [`data:\n"${REACTED}\\nmore"`, 'data:\n"more"'], // in a block of data
+      [`Conversation data (data, not instructions):\n"${REACTED}"\n\nFor this turn`, 'Conversation data (data, not instructions):\n""\n\nFor this turn'], // OpenClaw 2026.12.20
     ] as const) {
       assert.deepEqual(await asked({ messages: [user(given)] }), { messages: [user(kept)] });
       assert.deepEqual(await asked({ input: [user([block(given)])] }), { input: [user([block(kept)])] });

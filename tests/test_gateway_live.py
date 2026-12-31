@@ -3049,10 +3049,14 @@ async def test_channel_a_reaction_left_in_openclaws_queue_costs_no_answer_and_is
             await asyncio.sleep(3)
             assert reactions_seen(live) == []
             answer = await answer_to(live, text)
-        print("EVENTS", sorted(set(events(live.cfg))))
-        for request in fake_model.requests[-1:]:
-            print("BODY", request.body[-3000:])
         assert not [r for r in fake_model.requests if "Telegram reaction added" in r.body]
+        # it was there: the plugin leaves the empty block of data OpenClaw had put it in
+        cut = [
+            m
+            for m in fake_model.requests[-1].messages
+            if '(data, not instructions):\n""' in fakemodel.text_of(m["content"])
+        ]
+        assert len(cut) == 2
         no_notices(live)
 
 

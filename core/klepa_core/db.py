@@ -1845,6 +1845,7 @@ SCHEMA_V73: tuple[str, ...] = (
         message_id INTEGER NOT NULL,
         asked INTEGER NOT NULL,
         length INTEGER,
+        in_parts INTEGER NOT NULL DEFAULT 0,
         at REAL NOT NULL,
         PRIMARY KEY (chat_id, message_id))""",
 )
