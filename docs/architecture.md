@@ -1655,7 +1655,7 @@ flowchart LR
 - `dispatch` comes from `before_dispatch`: every message OpenClaw read, before anything else happens to it. Core answers whether it is handled or goes on to a turn. `press` brings a button pressed, and `spooled` a message Core missed;
 - `prompt_built` comes from `before_prompt_build`. Core answers with its instruction, the tools the turn may use (none for the probes) and the text a person reads when the model fails;
 - `turn_start` comes from `before_agent_run`. A turn is registered only when it answers an open message of that person's chat, and only after `before_prompt_build` ran for that run, so the prompt carries Core's instruction. Which message it answers is told under [A person's message](#a-persons-message). A registered turn reaches the model; in HOLD and STOPPED it is blocked with the hold text, and while the usage limit is used up with none (Core tells the person itself, #1164). A message is taken only by a live turn of the same boot: after a crash, the new process's run of the turn takes it (scenario 32);
-- `turn_reply` reports how a turn that reached the model replied: with the model's answer, or with OpenClaw's report of the model's error; `turn_end` how the run ended, `turn_sent` whether Telegram took its reply, and `send_cancelled` a text the plugin kept from leaving;
+- `turn_reply` reports how a turn that reached the model replied: with the model's answer, or with OpenClaw's report of the model's error; `turn_end` how the run ended, `turn_sent` whether Telegram took its reply, and `send_cancelled` a text the plugin kept from leaving. `start_missed` names the message of a run the plugin refused because Core did not answer at its start (#1262);
 - `GET /v1/tools` and `POST /v1/tool` serve the MCP server of the adapter's package, which has no key: a call's authority is the signature inside it (see [Core's tools](#cores-tools)).
 
 **The adapter plugin** (`host/openclaw/adapter/index.ts`: TypeScript that OpenClaw and Node run without a build step):
@@ -2483,6 +2483,18 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   run id, so two people's overlapping turns never read each other's. A turn's end and its reply both close its row,
   in either order; `turn_closed` is logged once, by the first: `ended` from the end (which cannot know whether a reply
   follows), `replied` or `error` from the reply.
+- **A start Core missed (#1262).** Core took the message at its dispatch, and then did not answer `prompt_built` or
+  `turn_start` in time, for its event loop stood still or the Mac was busy. The plugin waits 12 s for these two, longer
+  than for its other messages, as OpenClaw gives each of the two hooks 15 s. Then it refuses the run: nothing goes to
+  the model without Core's instruction. It shows the same `spooled_text` and sends `start_missed` with the message the
+  run was of, again every 2 s until Core has it, for ten minutes. Core writes the run down as an ended one of that
+  message, so the replay below answers it, a few seconds later. The plugin also writes the message to the spool, as
+  above, unless a file is with it: its word lives in memory alone, and at an upgrade Core stops and then the gateway restarts. Core has the
+  message already, so the entry makes no second row, and the answer comes once whichever way Core hears first. Of
+  texts OpenClaw joined into one run, the plugin names the one the prompt ends with. Core never guesses the message: one the plugin does not name is left
+  alone, and the plugin promises nothing for it. A `turn_start` Core reads late is refused with no word. When the run
+  was a replay itself, the person reads nothing new, and Core makes its second one (`replay-<row>-again`); after that
+  one there is no third, and the ledger tells the person. A background job's run is not told of this way.
 - **A cut turn.** When the gateway dies mid-turn, OpenClaw resumes the turn itself after its restart, in a run of a
   new random id with a prompt of its own ("The Gateway restarted while you were working…"). Such a run names no
   chat and no sender, only `sourceTool: "restart"` in its `inputProvenance`, and its reply often goes out before the
@@ -2524,7 +2536,7 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   replay. So is a replay Core was stopped in the middle of. Later messages of the conversation wait their turn, two
   minutes at the most (#818, below).
 
-  A row with no run that was never spooled is never replayed. OpenClaw may still hold it behind the same person's
+  A row with no run that was never spooled is never replayed, unless the plugin says that its run was refused (above). OpenClaw may still hold it behind the same person's
   long turn, and a second run of it would show a refusal.
 
   **When the gateway dies under a replay** (a text Core ran itself: a quick answer, a spooled message, one in a tab not
@@ -2696,6 +2708,26 @@ sequenceDiagram
     P->>C: prompt_built, turn_start → pass (the pre-registered run)
     G->>G: the model answers, sent to the person
     P->>C: turn_reply → the row is answered
+```
+
+```mermaid
+sequenceDiagram
+    participant G as OpenClaw gateway
+    participant P as Klepa plugin
+    participant C as Core
+    Note over G,C: a start Core missed (#1262)
+    P->>C: dispatch → go on (row R)
+    G->>P: before_prompt_build, before_agent_run (run X)
+    P--xC: prompt_built or turn_start: no answer in 12 s
+    P-->>G: block, with Core's last spooled_text
+    P->>P: the message to data/spool too, should the gateway restart
+    loop every 2 s, until Core has it (ten minutes)
+        P->>C: start_missed (run X, message)
+    end
+    C->>C: run X of row R, ended
+    Note over C: 5 s later: replay
+    C->>G: agent RPC (text, the person's session, deliver)
+    G->>G: the model answers, sent to the person
 ```
 
 ```mermaid
