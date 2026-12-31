@@ -414,6 +414,7 @@ def test_the_release_publishes_what_install_sh_downloads():
     assert "uv sync --locked" in workflow
     assert "merge-base --is-ancestor HEAD origin/main" in workflow
     assert "grep -qx " not in workflow  # a version's dots are no regex
+    assert 'changelog_part.py "$version" > new.md' in workflow
     text = SCRIPT.read_text()
     assert '"$base/$name.tar.gz"' in text
     assert '"$base/SHA256SUMS"' in text

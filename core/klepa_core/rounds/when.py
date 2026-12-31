@@ -25,6 +25,7 @@ from ..knowledge import Refused
 from .clock import MOST_USED
 from .old import HEALTH, PAPER, PLACE, Remark, named, remarks
 from .own import Own
+from .ready import ready
 
 BEGINS, ENDS = time_of_day(4, 30), time_of_day(7)  # after the day's notes, before anybody is up
 TICK_SECONDS = 60.0
@@ -137,7 +138,7 @@ class When:
         """At any hour: words whose remark is gone go too. At night: the next run is queued, one at a time."""
         if self.clock() - self._swept >= LOOK_SECONDS:
             self._swept = self.clock()
-            self._sweep()
+            await self._sweep()
         if not self._night() or self._has("SELECT 1 FROM when_run WHERE state IN ('queued', 'running')"):
             return 0
         midnight = self._now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
@@ -155,6 +156,7 @@ class When:
                 continue
             if self.clock() - self._nothing.get(person, 0.0) < LOOK_SECONDS:
                 continue
+            await ready(self.own, self.days, person)
             given = self._without(person)[:MOST_A_RUN]
             if not given:
                 self._nothing[person] = self.clock()
@@ -174,8 +176,9 @@ class When:
             await self.tick()
             await sleep_or_stop(stop, TICK_SECONDS)
 
-    def _sweep(self) -> None:
+    async def _sweep(self) -> None:
         for (person,) in self.conn.execute("SELECT DISTINCT person_id FROM when_words").fetchall():
+            await ready(self.own, self.days, str(person))
             there = self._found(str(person))
             rows = self.conn.execute("SELECT kind, ref FROM when_words WHERE person_id = ?", (person,)).fetchall()
             gone = [(row["kind"], row["ref"], person) for row in rows if f"{row['kind']}:{row['ref']}" not in there]
