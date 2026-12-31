@@ -21,7 +21,7 @@ from klepa_core.host.reactions import TOLD, plain
 from klepa_core.journal import InboundJournal
 
 from .budget import Stopped
-from .mornings import LANGUAGES, Asker, Question
+from .mornings import Asker, Question
 from .nights import FOLDER
 from .player import WATCHED
 from .rounds import Guard
@@ -29,7 +29,7 @@ from .stand import Home, Stand, stand
 
 FILE = "asks.toml"
 GOOD, BAD = "👍", "👎"
-LOOK_EVERY = 5  # plays between two questions about the account's limits
+LANGUAGES = ("ru", "en")  # the family's own first: a run may end early
 
 
 @dataclass(frozen=True)
@@ -226,10 +226,9 @@ async def run(home: Home, model: str, guard: Guard, keep: Callable[[str], None],
                 ):
                     asker = Reactors(made, conn, journal)
                     await asker.told()
-                    for number, person in enumerate(people):
-                        if number % LOOK_EVERY == 0:
-                            used.append(await made.usage())
-                            guard.look(used[-1], datetime.now())
+                    for person in people:
+                        used.append(await made.usage())
+                        guard.look(used[-1], datetime.now())
                         await asker.anew()
                         asker.put(person)
                         plays.append(await asker.ask(person))
