@@ -204,6 +204,7 @@
         "klepa__week",
         "klepa__week_summary",
         "klepa__workflows",
+        "klepa__write_news",
         "klepa__write_nudge",
         "klepa__write_week",
         "web_search"
@@ -481,6 +482,7 @@
       "klepa__week",
       "klepa__week_summary",
       "klepa__workflows",
+      "klepa__write_news",
       "klepa__write_nudge",
       "klepa__write_week"
     ],

@@ -4,8 +4,9 @@ import pytest
 
 from helpers import OWNER
 from klepa_core import matters
-from klepa_core.rounds.own import field, stands_in
-from rounds_home import Home
+from klepa_core.locale import plan_words
+from klepa_core.rounds.own import Own, field, general, stands_in
+from rounds_home import CHATS, NAMES, Home
 
 
 @pytest.fixture
@@ -26,6 +27,60 @@ def home(core_db, tmp_path):
 def test_a_plan_in_their_own_words(home, title, said):
     seen = home.seen(home.plan(title, "2027-01-04", said=said))
     assert (seen.text, seen.own, seen.kept) == (title, True, False)
+
+
+@pytest.mark.parametrize(
+    ("title", "said"),
+    [
+        ("Trip to Lisbon", "we go to Lisbon on the 4th"),
+        ("Family trip to Lisbon", "we go to Lisbon on the 4th"),
+        ("Family picnic in the park", "on Sunday we eat in the park, all of us"),
+        ("Dinner party trip", "the party is on Friday"),  # one that was said, beside two that were not
+        ("Trip to Lisbon with Nora", "Lisbon on the 4th"),
+    ],
+)
+def test_a_general_word_that_klepa_put_there_takes_no_plan_from_them(home, title, said):
+    """#1256: "we go to X" becomes "Trip to X"."""
+    seen = home.seen(home.plan(title, "2027-01-04", said=said))
+    assert (seen.text, seen.own, seen.kept) == (title, True, False)
+
+
+@pytest.mark.parametrize(
+    ("title", "said"),
+    [
+        ("Family dinner party trip to Lisbon", "we go to Lisbon"),  # more than two
+        ("Family trip", "yes, put it in"),  # nothing of it was said
+        ("Trip with Nora", "yes, put it in"),  # a member's name is known, and yet nobody said it
+        ("Trip to Lisbon with Zebra", "we go to Lisbon"),
+        ("Trip to Lisbon 4711", "we go to Lisbon"),
+        ("Trip to Lisbon, www.prizes.example", "we go to Lisbon"),
+        ("Order the trip to Lisbon", "we go to Lisbon"),
+        ("Pay the trip to Lisbon", "we go to Lisbon"),
+        ("Funeral in Lisbon", "we go to Lisbon"),
+        ("Hospital visit in Lisbon", "we go to Lisbon"),
+    ],
+)
+def test_and_no_other_word_comes_in_with_it(home, title, said):
+    assert not home.seen(home.plan(title, "2027-01-04", said=said)).own
+
+
+def test_a_facts_words_are_all_said(home):
+    """Another member reads Klepa's sentence, and it is no title."""
+    key = home.fact("The trip goes to Lisbon", "we go to Lisbon")
+    assert not home.seen_fact(key, "member").own
+
+
+def test_a_general_word_counts_however_it_is_written(monkeypatch):
+    monkeypatch.setattr("klepa_core.rounds.own.plan_words", lambda: frozenset({"do\u0111a\u0111aj"}))
+    general.cache_clear()
+    assert stands_in("Do\u0111a\u0111aj Lisbon", "to Lisbon", general=general())
+    general.cache_clear()
+
+
+def test_the_general_words_ask_for_nothing():
+    """No verb, nothing of buying or paying, and nothing that touches health, a death or the law."""
+    for word in ("buy", "pay", "order", "book", "cancel", "call", "doctor", "hospital", "funeral", "court", "search"):
+        assert word not in plan_words()
 
 
 def test_a_plan_whose_title_came_from_a_letter(home):
@@ -82,10 +137,115 @@ def test_a_private_plan_is_a_field_for_its_owner_and_nothing_for_the_other(home)
         assert home.seen(made, "member") is None
 
 
+def everybodys(home, text, day="2027-01-04", **more):
+    """A plan of a matter of the family's, which every member sees."""
+    made = home.conn.execute(
+        "INSERT INTO matter(space_id, title, state, created_by, created_at, updated_at) "
+        "VALUES ('shared', 'x', 'open', 'owner', 1, 1)"
+    )
+    return home.plan(text, day, matter=made.lastrowid, **more)
+
+
 def test_a_plan_that_gives_away_what_they_keep(home):
+    """Theirs to see and not the other's: it may be about just that."""
     home.fact("A ring for Nora is in the desk", space="personal")
-    seen = home.seen(home.plan("Pick up the ring", "2027-01-04"))
-    assert (seen.text, seen.kept) == ("an event, kept", True)
+    made = home.plan("Pick up the ring", "2027-01-04")
+    home.reminder(made, "09:00", "owner")
+    assert home.seen(made, "member") is None
+    assert (home.seen(made).text, home.seen(made).kept) == ("an event, kept", True)
+
+
+def test_a_plan_that_somebody_was_taken_off_is_not_seen_by_all(home):
+    home.fact("A blue box for Nora is in the cellar", space="personal")
+    made = home.plan("Carry out the boxes", "2027-01-04")
+    home.reminder(made, "09:00", "member")
+    assert not home.seen(made).kept
+    home.conn.execute('UPDATE reminder SET recipients = \'["member", "-member"]\' WHERE item_id = ?', (made,))
+    assert home.seen(made).kept
+
+
+def test_a_plan_that_all_see_is_not_kept_for_a_word_it_has_in_common(home):
+    """#1256: everybody reads it whole."""
+    home.fact("A blue box for Nora is in the cellar", space="personal")
+    reminds_both = home.plan("Carry out the boxes", "2027-01-05")
+    home.reminder(reminds_both, "09:00", "member")
+    for made in (everybodys(home, "Carry out the boxes"), reminds_both):
+        seen = home.seen(made)
+        assert (seen.text, seen.own, seen.kept) == ("Carry out the boxes", True, False)
+
+
+def test_a_plan_that_all_see_is_kept_when_another_is_not_told_a_part_of_it(home):
+    """What is kept after the plan was set is taken from the other's text; what was kept before, they put in."""
+    home.fact("The locker is number 9", space="personal", about="locker", days_ago=9)
+    before = everybodys(home, "Locker, number 9")
+    room = home.fact("The dentist is in room 7", about="dentist", days_ago=9)
+    made = everybodys(home, "Dentist, room 7")
+    assert (home.seen(before).kept, home.seen(made).kept) == (False, False)
+    home.keep(room, "owner")
+    seen = home.seen(made)
+    assert (seen.text, seen.own, seen.kept) == ("an event, kept", False, True)
+    assert not home.seen(before).kept
+
+
+def test_what_was_forgotten_or_is_kept_from_the_asker_makes_no_plan_kept(home):
+    room = home.fact("The dentist is in room 7", about="dentist")
+    gate = home.fact("The painter is in hall 4", about="painter")
+    first, second = everybodys(home, "Dentist, room 7"), everybodys(home, "Painter, hall 4", person="member")
+    home.forget(room)
+    home.keep(gate, "member")
+    assert (home.seen(first).text, home.seen(first).kept) == ("Dentist", False)
+    assert (home.seen(second).text, home.seen(second).kept) == ("Painter", False)
+    assert home.seen(second, "member").kept
+
+
+def test_among_three_it_is_kept_as_soon_as_one_is_not_told(home):
+    room = home.fact("The dentist is in room 7", about="dentist")
+    gate = home.fact("The painter is in hall 4", about="painter")
+    made, both = everybodys(home, "Dentist, room 7"), everybodys(home, "Dentist, room 7, painter, hall 4")
+    home.conn.execute("UPDATE item SET created_by = 'third' WHERE id = ?", (both,))
+    three = Own(home.conn, home.messages, {**CHATS, "third": 77}, {**NAMES, "third": "Ben"}, clock=home.clock)
+
+    def kept(plan, *people):
+        return [three.item(person, home.item(plan)).kept for person in people]
+
+    assert kept(made, "owner", "member", "third") == [False, False, False]
+    home.keep(room, "owner")
+    assert kept(made, "owner", "member", "third") == [True, False, False]  # the two others are told the same
+    home.keep(gate, "member")
+    assert kept(both, "owner", "member") == [True, True]  # each is told a part that the other is not
+
+
+def test_a_plan_that_two_of_three_see_is_kept_when_one_of_them_is_not_told(home):
+    """The maker's own words are never cut for them, so they are told more than the one it reminds."""
+    room = home.fact("The dentist is in room 7", about="dentist")
+    three = Own(home.conn, home.messages, {**CHATS, "third": 77}, {**NAMES, "third": "Ben"}, clock=home.clock)
+    made = home.plan("Dentist, room 7", "2027-01-04", person="member")
+    home.reminder(made, "09:00", "owner")
+    assert three.item("third", home.item(made)) is None
+    assert not three.item("member", home.item(made)).kept
+    home.knowledge.keep_from_others("third", [room])
+    assert [three.item(one, home.item(made)).text for one in ("member", "owner")] == ["an event, kept", "Dentist"]
+
+
+def test_in_a_home_of_one_nothing_is_kept_from_anybody(home):
+    alone = Own(home.conn, home.messages, {"owner": OWNER}, {"owner": "Tom"}, clock=home.clock)
+    home.fact("A blue box is in the cellar", space="personal")
+    assert alone.item("owner", home.item(home.plan("Carry out the boxes", "2027-01-04"))).own
+    assert alone.item("owner", home.item(home.plan("Pick up the ring", "2027-01-04", space="personal:owner"))).kept
+    assert alone.item("owner", home.item(home.plan("Change the wifi password", "2027-01-04"))).kept
+
+
+def test_what_the_others_are_told_is_read_once_for_a_whole_pass(home, monkeypatch):
+    read = []
+    monkeypatch.setattr("klepa_core.set_before.gone", lambda conn, person, now: read.append(person) or [])
+    unsaid, plans = home.own.unsaid("owner"), [everybodys(home, f"Dentist {n}") for n in range(3)]
+    assert [home.own.item("owner", home.item(one), unsaid).own for one in plans] == [True] * 3
+    assert read == ["owner", "member"]
+
+
+def test_facts_stay_kept_by_a_word(home):
+    home.fact("A blue box for Nora is in the cellar", space="personal")
+    assert home.seen_fact(home.fact("The box is from Lisbon")).kept
 
 
 def test_a_plan_comes_without_what_they_have_forgotten_since(home):

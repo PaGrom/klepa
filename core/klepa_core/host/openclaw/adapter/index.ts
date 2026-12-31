@@ -709,6 +709,8 @@ export class Spool {
   }
 }
 
+const BRAVES = /^(?:BSA|bsk_)/; // how Brave's own keys begin (searchsetup.py)
+
 interface Wait {
   chat: string;
   since: number; // whole seconds, as Core's own (modules/link.py)
@@ -717,7 +719,9 @@ interface Wait {
   late: number;
   pattern: string;
   pressed?: boolean; // of a mailbox only (#880): the person said yes to its server
-  form?: string; // of a mailbox only: "word", when nobody says what its passwords look like, or "pattern"
+  form?: string; // of a mailbox: "word", when nobody says what its passwords look like, or "pattern"; "key": below
+  thread?: string; // of web search's key (#1238, searchsetup.py): the System tab, where any text may hold it
+  everywhere?: boolean; // of the same: there are no tabs, and any text of the chat may hold one of Brave's form
 }
 
 /**
@@ -763,9 +767,33 @@ export class Waits {
     } catch {
       return NOT_TAKEN;
     }
-    const wait = said.waits.find((one) => one.chat === facts.chat_id);
-    if (wait === undefined) return undefined;
     const words = Waits.unmarked(typeof facts.text === "string" ? facts.text : "");
+    for (const wait of said.waits) { // a chat may be asked for a password and for a key at once
+      if (wait.chat !== facts.chat_id) continue;
+      const held = wait.form === "key" ? Waits.holdsKey(wait, words, facts) : this.heldBy(wait, words, files, media, facts, said);
+      if (held === true) return said.text;
+      if (typeof held === "string") return held;
+    }
+    return undefined;
+  }
+
+  /** Web search's key: in the System tab a text that has one, elsewhere in the owner's chat only what is nothing but
+   * a key of Brave's own form (Core's key_in and claim). */
+  private static holdsKey(wait: Wait, words: string, facts: Record<string, Json | undefined>): boolean {
+    const sent = Waits.sent(facts.date);
+    const plain = Waits.plain(words).trim();
+    if (sent < wait.since || sent > wait.late || plain.startsWith("/")) return false;
+    try {
+      const keys = plain.match(new RegExp(`(?<![A-Za-z0-9_-])${wait.pattern}(?![A-Za-z0-9_-])`, "g")) ?? [];
+      if (wait.thread !== undefined && wait.thread === text(facts.thread_id)) return keys.length > 0;
+      if (wait.everywhere === true) return keys.some((key) => BRAVES.test(key));
+    } catch {
+      return true; // a pattern this side cannot read
+    }
+    return BRAVES.test(plain) && Waits.matches(wait.pattern, plain);
+  }
+
+  private heldBy(wait: Wait, words: string, files: Json[], media: boolean, facts: Record<string, Json | undefined>, said: { text: string; files: Record<string, unknown> }): string | undefined {
     if (!media) return Waits.claims(wait, words, facts.date) ? said.text : undefined;
     if (Waits.under(wait, words, facts.date)) return said.text;
     const voice = files.length > 0 && files.every((one) => isRecord(one) && one.kind === "audio"); // a person asks by it
@@ -798,6 +826,7 @@ export class Waits {
         return at;
       }) as [number, number, number, number];
       const wait: Wait = { chat: String(one.chat), since, asked, until, late, pattern: one.pattern };
+      if (one.form === "key") return { ...wait, form: "key", everywhere: one.everywhere === true, ...(Number.isInteger(one.thread) ? { thread: String(one.thread) } : {}) };
       if (one.pressed === undefined) return wait;
       if (typeof one.pressed !== "boolean" || typeof one.form !== "string") throw new Error("not a wait");
       return { ...wait, pressed: one.pressed, form: one.form };

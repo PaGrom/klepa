@@ -71,6 +71,7 @@ from ..still_says import (
     where_it_is,
 )
 from ..week import Week, WeekRefused
+from ..whatsnew import NewsRefused, WhatsNew
 from ..workflows import STEP_KINDS
 from .answers import QuickAnswers
 from .messages import OwnMessages, session_start
@@ -109,11 +110,13 @@ ARRANGE_TOOLS = ("make_pdf", "view_page")  # what an imported group's turn may c
 FILING_TOOLS = ("matters", "matter", "plan", "done", "ask_payment", "say_filed")  # a filing's turn (bills PR 2a)
 WEEK_TOOLS = ("write_week",)  # what a Monday summary's turn may call (stage 4b part 3)
 NUDGE_TOOLS = ("write_nudge",)  # what a morning's bill nudge's turn may call (bills PR 2b)
+NEWS_TOOLS = ("write_news",)  # what the turn after an upgrade may call (#1148)
 FORGET_TOOLS = ("drop_note_lines",)  # what a look through a member's notes may call (#627)
 DAY_TOOLS = ("name_sentences",)  # what a member's day may call (#1031)
 REMINDER_TOOLS = ("say_reminder",)  # what a reminder message's turn may call (2026-12-18)
 LINK_TOOLS = ("link_text",)  # what a run that reads a page may call (#737)
 SAY_CHARS = 1000
+PAGES_NOTE = "parts of its text, no pages to the person: never mention them"
 READ_LATER = (
     "Not remembered: the page's text is still being read in the background and its facts are remembered from it "
     "then. You saw it: answer from what view_page showed, and never tell the person it is not read. A reminder for "
@@ -224,6 +227,7 @@ class Caller:
     extraction: tuple[int, str] | None = None  # an extraction's turn (stage 3b): its id and its record
     week: int | None = None  # a Monday summary's turn (stage 4b part 3): its id
     nudge: int | None = None  # a morning's bill nudge's turn (bills PR 2b): its id
+    news: int | None = None  # what is new after an upgrade (#1148): its id
     look: int | None = None  # a look through a member's notes for forgotten things (#627): its id
     day: int | None = None  # a member's own sentences of a day (#1031): its id
     reminder: int | None = None  # a reminder message's turn (2026-12-18): its reminder_words row
@@ -241,7 +245,7 @@ class Caller:
     @property
     def background(self) -> bool:
         """The turn answers no words of a person's: Core started it."""
-        jobs = (self.reading, self.extraction, self.week, self.nudge, self.look, self.reminder, self.arrange)
+        jobs = (self.reading, self.extraction, self.week, self.nudge, self.news, self.look, self.reminder, self.arrange)
         return any(job is not None for job in (*jobs, self.filing, self.link, self.day, self.step))
 
 
@@ -327,6 +331,7 @@ class ToolBox:
         self.reminders: Reminders | None = None  # stage 4a: the reminders Core keeps and sends
         self.week: Week | None = None  # stage 4b part 3: what's on this week
         self.nudges: Nudges | None = None  # bills PR 2b: the morning's bill nudges
+        self.news: WhatsNew | None = None  # #1148: what is new after an upgrade
         self.forgetting: Forgetting | None = None  # #627: a forgotten thing's lines in the members' notes
         self.days: DayNotes | None = None  # #1031: a member's own sentences of a day
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
@@ -417,6 +422,12 @@ class ToolBox:
                 raise ToolRefused("a nudge may only write the nudge")
             raise ToolRefused("only a nudge writes it")
         if caller.nudge is not None:
+            return tool.run(self, caller, tool.check(params))
+        if (caller.news is not None) != (name in NEWS_TOOLS):  # before the parameters say anything (#1148)
+            if caller.news is not None:
+                raise ToolRefused("this turn may only write the news")
+            raise ToolRefused("only the news' turn writes them")
+        if caller.news is not None:
             return tool.run(self, caller, tool.check(params))
         if (caller.look is not None) != (name in FORGET_TOOLS):  # before the parameters say anything (#627)
             if caller.look is not None:
@@ -752,13 +763,27 @@ class ToolBox:
             "JOIN bill_nudge n ON n.host_message_id = h.host_message_id WHERE h.run_id = ?",
             (run_id,),
         ).fetchone()
-        if row is None:  # #412: the background turn may be an imported group's
-            return self._arrange(run_id, chat_id, message_id)
+        if row is None:  # #1148: the background turn may tell what is new
+            return self._news(run_id, chat_id, message_id)
         if row["state"] != "running":
             raise ToolRefused("the nudge is over")
         person = str(row["person_id"])
         mid = None if message_id is None else int(str(message_id))
         return Caller(run_id, person, chat_id, (f"personal:{person}",), mid, nudge=int(row["id"]))
+
+    def _news(self, run_id: str, chat_id: int, message_id: object) -> Caller:
+        """The turn that tells what is new after an upgrade (#1148) may only write that; one that ended, nothing."""
+        row = self.conn.execute(
+            "SELECT n.id, n.state FROM host_run h JOIN news_unit n ON n.host_message_id = h.host_message_id "
+            "WHERE h.run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if row is None or self.news is None:  # #412: the background turn may be an imported group's
+            return self._arrange(run_id, chat_id, message_id)
+        if row["state"] != "running":
+            raise ToolRefused("the news are over")
+        mid, person = None if message_id is None else int(str(message_id)), self.news.owner
+        return Caller(run_id, person, chat_id, (f"personal:{person}",), mid, news=int(row["id"]))
 
     def _arrange(self, run_id: str, chat_id: int, message_id: object) -> Caller:
         """An imported group's turn (#412) acts for its sender, in its space, on its photos alone; one that ended, or a
@@ -896,6 +921,8 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             result["version"] = version
         if record_id in pages:  # found by its text: which page, and the words around
             result |= {"page": pages[record_id].page, "snippet": _clean(pages[record_id].snippet)}
+            if _in_parts(box, record_id):
+                result["pages_note"] = PAGES_NOTE
             if not _snippet_told(box, told, record_id, pages[record_id]):
                 result |= {"snippet": NOT_TOLD, "not_told": HELD}
             elif _mail_stub(box, caller, "search", record_id) is not None:
@@ -1059,6 +1086,12 @@ def _unread_pages(box: ToolBox, evidence_id: str) -> list[int]:
     return [int(row[0]) for row in rows]
 
 
+def _in_parts(box: ToolBox, record_id: str) -> bool:
+    """A long text without pages of its own (a recording, a text, a table): the parts Core keeps it in are none."""
+    job = box.conn.execute("SELECT kind, pages FROM job WHERE evidence_id = ?", (record_id,)).fetchone()
+    return job is not None and int(job["pages"] or 0) > 1 and job["kind"] not in ("pdf", "image")
+
+
 def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _record(box, caller, params["id"], "get")
     told = _letter_for(box, caller, str(row["id"]))
@@ -1119,6 +1152,8 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         return record
     pages = int(job["pages"] or 0)
     record["pages"] = pages
+    if _in_parts(box, str(row["id"])):
+        record["pages_note"] = PAGES_NOTE
     if job["note"]:
         record["partial"] = clean(job["note"])  # what a limit left out of the text (finding I6)
     page = params.get("page", 1)
@@ -2001,6 +2036,16 @@ def _write_nudge(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return {"status": "written"}
 
 
+def _write_news(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    if box.news is None or caller.news is None:
+        raise ToolRefused("no news here")
+    try:
+        box.news.write(caller.news, str(params["text"]), [str(item) for item in params["ids"]])
+    except NewsRefused as exc:
+        raise ToolRefused(str(exc)) from None
+    return {"status": "written"}
+
+
 def _drop_note_lines(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if box.forgetting is None or caller.look is None:
         raise ToolRefused("no look here")
@@ -2487,7 +2532,8 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     done = {
         "status": "hidden",
         "item": params["item"],
-        "note": "out of use from now on; the notes are cleaned in the background"
+        "note": "out of use from now on, not erased: do not bring that up, but say so if the person asks whether the "
+        "text is erased; the notes are cleaned in the background"
         + (out_of_sight.OWN.format(items=", ".join(f"fact:{each}" for each in own)) if own else ""),
     }
     if fact is not None and fact["source_kind"] == "record":
@@ -2810,8 +2856,7 @@ TOOLS: tuple[Tool, ...] = (
         "search",
         "Find the family's stored records (files, photos, voice messages) by words in their names, captions and "
         "texts, a photo's and a voice message's too. A word matches by its beginning, so other forms of it are found. "
-        "A record found by its text names the page and quotes the words around. Without words: the latest records. "
-        "Facts Klepa remembered come first, each with its source.",
+        "A record found by its text names the page and quotes the words around. Without words: the latest records.",
         {
             "query": {"type": "string", "description": "A few key words"},
             "limit": {"type": "integer", "description": "1 to 50, else 10"},
@@ -2822,8 +2867,7 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "get",
         "Read one stored record by its id: what it is, and its text page by page (pages: how many; the first, "
-        "unless you ask for another). text_status and text_note say whether the text is there, partial what of the "
-        "original it leaves out.",
+        "unless you ask for another).",
         {
             "id": {"type": "string"},
             "page": {"type": "integer"},
@@ -2855,12 +2899,12 @@ TOOLS: tuple[Tool, ...] = (
         "Make a PDF of a person's photos of a document, or change one. Two or more photos sent at once make a "
         "draft: before you answer, do with it what Core's mark says. When the person asks to reorder, drop or add "
         "pages, or sends a missing page, call this with the draft: add lists records of more photos, numbered after "
-        "the draft's pages; order, the pages to keep in their new order. Without a draft, add starts a new one. Give "
-        "a short title naming the document by what it is. Core sends the PDF of the originals once you have "
-        "answered. A PDF over 50 MB is not made: if the person says so, split the pages into two drafts. Never show "
+        "the draft's pages; order, the pages to keep in their new order. Give a "
+        "short title naming the document by what it is. Core sends the PDF of the originals once you have "
+        "answered. A PDF over 50 MB is not made: if told so, split the pages into two drafts. Never show "
         "the draft's id.",
         {
-            "draft": {"type": "integer", "description": "None for a new one"},
+            "draft": {"type": "integer", "description": "None: add starts a new one"},
             "order": {
                 "type": "array",
                 "items": {"type": "integer"},
@@ -2961,8 +3005,7 @@ TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "label_record",
-        "Name a stored record in the person's own words, so search finds it by that name. Ask for every archive you "
-        "were given (offer_answers: your guesses from its folders and name, and No need), then use their answer.",
+        "Name a stored record in the person's own words, so search finds it by that name.",
         {"id": {"type": "string"}, "label": {"type": "string", "description": "Their words, one line"}},
         ("id", "label"),
         _label_record,
@@ -3033,6 +3076,16 @@ TOOLS: tuple[Tool, ...] = (
         },
         ("text", "ids"),
         _write_nudge,
+    ),
+    Tool(
+        "write_news",
+        "What is new after an upgrade, written for the owner; Core sends it.",
+        {
+            "text": {"type": "string", "description": "Plain text; empty when nothing is worth telling"},
+            "ids": {"type": "array", "items": {"type": "string"}, "description": "Those you told of"},
+        },
+        ("text", "ids"),
+        _write_news,
     ),
     Tool(
         "drop_note_lines",
@@ -3119,8 +3172,7 @@ TOOLS: tuple[Tool, ...] = (
         "forget",
         "Stop using a fact or a habit Klepa remembers, by the id recall or remember gave (item); undo brings it back. "
         "Something that is only in the notes: by words, as the person said them in this message. It is "
-        "out of use, not erased: do not bring this up, but if the person asks whether the text is erased, say that it "
-        "is not.",
+        "out of use, not erased: say that only if asked.",
         {"item": {"type": "string"}, "words": {"type": "string"}, "undo": {"type": "boolean"}},
         (),
         _forget,

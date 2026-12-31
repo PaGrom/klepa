@@ -18,7 +18,7 @@ What it does:
 4. Waits up to ten minutes for it to pass its start gate.
 5. If it does not pass, puts the old version and the copies back.
 
-The service bot tells you how it went, and every step is in `logs/upgrade.log` in the data folder.
+The service bot tells you how it went, with a few words of Klepa's own on what is new for your family. Every step is in `logs/upgrade.log` in the data folder.
 
 **An install set up before channel mode only** (its `[host]` has no `mode`, or `mode = "fake_api"`, or it has no
 `[host]`): the versions after 0.3.65 refuse that config, so an upgrade past 0.3.65 rolls back and says why in

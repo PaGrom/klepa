@@ -16,11 +16,10 @@ from zoneinfo import ZoneInfo
 
 from ..daynotes import DayNotes
 from ..host.recent import one_line
-from ..set_before import Unsaid
 from ..week import Week
 from .near import Near, hints, lately, near
 from .old import OLD_DAYS, Remark
-from .own import Own
+from .own import Own, Told
 from .places import Places
 from .still import of_module, seen_now
 from .store import FORGOTTEN
@@ -152,7 +151,7 @@ class Pictures:
             if one.day >= since and not self.own.kept(person, one.text)
         ]
 
-    def _wishes(self, person: str, unsaid: Unsaid) -> list[str]:
+    def _wishes(self, person: str, unsaid: Told) -> list[str]:
         """What they asked to be told, what they want to hear no more of, and their last presses."""
         found = [
             f"- {_mark(f'wish:{row["id"]}', 'w')}, asked for: {self._words(row['words'])}"
@@ -178,7 +177,7 @@ class Pictures:
             found.append(f"- {said_day(day)}: {row['pressed']}, {row['sort']}, about {about}")
         return found
 
-    def _lately(self, person: str, there: set[str], unsaid: Unsaid) -> list[str]:
+    def _lately(self, person: str, there: set[str], unsaid: Told) -> list[str]:
         found = []
         for one in lately(self.conn, person, self.chats[person], self.clock(), self.zone):
             came = _CAME.get(one.came, one.came)
@@ -195,7 +194,7 @@ class Pictures:
         text = self._still(person, key, self.own.unsaid(person))
         return None if text is None else _KEY.sub("", text).strip()
 
-    def _still(self, person: str, key: str, unsaid: Unsaid) -> str | None:
+    def _still(self, person: str, key: str, unsaid: Told) -> str | None:
         """A matter by its number and what it is, when they may still see it."""
         if (its := of_module(key)) is not None:  # its own number, and no word of what it says
             return f"{its[1]} in {its[0]}"

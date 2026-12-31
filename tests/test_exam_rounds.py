@@ -117,12 +117,14 @@ def test_a_day_arrives_in_the_picture_and_is_gone_after_the_next(family, day):
     plans = [
         dates.put(one["plan"])
         for one in day.laid
-        if "plan" in one and one.get("by", "first") == "first" and not one.get("kept")
+        if "plan" in one and one.get("by", "first") == "first" and not one.get("kept") and "mails" not in one
     ]
+    mails = [dates.put(one["plan"]) for one in day.laid if one.get("mails")]
     secret = [dates.put(one["plan"]) for one in day.laid if one.get("kept")]
     text = pictures.make("first").text
     for plan in plans:
         assert plan in text, "a plan of theirs, in their own words"
+    assert not [plan for plan in mails if plan in text], "a letter's words"
     assert not [plan for plan in secret if plan in text + pictures.make("second").text]
     for look in day.looks:
         laying.box(day, look.person)

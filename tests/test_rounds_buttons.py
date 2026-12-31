@@ -243,6 +243,17 @@ async def test_a_find_goes_with_the_fact_it_told_of(looking):
         "lake towels", "forgotten")  # fmt: skip
 
 
+async def test_a_question_that_was_refused_has_no_words_to_forget(looking):
+    """#1256: it stays as it was noted, whatever becomes of what it was about."""
+    fact = looking.fact("The lake house needs its own towels", days_ago=3)
+    await looking.begin()
+    looking.marks.turned_down(looking.round, "web_search", f"fact:{fact}", "not said")
+    await looking.end()
+    looking.forget(fact)
+    looking.forgotten.sweep()
+    assert looking.questions() == [("web_search", None, "refused", "not said")]
+
+
 async def test_a_plan_that_was_taken_out_takes_the_find_along_within_the_hour(told):
     told.forgotten.sweep()
     told.conn.execute("PRAGMA foreign_keys = OFF")

@@ -161,6 +161,10 @@ class Marks:
         if self._offered(number, tool, words) is None:
             self._note(number, tool, words, "offered", None, about)
 
+    def turned_down(self, number: int, tool: str, about: str, why: str) -> None:
+        """No question about this matter: noted with the reason, for nobody can count it else (#1256)."""
+        self._note(number, tool, None, "refused", why, about)
+
     def _offered(self, number: int, tool: str, words: str) -> int | None:
         row = self.conn.execute(
             "SELECT id FROM round_question WHERE round_id = ? AND tool = ? AND words = ? AND state = 'offered'",

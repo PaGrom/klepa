@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
 
-from . import matters
+from . import matters, whose_summaries
 from .aio import sleep_or_stop
 from .config import Member
 from .db import transaction
@@ -221,19 +221,24 @@ class Week:
         month: bool = False,
         by_day: bool = False,
         asked: bool = False,
+        for_all: bool = False,
     ) -> list[WeekItem]:
         """What awaits the person from `start` to `end`, both whole days, from the items they see (bills PR 3): never a
         reminder, never a fact. A frequent item first, then by day and time, then what is left over, then the open
         to-dos. In a month a weekly item is frequent too (#608). `by_day`: in a week, one of
         `FEW_DAYS` at most stands on each of them instead (#1209). `asked`: the person asks, so a thing kept out of the
-        summaries is told too, but not what Core once sent about a thing there is (`matters.AT_ONCE`)."""
+        summaries is told too, but not what Core once sent about a thing there is (`matters.AT_ONCE`). `for_all`: this
+        is for no summary, so what is kept out of this person's alone is there (#1241)."""
         found: list[WeekItem] = []
-        told = f"NOT {matters.AT_ONCE}" if asked else "i.in_summary = 1"
+        told, whose = f"NOT {matters.AT_ONCE}" if asked else "i.in_summary = 1", tuple[str, ...]()
+        if not (asked or for_all):
+            told, whose = whose_summaries.TOLD, (person,)
         unsaid = Unsaid(self.conn, person, self.clock())  # #1153
         for row in self.conn.execute(
             f"SELECT i.* FROM item i WHERE i.state = 'open' AND {told} "
             "AND (i.matter_id IS NULL OR EXISTS "
-            "(SELECT 1 FROM matter m WHERE m.id = i.matter_id AND m.state = 'open')) ORDER BY i.id"
+            "(SELECT 1 FROM matter m WHERE m.id = i.matter_id AND m.state = 'open')) ORDER BY i.id",
+            whose,
         ).fetchall():
             if not matters.item_visible(self.conn, person, row):
                 continue

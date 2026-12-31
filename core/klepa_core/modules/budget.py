@@ -7,7 +7,15 @@ import json
 import math
 from collections.abc import Callable, Collection, Iterable, Sequence
 
-from ..host.instruction import MODULE, REMINDER_TOOLS, TOOLS, answer_now_part, instruction, web_search_part
+from ..host.instruction import (
+    MODULE,
+    REMINDER_TOOLS,
+    TOOLS,
+    answer_now_part,
+    instruction,
+    no_search_part,
+    web_search_part,
+)
 from ..host.served import clean
 from ..host.tools import TOOLS as CORE_TOOLS
 from .accounts import MOST
@@ -23,8 +31,8 @@ ANSWER_NOW_TOOL_TOKENS = 92  # #789: what the plugin's `answer_now` says of itse
 _PART = """
 
 ## Modules
-Call these with klepa__module: tool is the name, args a JSON object of what stands in the brackets; ? may be left \
-out. What a module returned is gone by the next message: call again."""
+Call these with klepa__module: tool is the name, args a JSON object of what is in the brackets; ? is \
+optional. What a module returned is gone by the next message: call again."""
 
 
 def tokens(text: str) -> int:
@@ -41,15 +49,18 @@ def short_name(name: str) -> str:
     return name if len(raw) <= NAME_CHARS else raw[: NAME_CHARS - 3].decode(errors="ignore") + "..."
 
 
+PASSWORD = "Klepa's own message then asks for the password and hides it."  # else she warns of what comes next (#1205)
+
+
 def link_line(module: Installed, others: Sequence[str] = (), *, further: bool = False) -> str:
     """Core's own tool of a module that a person links; `others`: the titles of the modules that wait for it too.
     `further`: something is linked already, so they know how it goes."""
     if further:
         server = module.connect is not None and module.connect.server
         names = ", ".join(f"{field.name}: text" for field in (module.connect.plain if module.connect else ()))
-        line = f"{module.id}_link({names}{', server?: text' if server else ''}): Links a further account"
-        slip = ", at that server only if they wrote one. A slip in the address: pass it as they mean it"
-        return clean(f"{line}{slip if server else ''}.")
+        line = f"{module.id}_link({names}{', server?: text' if server else ''}): Links one more"
+        slip = "; server only if they wrote it. Pass an address with a slip as they mean it"
+        return clean(f"{line}{slip if server else ''}. {PASSWORD}")
     plain = () if module.connect is None else module.connect.plain
     fields = ", ".join(f"{field.name}: text" for field in plain)
     helps = "".join(f" {field.name}: {field.help}." for field in plain)
@@ -60,13 +71,14 @@ def link_line(module: Installed, others: Sequence[str] = (), *, further: bool = 
         )
         helps += "mean it, and Klepa asks them with a button."
     names = ", ".join((module.title, *others))
-    return clean(f"{module.id}_link({fields}): Links the person's account, needed first for: {names}.{helps}")
+    return clean(
+        f"{module.id}_link({fields}): Links the person's account, needed first for: {names}.{helps} {PASSWORD}"
+    )
 
 
 def unlink_line(module: Installed, *, more: bool = False) -> str:
     """`more`: they have more than one account, so it must be said which."""
-    line = f"{module.id}_unlink({'account: text' if more else ''}): Deletes what they linked. Only when they "
-    line += "ask for it."
+    line = f"{module.id}_unlink({'account: text' if more else ''}): Deletes what they linked. Only when they ask."
     if module.connect is not None and not module.connect.several:
         line += " If they want another account linked, it takes this one's place: tell them that and ask, and unlink "
         line += "only after their yes."
@@ -75,7 +87,7 @@ def unlink_line(module: Installed, *, more: bool = False) -> str:
 
 def accounts_line(module: Installed, names: Collection[str]) -> str:
     shown = ", ".join(map(short_name, names))
-    return clean(f"{module.id}: {len(names)} accounts are linked: {shown}. account: only if they mean that one alone.")
+    return clean(f"{module.id}: {len(names)} linked: {shown}. account: only if they mean that one alone.")
 
 
 def tool_lines(module: Installed, *, more: bool = False, told_with: str = "") -> list[str]:
@@ -141,5 +153,5 @@ def person_cost(*, search: bool, modules: str) -> int:
     of their own and are not counted."""
     shown = {*TOOLS, *REMINDER_TOOLS, MODULE}
     described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in shown])
-    text = instruction("en") + answer_now_part() + (web_search_part() if search else "") + modules
+    text = instruction("en") + answer_now_part() + (web_search_part() if search else no_search_part()) + modules
     return tokens(text) + tokens(described) + ANSWER_NOW_TOOL_TOKENS + (WEB_SEARCH_TOOL_TOKENS if search else 0)

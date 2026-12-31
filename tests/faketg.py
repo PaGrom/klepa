@@ -27,6 +27,7 @@ class FakeTelegram:
         self.token = token
         self.username = username
         self.chats: dict[int, dict[str, Any]] = {}  # what getChat says of a private chat, by its id (1b-6)
+        self.names: dict[int, str] = {}  # what a person calls themself, by their id; anybody else is "Test"
         self.avatars: dict[int, bytes] = {}  # a person's profile photo, as getUserProfilePhotos gives it (#354)
         self._avatar_files: dict[int, dict[str, Any]] = {}
         self.bot_id = 1  # what getMe says; the canary test sets one no other number in a request contains
@@ -114,7 +115,7 @@ class FakeTelegram:
             "message_id": self._next_message_id,
             "date": date or int(time.time()),
             "chat": {"id": from_id if chat_id is None else chat_id, "type": chat_type},
-            "from": {"id": from_id, "is_bot": False, "first_name": "Test"},
+            "from": {"id": from_id, "is_bot": False, "first_name": self.names.get(from_id, "Test")},
         }
         self._next_message_id += 1
         msg.update(fields)
@@ -199,7 +200,7 @@ class FakeTelegram:
         self._next_callback_id += 1
         callback = {
             "id": f"cb{self._next_callback_id}",
-            "from": {"id": from_id, "is_bot": False, "first_name": "Test"},
+            "from": {"id": from_id, "is_bot": False, "first_name": self.names.get(from_id, "Test")},
             "message": copy.deepcopy(message),
             "chat_instance": "test",
             "data": data,
@@ -361,7 +362,9 @@ class FakeTelegram:
     async def _get_chat(self, params: dict[str, Any]) -> dict[str, Any]:
         """A private chat as the Bot API gives it: its person's names (1b-6: Core masks the last name, username)."""
         chat = int(params.get("chat_id", 0))
-        return copy.deepcopy(self.chats.get(chat, {"id": chat, "type": "private", "first_name": "Test"}))
+        return copy.deepcopy(
+            self.chats.get(chat, {"id": chat, "type": "private", "first_name": self.names.get(chat, "Test")})
+        )
 
     async def _profile_photos(self, params: dict[str, Any]) -> dict[str, Any]:
         """A person's profile photos as the Bot API gives them: none, unless the test gave one (#354)."""

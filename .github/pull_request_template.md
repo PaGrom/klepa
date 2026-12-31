@@ -12,5 +12,5 @@ Closes #
 
 ## Docs
 
-- [ ] A family notices this change: the README's list of what Klepa does says it (or: nobody notices it)
+- [ ] A family notices this change: the README's list of what Klepa does says it, and `core/klepa_core/news/<this number>.toml` tells of it (or: nobody notices it)
 - [ ] README, `docs/architecture.md` and `docs/configuration.md` are current, and so is every Mermaid diagram of a flow this change touches (checked against the code, rendered on GitHub)
