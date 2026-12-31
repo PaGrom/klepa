@@ -1050,7 +1050,7 @@ async def test_a_used_up_usage_limit_stops_nobody_and_the_message_is_answered_la
     had the person whose turn met the limit first. What is written after it waits behind it, with no turn before."""
     used_up = met_by == "the start"
     words = "You have hit your ChatGPT usage limit (plus plan). Try again in ~1 min."
-    # Core adds a minute, as the provider's minutes are rounded; tests/test_adapter.py holds it
+    # Core adds a minute, as the provider's minutes are rounded; tests/test_limits.py holds it
     stand_args[-1].setattr("klepa_core.host.limits.MORE_SECONDS", 5.0)
 
     def script(request):
@@ -2455,41 +2455,35 @@ def waits_less(stand_args):
         stand_args[-1].setattr(f"klepa_core.host.{module}.RESUME_WINDOW_SECONDS", 30.0)
 
 
-async def written_before(live, *people):
-    """Each of them has written in their chat, so its conversation is theirs. A tab tied to a chat nobody wrote in
-    begins the conversation by a gateway call: it is the gateway owner's then, and no other test takes that gateway."""
-    for number, person in enumerate(people):  # no id in it: the plugin masks those for the model
-        live.telegram.add_text(person, f"hello {number}")
-    await wait_until(lambda: all(answers_to(live, f"hello {number}") for number in range(len(people))), timeout=90)
-
-
 async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_model):
     """The gateway dies while the model thinks. OpenClaw resumes the turn in a run of its own, which Core refuses
     without a word, and Core's replay answers the message. One answer: to the member in the plain chat, and to the owner
     in a topic, where the replay runs on the topic's session, whose agent-RPC hooks name no chat (the test Klepa,
-    2026-12-15). Here Core gives OpenClaw its own two minutes (`waits_less`)."""
-    slow = {"on": False}
+    2026-12-15). Both turns are the first of their conversation. Here Core gives OpenClaw its own two minutes
+    (`waits_less`)."""
+    slow = {"on": True}
 
     def script(request):
-        return fakemodel.Say(f"ANSWER to {request.human}", delay=40 if slow["on"] else 0)
+        return fakemodel.Say(f"ANSWER to {request.human}", delay=90 if slow["on"] else 0)
 
     fake_model.script = script
     async with channel_stand(stand_args, fake_model, kept=True) as live:
         await channel_open(live)
-        await written_before(live, MEMBER, OWNER)
         in_tab = {"message_thread_id": seed_chat_topic(live, chat=OWNER), "is_topic_message": True}
         asked = {MEMBER: ("slow question", {}), OWNER: ("slow topic", in_tab)}
-        slow["on"], sent = True, {}
+        sent = {}
         for person, (text, where) in asked.items():
             sent[person] = live.telegram.add_text(person, text, **where)["message"]["message_id"]
         reached = lambda text: any(r.human == text for r in fake_model.requests)  # noqa: E731
         await wait_until(lambda: all(reached(text) for text, _ in asked.values()), timeout=60)
+        assert live.sent() == []  # the model thinks over both still
         slow["on"] = False
         os.kill(live.agent().process.pid, signal.SIGKILL)
         await wait_until(lambda: all(answers_to(live, text) for text, _ in asked.values()), timeout=300)
         await asyncio.sleep(30)  # nothing answers them again
         for person, (text, where) in asked.items():
-            assert len([one for one in live.sent_to(person) if one.startswith("ANSWER to")]) == 2, live.sent()  # hello
+            [answer] = [one for one in live.sent_to(person) if one.startswith("ANSWER to")]
+            assert answer.endswith(text), live.sent()  # in their own chat
             assert place_of(live, text) == where.get("message_thread_id")
             row = query(
                 live.cfg,
@@ -2509,25 +2503,23 @@ async def test_channel_gateway_kill_under_a_files_turn_and_with_a_message_waitin
     """One death of the gateway, two chats. In the owner's the model thinks over a file's turn, Core's own run: Core
     starts it once more, in the tab the file was sent in. The member wrote twice, and the model thinks over the first:
     whatever OpenClaw resumes or brings again, each message gets its own answer. Nothing answers twice."""
-    slow, asked = {"on": False}, []
+    slow, asked = {"on": True}, []
 
     def script(request):
         if reading_of(request):
             return read_the_page(request)
-        if "question" in request.human or "hello" in request.human:
-            return fakemodel.Say(f"ANSWER to {request.human}", delay=40 if slow["on"] else 0)
+        if request.human.endswith(("slow question", "second question")):
+            return fakemodel.Say(f"ANSWER to {request.human}", delay=80 if slow["on"] else 0)
         if "Find the facts of record" in request.human or not re.search(r"record ev\w+", request.human):
             return fakemodel.Say("done")
         asked.append(request)
-        return fakemodel.Say("ABOUT THE FILE", delay=40 if slow["on"] else 0)
+        return fakemodel.Say("ABOUT THE FILE", delay=80 if slow["on"] else 0)  # until the member wrote twice
 
     fake_model.script = script
     waits_less(stand_args)
     async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
-        await written_before(live, MEMBER, OWNER)
         topic = {"message_thread_id": seed_chat_topic(live, chat=OWNER), "is_topic_message": True}
-        slow["on"] = True
         live.telegram.add_photo(OWNER, page_photo("a receipt", "red"), **topic)
         await wait_until(lambda: asked, timeout=180)
         live.telegram.add_text(MEMBER, "slow question")
@@ -2535,7 +2527,8 @@ async def test_channel_gateway_kill_under_a_files_turn_and_with_a_message_waitin
         live.telegram.add_text(MEMBER, "second question")
         await wait_until(lambda: unanswered_texts(live) == 2, timeout=30)
         about = lambda: [i for i in live.telegram.sent if i["params"].get("text") == "ABOUT THE FILE"]  # noqa: E731
-        assert not about()  # its model thinks still
+        assert not about()  # the model thinks over both still
+        assert not [text for text in live.sent() if text.startswith("ANSWER to")]
         slow["on"] = False
         os.kill(live.agent().process.pid, signal.SIGKILL)
         await wait_until(lambda: unanswered_texts(live) == 0 and about(), timeout=420)
@@ -2546,9 +2539,10 @@ async def test_channel_gateway_kill_under_a_files_turn_and_with_a_message_waitin
         row = query(live.cfg, "SELECT answered_at, missed_at FROM host_message WHERE kind = 'attachment'")[0]
         assert row["answered_at"] is not None
         assert row["missed_at"] is None
-        answers = [text for text in live.sent() if text.startswith("ANSWER to") and "hello" not in text]
+        answers = [text for text in live.sent_to(MEMBER) if text.startswith("ANSWER to")]
         second = [text for text in answers if "second question" in text]
         assert (len(second), len(answers)) == (1, 2), (answers, events(live.cfg))
+        assert not [text for text in live.sent_to(OWNER) if text.startswith("ANSWER to")]
         assert not [text for text in live.sent() if text == live.cfg.locale.text("turn_failed")], live.sent()
         no_notices(live)
 
@@ -4754,7 +4748,7 @@ async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fak
     address = "https://example.org/a"
     line = f"a white bookcase: {address}"
 
-    def script(request):
+    def script(request):  # each case in words of its own: the plugin remembers a text it let out
         results = [str(result) for result in request.tool_results]
         if "page of example.org" in json.dumps(request.messages):
             if not results:
@@ -4764,7 +4758,7 @@ async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fak
         if "https://example.org/b" in request.human:
             if not results:
                 return fakemodel.Call("klepa__module", {"tool": "links_look", "args": '{"link": 1}'})
-            return fakemodel.Say(f"NEXT: {'A white bookcase' in results[0]}")
+            return fakemodel.Say(f"NEXT, {cut}: {'A white bookcase' in results[0]}")
         if address not in request.human:
             return fakemodel.Say("OK")
         if not results:
@@ -4773,7 +4767,7 @@ async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fak
             return fakemodel.Call("klepa__matter", {"title": "Ideas", "notes": line})
         saves.append(results[-1])
         slow = len(saves) == 1 and ("after the save" in cut or "the page's text" in cut)
-        return fakemodel.Say("ANSWER: saved, a white bookcase", delay=40 if slow else 0)
+        return fakemodel.Say(f"ANSWER: saved, {cut}", delay=40 if slow else 0)
 
     fake_model.script = script
     waits_less(stand_args)
@@ -4782,7 +4776,7 @@ async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fak
         with contextlib.closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
             conn.execute("INSERT INTO module_builtin_person(entry_id, person_id, since) VALUES ('links', 'member', 1)")
         entity = {"type": "url", "offset": 5, "length": len(address)}
-        live.telegram.add_text(MEMBER, f"save {address}", entities=[entity])
+        live.telegram.add_text(MEMBER, f"save {address} , {cut}", entities=[entity])
         came = saves if "after the save" in cut else read if "the page's text" in cut else looks
         await wait_until(lambda: came, timeout=90)
         if cut.startswith("core"):
@@ -4821,8 +4815,8 @@ async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fak
         if not cut.startswith("core"):
             no_notices(live)
         entity = {"type": "url", "offset": 0, "length": len(address)}
-        live.telegram.add_text(MEMBER, "https://example.org/b", entities=[entity])
-        await wait_until(lambda: "NEXT: True" in live.sent(), timeout=90)
+        live.telegram.add_text(MEMBER, f"https://example.org/b , {cut}", entities=[entity])
+        await wait_until(lambda: f"NEXT, {cut}: True" in live.sent(), timeout=90)
 
 
 # ---- #494 part C: a member's memory (spec 5, gates G1-G8) ----------------------------------------------------------
