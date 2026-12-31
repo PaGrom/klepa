@@ -20,11 +20,12 @@ from .. import held, keeping, matters
 from ..dayfilter import is_pasted, says_secret
 from ..host.messages import OwnMessages
 from ..host.served import clean
-from ..knowledge import Said, normalize, quoted_in
+from ..knowledge import normalize, quoted_in
 from ..locale import common_words, day_glue, little_words, month_words, plan_words, weekday_words
 from ..search import fold, has_cyrillic, plain
 from ..set_before import Unsaid
-from ..still_says import _forms, gives_away
+from ..still_says import _forms
+from .judged import Judged
 
 FIELD_CHARS = 40  # the name of a thing: a sentence is none
 FIELD_WORDS = 5
@@ -149,6 +150,7 @@ class Own:
         self.members = members
         self.names = names
         self.clock = clock
+        self.judged = Judged(conn, names.values())
 
     # ---- a plan ------------------------------------------------------------------------------------------------------
     def unsaid(self, person: str) -> Told:
@@ -284,12 +286,9 @@ class Own:
 
     # ---- what is kept ------------------------------------------------------------------------------------------------
     def kept(self, person: str, text: str) -> bool:
-        """The text gives away what this person keeps to themselves, or is about a password or a code (`dayfilter`)."""
+        """The text gives away what this person keeps to themselves, or is about a password or a code (`dayfilter`).
+        Every step of a look asks this of all they may see, so each text is judged once for as long as they keep the
+        same (#1260)."""
         if says_secret(text):
             return True
-        rows = self.conn.execute(
-            "SELECT statement, quote, field_kind, field_value, repeat FROM fact WHERE space_id = ? "
-            "AND superseded_by IS NULL AND status != 'hidden' AND by_core = 0",
-            (f"personal:{person}",),
-        )
-        return any(gives_away(text, "", Said(*row), self.names.values()) for row in rows)
+        return self.judged.gives_away(person, text)
