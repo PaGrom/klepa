@@ -290,9 +290,6 @@ class Reader:
             self.queue.retire(message)
 
     # ---- what the adapter reports ------------------------------------------------------------------------------------
-    def is_reading(self, host_message_id: int | None) -> bool:
-        return self.current is not None and host_message_id == self.current.message_id
-
     def current_kind(self, peer: int | None, host_message_id: int | None = None) -> str | None:
         """What the peer's running background turn is: "reading", "extraction", "week", "arrange", "filing", "nudge",
         "news", "forget", "day", "pick", "when", or None; None too for a job of an earlier unit, by its message, when
@@ -336,6 +333,9 @@ class Reader:
             return
         if not await self._resets():
             return
+        if self.steps is not None and self._may_issue():  # it lets others go on, so it is asked once more after it
+            spaces = self.queue.peers.reader_peers().values()
+            await self.steps.ready({space.removeprefix("personal:") for space in spaces})
         if self._may_issue():
             self._issue()
             if self.current is None and self._parked:  # each was tried, and refused: once more, from the first

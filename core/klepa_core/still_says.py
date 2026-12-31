@@ -4,6 +4,7 @@ out is told from any other new text."""
 
 from __future__ import annotations
 
+import functools
 import re
 import sqlite3
 import unicodedata
@@ -568,10 +569,16 @@ def _iso(value: str | None) -> date | None:
 def _telling(text: str, names: Collection[str]) -> list[tuple[str, str]]:
     """The words of a text that may tell something, as written and in small letters: no small one, none of a day, no
     member's name. One of two letters is for the caller to judge; "PS5" is a word."""
+    return list(_telling_of(text, tuple(names)))
+
+
+@functools.lru_cache(maxsize=8192)
+def _telling_of(text: str, names: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    """One text is held against many, and its words are its own (#1260)."""
     small = common_words() | little_words() | day_glue() | month_words().keys() | weekday_words()
     words = [(word, normalize(word)) for word in _WORD.findall(text)]
-    return [(word, low) for word, low in words if len(low) > 1 and low[0].isalpha() and low.isalnum()
-            and low not in small and not any(called(word, name) for name in names)]  # fmt: skip
+    return tuple((word, low) for word, low in words if len(low) > 1 and low[0].isalpha() and low.isalnum()
+                 and low not in small and not any(called(word, name) for name in names))  # fmt: skip
 
 
 def _one_word(one: str, other: str) -> bool:
@@ -579,6 +586,8 @@ def _one_word(one: str, other: str) -> bool:
     "carpet"), or only one has the vowel before its last letter. Not by `stems`, for which "ring" and "rink" are one."""
     if one == other:
         return True
+    if one[:2] != other[:2]:  # every way below needs that, and nearly all pairs end here
+        return False
     short, long = sorted((one, other), key=len)
     if len(short) < 3 or not (one + other).isalpha():
         return False

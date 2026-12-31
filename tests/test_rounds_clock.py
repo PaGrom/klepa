@@ -333,3 +333,15 @@ async def test_the_limit_is_asked_for_once_in_five_minutes(home):
     assert [await limit.used(), await limit.used(), len(asked)] == [None, None, 2]
     home.now[0] += 300
     assert await limit.used() is None
+
+
+async def test_a_round_that_waits_stands_not_in_its_own_way(home):
+    """#1260: before a look is tried again the clock is asked anew."""
+    home.on()
+    assert await home.tick(DUE) == 1
+    number = home.conn.execute("SELECT id FROM round WHERE state = 'queued'").fetchone()[0]
+    assert await home.ticks.against("owner") == "running"
+    assert await home.ticks.against("owner", number) is None
+    home.percent = 80.0
+    home.now[0] += 600
+    assert await home.ticks.against("owner", number) == "limit"
