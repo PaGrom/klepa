@@ -130,6 +130,9 @@ class FindButtons:
             return False
         if row["why"] == FORGOTTEN or row["sent_at"] + BUTTON_SECONDS <= self.clock():
             return False
+        muted = "SELECT 1 FROM taste WHERE find_id = ? AND undone_at IS NULL"  # in words, instead of by a button
+        if self.conn.execute(muted, (row["id"],)).fetchone() is not None:
+            return False
         open_ = self._open(key)
         if not open_ and not applied:  # a button was pressed
             return False
@@ -156,6 +159,7 @@ class FindButtons:
         return self.conn.execute(sql, (key, f"{FIND_ACTION}%")).fetchone() is not None
 
     def _ask_no_more(self, question: str, chat: int) -> None:
+        """One that is just being sent has no id yet: it arrives as it is, and its buttons say that they are spent."""
         if self._spent(question):
             withdraw(self.conn, "idempotency_key = ?", (question,))  # one that has not left yet
             self.outbox.retire_buttons(question, chat)

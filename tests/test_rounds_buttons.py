@@ -5,12 +5,14 @@ import json
 import pytest
 
 from helpers import MEMBER, OWNER
+from klepa_core.db import transaction
 from klepa_core.events import EventLog
 from klepa_core.host.reactions import Reactions
 from klepa_core.host.recent import Recent
 from klepa_core.host.tools import Caller, ToolRefused, _forget
 from klepa_core.knowledge import Refused
 from klepa_core.rounds import store
+from klepa_core.rounds.mine import mute
 from rounds_home import ZONE
 from rounds_looking import looking as looking  # the fixture
 
@@ -434,6 +436,24 @@ def test_nothing_is_done_under_a_find_that_is_not_theirs_to_judge(told, react, c
     react(DOWN)
     assert pressed(told) is None
     assert told.texts("find_no") == []
+
+
+def test_a_reaction_on_a_forgotten_find_is_not_kept(told, react):
+    told.forgotten.find("owner", "find:1")
+    assert react(UP) == "no message for it"
+    assert told.conn.execute("SELECT COUNT(*) FROM reaction").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("first", [DOWN, None])
+def test_what_they_chose_in_words_is_not_changed_by_a_reaction(told, react, first):
+    if first is not None:
+        react(first)
+    before = pressed(told)
+    with transaction(told.conn):
+        mute(told.conn, "owner", "matter", f"item:{told.item_id}", 1, told.now[0])  # "do not come back to this"
+    assert react(UP) == "kept"
+    assert pressed(told) == before
+    assert len(told.texts("find_no")) == (first is not None)
 
 
 def test_after_seven_days_nothing_is_done(told, react):

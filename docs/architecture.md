@@ -3628,8 +3628,9 @@ sequenceDiagram
   words) it is dropped.
 - **In a topic the person made themselves** OpenClaw keeps a session of its own, which the heartbeat does not name: a
   reaction there reaches Core with the next message in that topic.
-- **What it says** is one list for every language: good, bad, only politeness (not kept), and unclear. A custom emoji comes
-  as a number and is dropped. A second one on the same message replaces the first.
+- **What it says** is one list for every language: good, bad, only politeness, and unclear. Politeness is not
+  kept, but where it stands in place of one that did something under a find: that row stays, as unclear. A custom emoji
+  comes as a number and is dropped. A second one on the same message replaces the first.
 - **The next turns** see the last three on answers, for a day, under "What Klepa itself sent": the emoji, the answer's time
   and the first words of the person's message, read from the inbound journal at that moment. Those under a reminder or a
   summary are kept and shown nowhere yet.
@@ -3656,7 +3657,8 @@ sequenceDiagram
   ```
 
   `reaction.applied` says that what `find.pressed` holds is the reaction's; a press takes it off. Politeness and an unclear
-  sign leave all as it is, and so does any reaction on a find that was forgotten or on the question where they live.
+  sign leave all as it is, and so does any reaction on a find that was forgotten, on one they have already said "not this"
+  about in words, or on the question where they live.
 - **The model never reads OpenClaw's own note** ("System: [time] Telegram reaction added: … on msg 42"), which would stand in
   the next prompt when the plugin did not take it out in time. `before_model_request` cuts it out of every request, its
   history too, up to the message's number and no further, for the person's words may follow on the same line. A block or a

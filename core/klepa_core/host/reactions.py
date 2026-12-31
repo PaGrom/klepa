@@ -227,8 +227,11 @@ class Reactions:
             (chat, message),
         ).fetchone()
         if row is not None:
-            kind = _KINDS.get(str(row["idempotency_key"]).split(":", 1)[0])
-            return None if kind is None else (kind, str(row["idempotency_key"]))
+            key = str(row["idempotency_key"])
+            kind = _KINDS.get(key.split(":", 1)[0])
+            if kind == "find" and self._find_forgotten(key):
+                return None
+            return None if kind is None else (kind, key)
         answer = self.conn.execute(
             "SELECT message_id, asked, in_parts FROM sent_answer WHERE chat_id = ? AND message_id <= ? "
             "ORDER BY message_id DESC LIMIT 1",
@@ -241,6 +244,10 @@ class Reactions:
         if first == message or (answer["in_parts"] and not self._between(chat, first, message)):
             return ANSWER, str(answer["asked"])
         return None
+
+    def _find_forgotten(self, key: str) -> bool:
+        sql = "SELECT 1 FROM find WHERE outbox_key = ? AND why = ?"
+        return self.conn.execute(sql, (key, FORGOTTEN)).fetchone() is not None
 
     def _between(self, chat: int, first: int, last: int) -> bool:
         """Whether something else stands behind the answer, up to this message: else it is a later part of it. Any
