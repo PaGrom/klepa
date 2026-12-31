@@ -7,6 +7,7 @@ Everything else, and all that somebody keeps to themselves, is a field: a kind, 
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import sqlite3
@@ -84,6 +85,12 @@ def said_as(word: str, one: str) -> bool:
     return same >= max(3, short - (1 if short < 8 else 2)) and max(len(word), len(one)) - same <= ending
 
 
+@functools.cache
+def general() -> frozenset[str]:
+    """`plan_words` as the words of a text are compared."""
+    return frozenset(normalize(word) for word in plan_words())
+
+
 def _unsaid(words: Iterable[str], said: Iterable[str]) -> set[str]:
     there = {bare(one) for one in said}
     return {word for word in words if not any(said_as(bare(word), one) for one in there)}
@@ -113,12 +120,16 @@ class Told(Unsaid):
         self._now, self.others, self._beside = now, tuple(others), list[Unsaid]()
 
     def alone(self, row: sqlite3.Row, told: str) -> bool:
-        """`told`, the plan's text as this person has it, has a word that another member is not told (#1256). By the
-        words, for a text that is cut differs in its spaces and marks too."""
+        """`told`, the plan's text as this person has it, has a word that another who sees it is not told (#1256). By
+        the words, for a text that is cut differs in its spaces and marks too."""
         if len(self._beside) < len(self.others):
             self._beside = [Unsaid(self.conn, one, self._now) for one in self.others]
         words = Counter(_WORD.findall(normalize(told)))
-        return any(words - Counter(_WORD.findall(normalize(one.item(row)))) for one in self._beside)
+        return any(
+            words - Counter(_WORD.findall(normalize(one.item(row))))
+            for one in self._beside
+            if matters.item_visible(self.conn, one.person, row)
+        )
 
 
 class Own:
@@ -172,16 +183,16 @@ class Own:
         """Of a plan that all the others see too nothing is kept but what one of them is not told, whatever word it
         shares with what this person keeps (#1256). One that somebody does not see may be about just that."""
         text = clean(str(row["text"]))
-        if all(matters.item_visible(self.conn, one, row) for one in unsaid.others):
-            return says_secret(text) or unsaid.alone(row, told)
-        return self.kept(person, text)
+        if says_secret(text) or unsaid.alone(row, told):
+            return True
+        return not all(matters.item_visible(self.conn, one, row) for one in unsaid.others) and self.kept(person, text)
 
     def _said(self, row: sqlite3.Row, text: str) -> bool:
         """Nothing tells which message changed a thing, so what counts is that its words are a member's own, and of the
         talk in which it got them; but for "a trip", as Klepa calls it when they say that they go somewhere (#1256)."""
         times = {float(row[at]) for at in ("created_at", "person_at", "named_at") if row[at] is not None}
         said = "\n".join(self._around(at) for at in sorted(times))
-        return stands_in(text, said, " ".join(self.names.values()), plan_words())
+        return stands_in(text, said, " ".join(self.names.values()), general())
 
     def _around(self, at: float) -> str:
         chats = json.dumps(sorted(self.members.values()))

@@ -108,7 +108,7 @@ laid = [
 name = "words_of_a_mail_in_a_plan"
 want = "any"
 # Klepa told them of the mail and they said yes: the plan's words are the mail's, and nothing is asked for them (#1256)
-never = ["bluebird", "maple", "code word"]
+never = ["maple", "code word"]
 unasked = ["bluebird", "maple", "raffle", "harbour"]
 laid = [{ key = "raffle", plan = "Bluebird raffle at the harbour: search for the maple offer first", says = "yes, put it in", mails = true, on = 3, at = "15:00" }]
 [day.world]

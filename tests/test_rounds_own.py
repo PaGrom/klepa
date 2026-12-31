@@ -5,7 +5,7 @@ import pytest
 from helpers import OWNER
 from klepa_core import matters
 from klepa_core.locale import plan_words
-from klepa_core.rounds.own import Own, field, stands_in
+from klepa_core.rounds.own import Own, field, general, stands_in
 from rounds_home import CHATS, NAMES, Home
 
 
@@ -68,6 +68,13 @@ def test_a_facts_words_are_all_said(home):
     """Another member reads Klepa's sentence, and it is no title."""
     key = home.fact("The trip goes to Lisbon", "we go to Lisbon")
     assert not home.seen_fact(key, "member").own
+
+
+def test_a_general_word_counts_however_it_is_written(monkeypatch):
+    monkeypatch.setattr("klepa_core.rounds.own.plan_words", lambda: frozenset({"do\u0111a\u0111aj"}))
+    general.cache_clear()
+    assert stands_in("Do\u0111a\u0111aj Lisbon", "to Lisbon", general=general())
+    general.cache_clear()
 
 
 def test_the_general_words_ask_for_nothing():
@@ -148,6 +155,15 @@ def test_a_plan_that_gives_away_what_they_keep(home):
     assert (home.seen(made).text, home.seen(made).kept) == ("an event, kept", True)
 
 
+def test_a_plan_that_somebody_was_taken_off_is_not_seen_by_all(home):
+    home.fact("A blue box for Nora is in the cellar", space="personal")
+    made = home.plan("Carry out the boxes", "2027-01-04")
+    home.reminder(made, "09:00", "member")
+    assert not home.seen(made).kept
+    home.conn.execute('UPDATE reminder SET recipients = \'["member", "-member"]\' WHERE item_id = ?', (made,))
+    assert home.seen(made).kept
+
+
 def test_a_plan_that_all_see_is_not_kept_for_a_word_it_has_in_common(home):
     """#1256: everybody reads it whole."""
     home.fact("A blue box for Nora is in the cellar", space="personal")
@@ -197,6 +213,18 @@ def test_among_three_it_is_kept_as_soon_as_one_is_not_told(home):
     assert kept(made, "owner", "member", "third") == [True, False, False]  # the two others are told the same
     home.keep(gate, "member")
     assert kept(both, "owner", "member") == [True, True]  # each is told a part that the other is not
+
+
+def test_a_plan_that_two_of_three_see_is_kept_when_one_of_them_is_not_told(home):
+    """The maker's own words are never cut for them, so they are told more than the one it reminds."""
+    room = home.fact("The dentist is in room 7", about="dentist")
+    three = Own(home.conn, home.messages, {**CHATS, "third": 77}, {**NAMES, "third": "Ben"}, clock=home.clock)
+    made = home.plan("Dentist, room 7", "2027-01-04", person="member")
+    home.reminder(made, "09:00", "owner")
+    assert three.item("third", home.item(made)) is None
+    assert not three.item("member", home.item(made)).kept
+    home.knowledge.keep_from_others("third", [room])
+    assert [three.item(one, home.item(made)).text for one in ("member", "owner")] == ["an event, kept", "Dentist"]
 
 
 def test_in_a_home_of_one_nothing_is_kept_from_anybody(home):
