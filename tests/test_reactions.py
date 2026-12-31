@@ -370,6 +370,8 @@ def test_three_bad_ones_have_one_turn_told(mem, seen):  # noqa: F811
     assert ask(seen) == ""
     assert seen.conn.execute("SELECT SUM(used) FROM reaction").fetchone()[0] == 4
     assert seen.conn.execute("SELECT 1 FROM host_setting WHERE key LIKE 'reactions_asked:%'").fetchone() is None
+    logged = seen.conn.execute("SELECT data FROM event_log WHERE kind = 'reactions_used'").fetchall()
+    assert [json.loads(row[0]) for row in logged] == [{"kind": "answer"}]
 
 
 def test_an_answer_whose_message_is_not_known_uses_them_up_too(mem, seen):  # noqa: F811

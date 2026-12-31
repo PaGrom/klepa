@@ -422,7 +422,7 @@ class Reactions:
                 "UPDATE reaction SET used = 1 WHERE person_id = ? AND kind = ? AND at <= ?", (person, kind, float(at))
             )
             self.conn.execute("DELETE FROM host_setting WHERE key = ?", (key,))
-        self.events.log("reactions_asked", {"kind": kind})
+        self.events.log("reactions_used", {"kind": kind})
 
     # ---- what goes -----------------------------------------------------------------------------------------------
     def sweep(self) -> None:
