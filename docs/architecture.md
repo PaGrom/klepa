@@ -2069,7 +2069,7 @@ sequenceDiagram
     C->>C: start: delete the token file, channels.stop<br/>(unconfirmed: stop the gateway quietly)
     L->>L: rm -f channel-bot.token
     L->>G: exec gateway (channel stopped: no token)
-    P->>C: heartbeat (signed, every 5 s;<br/>each second while no Core listens, 120 times)
+    P->>C: heartbeat (signed, every 5 s,<br/>each second while no Core listens, 120 times)
     C->>G: /startupz, hooks
     C->>G: agent RPC on klepa-probe:<random>
     G->>P: before_agent_run
