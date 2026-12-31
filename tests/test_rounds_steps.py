@@ -231,6 +231,7 @@ def test_the_app_connects_them_where_there_is_a_reader(work, monkeypatch, tmp_pa
     parts = app._rounds(work.cfg, work.conn, host, *given)
     assert [name for name, _ in parts.loops] == ["when_words", "rounds", "round_clean", "round_clean_sessions"]
     assert work.reader.steps.look.sending.still is work.reader.steps.look.still
+    assert work.reader.steps.look.against == dict(parts.loops)["rounds"].args[0].against  # the clock's
     assert work.turns.is_clean == work.reader.steps.is_clean
     assert work.reader.steps is work.box.steps is not None
     assert set(rounds.TOOLS) < set(work.box.tools)

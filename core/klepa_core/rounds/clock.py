@@ -174,7 +174,7 @@ class Clock:
         if due.again is None and self._had(due) >= due.most:  # they changed their times during the day
             self._row(due, "skipped", "enough")
             return False
-        why = await self._against(due.person)
+        why = await self.against(due.person)
         if why is not None:
             self._why[key] = why
             return False
@@ -206,13 +206,14 @@ class Clock:
             self.events.log(f"round_{state}", {} if why is None else {"why": why})
 
     # ---- what stands against it --------------------------------------------------------------------------------------
-    async def _against(self, person: str) -> str | None:
-        """One word on why this person has no round now."""
+    async def against(self, person: str, but: int = 0) -> str | None:
+        """One word on why this person has no round now. `but`: the round it is asked for, when there is one."""
         now = self.clock()
         moment = datetime.fromtimestamp(now, self.zone)
         if in_quiet_hours(moment, self.quiet, self.zone):
             return "quiet"
-        if self._has("SELECT 1 FROM round WHERE person_id = ? AND state IN ('queued', 'picking', 'running')", person):
+        on = "SELECT 1 FROM round WHERE person_id = ? AND id != ? AND state IN ('queued', 'picking', 'running')"
+        if self._has(on, person, but):
             return "running"
         if self._has("SELECT 1 FROM find WHERE person_id = ? AND state = 'waiting'", person):
             return "waiting"

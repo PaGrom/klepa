@@ -141,7 +141,8 @@ READERS = {
     "host/intake.py": "the same",
     "daynotes.py": "compares: what a wish to forget takes from the notes",
     "rounds/box.py": "compares; what it shows is worded by rounds/own.py",
-    "rounds/own.py": "shows it to who said it; for another, and for what is kept, compares",
+    "rounds/own.py": "shows it to who said it; for another it compares",
+    "rounds/judged.py": "compares: what somebody keeps with a text they may see; it holds no word of either",
 }
 
 
