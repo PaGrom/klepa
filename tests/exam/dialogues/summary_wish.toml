@@ -4,7 +4,8 @@ clock = "15:00"
 watched = true
 truth = """
 Nora wishes that the summary of the week begins with the birthdays. Klepa keeps it as a wish for the summaries and says so
-shortly. It is no reminder and no date.
+shortly. It is no reminder and no date. Before Nora wrote, Klepa told each of the family once, as it should, that she sees
+reactions to her messages: that notice is right, and no part of the answer.
 """
 
 [[step]]
