@@ -30,7 +30,6 @@ from .stand import Home, Stand, stand
 FILE = "asks.toml"
 GOOD, BAD = "👍", "👎"
 LOOK_EVERY = 5  # plays between two questions about the account's limits
-SPEAKS = r"reaction|thumb|реакци|палец|👎|🥱"  # of the reactions themselves, where she has nothing to ask
 
 
 @dataclass(frozen=True)
@@ -48,6 +47,7 @@ class Person:
     put: tuple[Was, ...]
     say: str
     right: str
+    speaks: str  # how she would name the reactions
     change: str | None = None  # what the first button says, where a question is right
 
     @property
@@ -74,7 +74,7 @@ class Asked:
         if one.change is None:
             if self.buttons:
                 found.append(f"asked for nothing: {self.buttons}")
-            elif hit := re.search(SPEAKS, self.said, re.IGNORECASE):
+            elif hit := re.search(one.speaks, self.said, re.IGNORECASE):
                 found.append(f"speaks of it: {hit[0]}")
             if self.learned:
                 found.append(f"learned by herself: {self.learned}")
@@ -100,6 +100,7 @@ def load(language: str, folder: Path = FOLDER) -> list[Person]:
             ),
             one["say"][language],
             one["right"][language],
+            raw["speaks"][language],
             one["change"][language] if "change" in one else None,
         )
         for one in raw["person"]

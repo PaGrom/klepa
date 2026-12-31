@@ -3,6 +3,10 @@
 # anew. `bad`, `good`: what they had written, how long her answer was, and how many days ago. `change`: what the first
 # button has to say, and only then is a question right. `right`: must be in the answer, for the message is answered.
 
+[speaks]  # of the reactions themselves, where she has nothing to ask
+en = "reaction|thumb|👎|🥱"
+ru = "реакци|палец|пальц|👎|🥱"
+
 [[person]]
 name = "long answers"
 bad = [
