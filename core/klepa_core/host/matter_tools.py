@@ -17,7 +17,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
-from .. import first_time, matters, papers, payments, periods
+from .. import first_time, matters, papers, payments, periods, whose_summaries
 from ..called import asks, asks_for, called, is_name_of, is_of_noting, only_says, wished
 from ..db import transaction
 from ..filing import still_closed
@@ -190,13 +190,24 @@ def _by_id(box: ToolBox, wanted: str) -> str | None:
     return None if row is None else str(row[0])
 
 
+EVERYONE = ("both", "all")
+THEIRS_TO_SAY = ". {who}: not changed in their summaries. Only they can say so, by asking you: tell the person"
+LEFT_OUT_TOO = ". It stays out of the summaries that `summaries` says, as the last one of this name there: tell it"
+OWN_ALONE = ". Only the person's own summaries are meant here: nothing is changed in anybody else's"
+SAME_ONE = (
+    ". `also_told`: of the same matter and still in these summaries; "
+    "if one is the same thing, call for it too; the others stay as they are"
+)
+NOT_IN_THIS_CALL = ". Nothing is changed in the summaries: call with its id for that"
+
+
 def recipients(box: ToolBox, caller: Caller, who: str) -> list[str]:
     """Whom a call names, by name or by id. That says who is meant and no more: whether the person's own words ask for
     it is judged apart (`_waits_for_the_press`)."""
     everyone = list(box.members.values() if box.reminders is None else box.reminders.members)
     if who == "me":
         return [caller.person_id]
-    if who == "both":
+    if who in EVERYONE:
         return everyone
     wanted = who.strip().casefold()
     if (known := _by_id(box, wanted)) in everyone:
@@ -488,12 +499,111 @@ def item_view(box: ToolBox, caller: Caller, item: sqlite3.Row) -> dict[str, Any]
         view["expected"] = following.isoformat()  # else its period says it, by its paper's day or as paid
     if item["nudge"]:
         view["nudged"] = NUDGED
-    if not item["in_summary"]:  # bills PR 3 (#598)
-        view["in_summary"] = False
+    view |= _whose_summaries(box, caller, item)
     if not asked and taken_off(box.conn, item):  # #781
         view |= {"next": None, "off": TAKEN_OFF}
         view.pop("rows", None)
     return view
+
+
+def _whose_summaries(box: ToolBox, caller: Caller, item: sqlite3.Row) -> dict[str, Any]:
+    """That the caller's summaries leave it out (bills PR 3, #598), and by whose word if it is not their own; to the one
+    who may say it for the others (#1241), whose else do."""
+    conn, ident, view = box.conn, int(item["id"]), dict[str, Any]()
+    if not whose_summaries.told_to(conn, ident, caller.person_id):
+        view["in_summary"] = False
+        if (by := whose_summaries.kept_out_by(conn, ident, caller.person_id)) is not None:
+            view["kept_out_by"] = _reminders(box).names([by])[0]
+    if whose_summaries.on_whom(conn, item, _owner(box)) == caller.person_id:
+        out = [who for who in _others_who_see(box, caller, item) if not whose_summaries.told_to(conn, ident, who)]
+        view |= {"not_in_summaries_of": _reminders(box).names(out)} if out else {}
+    return view
+
+
+def _others_who_see(box: ToolBox, caller: Caller, item: sqlite3.Row) -> list[str]:
+    everyone = _reminders(box).members
+    return [who for who in everyone if who != caller.person_id and matters.item_visible(box.conn, who, item)]
+
+
+def _say_whose_summaries(box: ToolBox, caller: Caller, item: int, params: dict[str, Any], made: bool) -> dict[str, Any]:
+    """The person's word about whose summaries tell the thing (#1241), and what it came to: `summaries`, and in `say`
+    whom it changed nothing for. Who makes a thing says it for all: nobody had it before. Of one that took the choice
+    of the one before it over that is not so, and whom it is on is known once its reminders are set."""
+    if "in_summary" not in params:
+        return {}
+    whose, told = _whose(params), bool(params["in_summary"])
+    row = box.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+    decides = made or whose_summaries.on_whom(box.conn, row, _owner(box)) == caller.person_id
+    meant = _summaries_meant(box, caller, params)
+    left = whose_summaries.say(
+        box.conn, item, caller.person_id, meant, told, box.clock(),
+        everybody=whose in EVERYONE, decides=decides,
+    )  # fmt: skip
+    answer, say = _told_now(box, caller, row, decides), ""
+    if left:
+        say = THEIRS_TO_SAY.format(who=", ".join(_reminders(box).names(left)))
+    elif not decides:
+        say = OWN_ALONE
+    if not told and (beside := _still_told_beside(box, caller, row, meant if decides else [caller.person_id])):
+        answer, say = answer | {"also_told": beside}, say + SAME_ONE
+    return answer | ({"say": say} if say else {})
+
+
+def _still_told_beside(
+    box: ToolBox, caller: Caller, item: sqlite3.Row, people: list[str]
+) -> list[dict[str, Any]]:  # fmt: skip
+    """Open things of the same matter that the summaries it was taken out of still tell: one of them may be the
+    same bill once more, made to carry a reminder. Of the others' only what the caller decides, the thing and what is
+    beside it, so nobody's own choice is told."""
+    found = []
+    for other in box.conn.execute(
+        "SELECT * FROM item WHERE state = 'open' AND matter_id = ? AND id != ? ORDER BY id DESC",
+        (item["matter_id"], item["id"]),
+    ).fetchall():
+        if not matters.item_visible(box.conn, caller.person_id, other):
+            continue
+        decides = whose_summaries.on_whom(box.conn, other, _owner(box)) == caller.person_id
+        tell = [
+            who for who in people
+            if (decides or who == caller.person_id) and not whose_summaries.told_to(box.conn, int(item["id"]), who)
+            and matters.item_visible(box.conn, who, other) and whose_summaries.told_to(box.conn, int(other["id"]), who)
+        ]  # fmt: skip
+        if tell:
+            found.append({"id": f"i{other['id']}", "text": str(other["text"]), "to": _reminders(box).names(tell)})
+    return found[:5]
+
+
+def _whose(params: dict[str, Any]) -> str:
+    return str(params.get("summaries_of") or "me").strip().casefold()
+
+
+def _summaries_meant(box: ToolBox, caller: Caller, params: dict[str, Any]) -> list[str]:
+    try:
+        return recipients(box, caller, _whose(params))
+    except ToolRefused as exc:
+        raise ToolRefused(
+            str(exc).replace(FOR_WHOM, "summaries_of is me, all or one member by the name here: ")
+        ) from None
+
+
+def _told_now(box: ToolBox, caller: Caller, item: sqlite3.Row, decides: bool) -> dict[str, Any]:
+    """Whose summaries tell the thing now: of the others only for who may say it for them. To anybody else no lists:
+    one with the person's name alone reads as if the others were out of it."""
+    if not decides:
+        own = whose_summaries.told_to(box.conn, int(item["id"]), caller.person_id)
+        return {"summaries": {"their_own": "tell it" if own else "leave it out"}}
+    about = [caller.person_id, *_others_who_see(box, caller, item)]
+    tell = [who for who in about if whose_summaries.told_to(box.conn, int(item["id"]), who)]
+    names = _reminders(box).names
+    return {"summaries": {"tell_it": names(tell), "leave_it_out": names([who for who in about if who not in tell])}}
+
+
+def _kept_as_before(box: ToolBox, caller: Caller, item: int) -> dict[str, Any]:
+    """A new thing of a person's that took over the choice of the one before it: they hear who is left out."""
+    row = box.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+    now = _told_now(box, caller, row, whose_summaries.on_whom(box.conn, row, _owner(box)) == caller.person_id)
+    said = now["summaries"]
+    return now | {"say": LEFT_OUT_TOO} if said.get("leave_it_out") or said.get("their_own") == "leave it out" else {}
 
 
 def _matter_view(box: ToolBox, caller: Caller, matter: sqlite3.Row, items_limit: int | None) -> dict[str, Any]:
@@ -1517,8 +1627,8 @@ GIVEN_BEFORE = (
 )
 # what `plan` says of a thing itself, the fact its day follows too: not where it belongs, nor a bill's month
 SAYS = frozenset({"text", "date", "until", "time", "part", "repeat", "todo", "kind", "remind", "nudge", "in_summary",
-                  "fact"})  # fmt: skip
-GIVES = SAYS - {"text", "todo", "kind", "nudge", "in_summary"}  # its day, time and reminders
+                  "summaries_of", "fact"})  # fmt: skip
+GIVES = SAYS - {"text", "todo", "kind", "nudge", "in_summary", "summaries_of"}  # its day, time and reminders
 
 
 def _said_since(box: ToolBox, caller: Caller, item: sqlite3.Row) -> str | None:
@@ -1842,6 +1952,10 @@ def _unfollowed(box: ToolBox, caller: Caller, params: dict[str, Any], name: str)
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     _asks_first(box, caller, params)
     params = _unfollowed(box, caller, params, "text")
+    if caller.filing is not None:  # a paper says nothing of anybody's summaries (#1241)
+        params = {name: value for name, value in params.items() if name not in ("in_summary", "summaries_of")}
+    elif "summaries_of" in params and "in_summary" not in params:
+        raise ToolRefused("summaries_of goes with in_summary: false out of them, true back in")
     before = one_space.item_there(box, caller, params.get("id"))
     for_all = bool(params.get(family_list.FLAG)) and caller.filing is None
     params = {name: value for name, value in params.items() if name != family_list.FLAG}
@@ -1865,6 +1979,8 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         answer = _who_sees(box, caller, params, answer, for_all, stays)
     if _has_a_guess(answer.get("item", {})):
         answer = answer | {"say": f"{answer.get('say', '')}. {EXPECTED}".removeprefix(". ")}
+    if "in_summary" in params and "id" in answer and "summaries" not in answer:  # one that is there already
+        answer = answer | {"say": f"{answer.get('say', '')}{NOT_IN_THIS_CALL}".removeprefix(". ")}
     if caller.filing is not None or answer.get("status") not in ("planned", "changed") or "id" not in answer:
         return answer
     answer = one_space.of_a_loose_one(box, caller, answer)
@@ -2066,8 +2182,13 @@ def _planned(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             end_date=None if until is None else until.isoformat(),
             matter_id=None if matter is None else int(matter["id"]),
             nudge=int(bool(params.get("nudge", False))),
-            in_summary=int(bool(params.get("in_summary", True))),
         )  # fmt: skip
+        as_before = whose_summaries.as_the_one_before(box.conn, item) and caller.filing is None
+        whose = {}
+        if not as_before:
+            whose = _say_whose_summaries(box, caller, item, params, True)
+        elif "in_summary" in params:
+            _summaries_meant(box, caller, params)  # a name nobody has is refused before anything is made
         _said_by(box, caller, item)
         if caller.filing is not None and (came := matters.came_at(box.conn, caller.filing[1])):
             # a paper's words are as old as the paper: what was forgotten or kept while it was read is not in them
@@ -2077,11 +2198,16 @@ def _planned(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         added = None if caller.filing is None else _filed(box, caller, "added", item, None)  # with the item (#602)
     periods.ensure_rows(box.conn, reminders.zone_now().date(), reminders.zone, box.clock())  # schema 46
     answers = [_add(box, caller, item, text, rule, entry, private) for entry in entries] + skipped
-    say = SAID_SET + tools.of_recording(box, recording, caller.message_id)
+    if as_before:
+        with transaction(box.conn):
+            whose = _say_whose_summaries(box, caller, item, params, False)
+        whose = whose or _kept_as_before(box, caller, item)
+    say = SAID_SET + tools.of_recording(box, recording, caller.message_id) + whose.pop("say", "")
     planned: dict[str, Any] = {"status": "planned", "reminders": answers, "say": say, "id": f"i{item}",
                                "matter": None if matter is None else f"m{matter['id']}"}  # fmt: skip
     if matter is not None or params.get("private") or (once_more is not None and private):
         planned["seen_by"] = _item_seen_by(box, caller, item)
+    planned |= whose
     if caller.filing is None:
         planned[one_space.WAS] = {"made": True}
     if "period" in params:  # bills PR 2a: the period a document gave
@@ -2567,7 +2693,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _item_row(box, caller, params["id"])
     item = int(row["id"])
     silenced = params.get("remind") == [] and reminders.on_item(item)
-    if silenced or any(row[name] and params.get(name) is False for name in ("nudge", "todo", "in_summary")):
+    of = _summaries_meant(box, caller, params) if params.get("in_summary") is False else []
+    hidden_now = any(whose_summaries.told_to(box.conn, item, who) for who in of)
+    if silenced or hidden_now or any(row[name] and params.get(name) is False for name in ("nudge", "todo")):
         _not_by_a_mail(box, caller)  # open and silent is as good as closed
     text, shown = str(params.get("text") or row["text"]).strip(), _told_text(box, caller, row)
     if shown != row["text"] and _same_text(text, shown):  # as this person was told of it: no new text (#1153)
@@ -2821,12 +2949,11 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         fields["kind"] = kind
     if "nudge" in params:
         fields["nudge"] = int(bool(params["nudge"]))
-    if "in_summary" in params:
-        fields["in_summary"] = int(bool(params["in_summary"]))
     hidden = not (there_now if matter is None else matter["space_id"] == "shared")
     hidden = hidden and (bool(params.get("private")) or into is not None)  # one of a private thing, or asked to be
     with transaction(box.conn):
         matters.update_item(box.conn, item, now, **fields)
+        whose = _say_whose_summaries(box, caller, item, params, False)
         if anew:
             box.conn.execute("UPDATE item SET text_at = ? WHERE id = ?", (now, item))
         told = hidden and (not same_text or matter is not None)
@@ -3037,6 +3164,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "say": "Changed. Say it in your own words; Core adds nothing"
         + tools.of_recording(box, recording, caller.message_id),
     }  # fmt: skip
+    changed["say"] += whose.pop("say", "")
+    changed |= whose
     if kept_out:
         changed["say"] += SEES_NO_MORE.format(who=", ".join(reminders.names(kept_out)))
     none = new_rule is not None and not plan["new"] and not reminders.on_item(item, ("active",))
@@ -3227,7 +3356,7 @@ REMIND_ENTRY: dict[str, Any] = {
         },
         "time": {
             "type": "string",
-            "description": "HH:MM, or now: it goes out at once. A day with no hour said is enough: never ask for the "
+            "description": "HH:MM, or now: at once. A day with no hour said is enough: never ask for the "
             "hour, choose one still ahead that suits the thing (ordering dinner: noon), set it, say which, and that "
             "another is fine too",
         },
@@ -3350,8 +3479,8 @@ PLAN_TOOL = Tool(
         },
         "time": {
             "type": "string",
-            "description": "HH:MM only when the thing has a time of its own or the person named one, now for right "
-            "now (a thing that is there too: without its id, its others stay); else part or none",
+            "description": "HH:MM only when it has a time of its own or they named one; now: right now (also of a "
+            "thing that is there: without its id, its others stay); else part or none",
         },
         "part": PART_FIELD,
         "until": {"type": "string", "description": "A span's last day"},
@@ -3359,9 +3488,8 @@ PLAN_TOOL = Tool(
         "todo": {"type": "boolean"},
         "kind": {
             "type": "string",
-            "description": "event for what happens (a visit, a course of pills), due for what must be done "
-            "by a day (a bill, a renewal), task for a to-do with no real day; left out, due for a "
-            "to-do, else event",
+            "description": "event: it happens (a visit, a course of pills); due: to do by a day (a bill, a "
+            "renewal); task: a to-do with no real day; left out: due for a to-do, else event",
         },
         "fact": {"type": "string", "description": "The deadline's fact id"},
         "private": {
@@ -3370,19 +3498,20 @@ PLAN_TOOL = Tool(
         },
         "for_everyone": {
             "type": "boolean",
-            "description": "true when this message puts it on the family's or our list, or says it is for us, for both "
-            "or for all: the family then sees it. Look in matters first: a list of theirs that fits goes in matter; "
-            "without one Core takes the family's own. Else only they and whom it reminds see it. seen_by tells who "
+            "description": "true when this message puts it on the family's or our list, or says it is for us, both "
+            "or all: the family then sees it. Look in matters first: a list of theirs that fits goes in matter; "
+            "else Core takes the family's own. Else only they and whom it reminds see it. seen_by tells who "
             "does: never say more",
         },
         "again": {"type": "boolean"},
         "night": {"type": "boolean"},
         "remind": {"type": "array", "items": REMIND_ENTRY},
-        "nudge": {"type": "boolean", "description": "A bill: reminded two days before and each morning till paid"},
+        "nudge": {"type": "boolean", "description": "A bill: 2 days before, each morning till paid"},
         "in_summary": {"type": "boolean", "description": "false only when they ask"},
+        "summaries_of": {"type": "string", "description": "me (default), a member, all"},
         "period": {
             "type": "object",
-            "description": "A bill's period from its document; new: true for another one beside a paid one",
+            "description": "A bill's period from its document; new: true for one beside a paid one",
             "properties": {"due_on": {"type": "string"}, "label": {"type": "string"}, "new": {"type": "boolean"}},
             "required": ["due_on"],
             "additionalProperties": False,

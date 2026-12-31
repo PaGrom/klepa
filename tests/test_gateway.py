@@ -12,7 +12,7 @@ from aiohttp import web
 from helpers import free_port
 from klepa_core.host import gateway as gw
 from klepa_core.host import runtime as rt
-from klepa_core.host.reference import HostLayout
+from klepa_core.host.reference import BRAVE_KEY_PROVIDER, HostLayout
 from klepa_core.host.supervisor import GatewayUnknown
 from klepa_core.instance import GENERIC_COMMAND
 
@@ -249,6 +249,27 @@ async def test_a_core_whose_tools_changed_restarts_the_gateway(setup):
     tools[0] = b'[{"name": "remind", "inputSchema": {}}]'  # a new Core with a tool changed
     assert await gateway.start() is None
     assert launchd.verbs() == ["bootstrap", "bootout", "bootstrap"]
+
+
+async def test_another_search_key_restarts_the_gateway_only_while_search_is_on(setup, tmp_path):
+    """#1238: the gateway reads the key once, so a new one would wait for the next start of its own."""
+    runtime, layout, reference = setup
+    key = tmp_path / "brave.key"
+    key.write_text("one")
+    provider = {"source": "file", "path": str(key), "mode": "singleValue"}
+    on = (runtime, layout, reference | {f"secrets.providers.{BRAVE_KEY_PROVIDER}": provider})
+    launchd = FakeLaunchd()
+    for _ in range(2):
+        assert await control(on, launchd).start() is None
+    assert launchd.verbs() == ["bootstrap"]
+    key.write_text("two")
+    assert await control(on, launchd).start() is None
+    assert launchd.verbs() == ["bootstrap", "bootout", "bootstrap"]
+    assert await control(setup, launchd).start() is None  # search is off
+    key.write_text("three")
+    count = len(launchd.verbs())
+    assert await control(setup, launchd).start() is None
+    assert len(launchd.verbs()) == count
 
 
 def test_the_gateways_digest_holds_cores_own_tools(setup):

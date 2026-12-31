@@ -52,7 +52,7 @@ The owner turns these on, for each person apart:
 |---|---|
 | **Mail** | She searches and reads your mailbox when you ask: "has the ticket come?" She can keep a paper out of it. She only reads, and never sends or deletes. Most mailboxes work with an app password, Gmail, Yandex and iCloud among them; Outlook, Proton and a Gmail of a work or school do not. |
 | **Links** | Send a link, and she looks at the page and says what is behind it. |
-| **Web search** | Opening hours, prices, news. It needs a key of your own from Brave Search. |
+| **Web search** | Opening hours, prices, news. It needs a key of your own from Brave Search, which you can send her in the service chat. |
 | **Weather** | The forecast for a place you name. |
 | **Notes of the day** | She keeps up to four of your own sentences of each day, so that she still knows them later. Tell the person when you turn this on: she does so herself only if you [set it](docs/configuration.md#reader). |
 
@@ -75,7 +75,7 @@ Reading files and voice messages is a step of the setup. Skip it, and she keeps 
 |---|---|
 | **Telegram** | All that you and Klepa write and send each other, as with any bot. Chats with bots are not end-to-end encrypted. |
 | **Your model's company** (Anthropic or OpenAI) | Your messages, the text of voice messages, and the papers she reads: their text, and photos and scans as pictures. Also what she remembers, where an answer needs it, and your first names. Your Telegram ids and usernames, and your last names as Telegram has them, are taken out of every text before it goes. A surname Telegram does not know, and all else, goes as it stands, and a photo goes whole. How long the company keeps it, and whether it learns from it, is set in your account there, not in Klepa. |
-| **Your mail service, Brave, a linked page's site, the weather service** | Only if you turned them on: what is asked, and your home's internet address. What comes back goes to the model's company too. To link a mailbox you send its app password in the chat: Klepa takes it out of the chat and no model sees it, but it passes through Telegram. For a mailbox she does not know yet, she asks Cloudflare and Mozilla about the part after the @ to find its server. |
+| **Your mail service, Brave, a linked page's site, the weather service** | Only if you turned them on: what is asked, and your home's internet address. What comes back goes to the model's company too. To link a mailbox you send its app password in the chat: Klepa takes it out of the chat and no model sees it, but it passes through Telegram. So it is with Brave's key, unless you enter it on the Mac. For a mailbox she does not know yet, she asks Cloudflare and Mozilla about the part after the @ to find its server. |
 | **GitHub** | Once a day Klepa asks whether there is a new version. Nothing about you is sent. Installing and upgrading also download programs, from GitHub, PyPI, Node, npm, Homebrew and Hugging Face. |
 
 So do not send her what the company behind your model must never see.
@@ -122,7 +122,7 @@ To look before you run it: download `install.sh` and `klepa-<version>.tar.gz` fr
 
 After that:
 
-- **A new version:** Klepa tells the owner, and one press installs it. [Upgrading](docs/upgrading.md)
+- **A new version:** Klepa tells the owner, one press installs it, and she says in her own words what is new. [Upgrading](docs/upgrading.md)
 - **Bringing her back from a copy:** [Restoring](docs/restoring.md)
 - **All settings and commands:** [Configuration](docs/configuration.md)
 - **A second Klepa on the same Mac,** to try things: another `--instance` name. **Every step by hand:** [Manual install](docs/manual-install.md)

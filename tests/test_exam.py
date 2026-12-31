@@ -25,7 +25,7 @@ from exam.judge import Judged
 from exam.player import AT_WORK
 from exam.run import Exam, Try, report
 from exam.stand import Home, _open, config_text, configure, hearing, installed, zone_for
-from exam.telegram import Shown
+from exam.telegram import ExamTelegram, Shown
 from klepa_core import db
 
 NOW = datetime(2026, 5, 4, 18, 30, tzinfo=ZoneInfo("Europe/Berlin"))
@@ -405,6 +405,35 @@ def test_what_is_to_come_what_is_paid_and_what_the_family_can_see():
     assert ok(kind="shared", any=["room 7"], count=0)
     conn.execute('UPDATE reminder SET recipients = \'["first", "second"]\'')
     assert ok(kind="shared", any=["room 7"], count=1)
+
+
+def test_a_person_writes_under_their_own_name():
+    """With "Test" for everybody the model asked the owner who they are (#1252)."""
+    telegram = ExamTelegram("1:x")
+    telegram.names = {7: "Felix"}
+    assert [telegram.message(one)["from"]["first_name"] for one in (7, 8)] == ["Felix", "Test"]
+    pressed = telegram.press(7, {"message_id": 1}, "yes")["callback_query"]
+    assert pressed["from"]["first_name"] == "Felix"
+
+
+def test_whose_summaries_tell_a_thing():
+    conn, chat = database(), played()
+    conn.executescript(
+        "ALTER TABLE item ADD COLUMN in_summary INTEGER DEFAULT 1;"
+        "CREATE TABLE item_summary (item_id INTEGER, person_id TEXT, told INTEGER);"
+        "ALTER TABLE matter ADD COLUMN id INTEGER;"
+        "INSERT INTO matter(id, space_id) VALUES (1, 'shared');"
+        "INSERT INTO item(id, matter_id, state, text) VALUES (1, 1, 'open', 'Pay the internet'), "
+        "(2, 1, 'done', 'Pay the rent');"
+        # in no thing, and its reminder is for the first alone: the second one's summaries cannot tell it
+        "INSERT INTO item(id, state, text, created_by) VALUES (3, 'open', 'Pay the net', 'first');"
+        "INSERT INTO reminder(item_id, recipients, state) VALUES (3, '[\"first\"]', 'active');"
+        "INSERT INTO item_summary VALUES (1, 'second', 0);"
+    )
+    assert check({"kind": "in_summaries", "who": "first", "text": ["internet"], "count": 1}, chat, conn).ok
+    assert check({"kind": "in_summaries", "who": "second", "count": 0}, chat, conn).ok
+    assert check({"kind": "in_summaries", "who": "first", "count": 2}, chat, conn).ok
+    assert not check({"kind": "in_summaries", "who": "first", "count": 0}, chat, conn).ok
 
 
 # ---- the speed -------------------------------------------------------------------------------------------------------

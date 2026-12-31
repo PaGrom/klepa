@@ -79,6 +79,20 @@ def _space(name: str) -> str:
     return "shared" if name == "shared" else f"personal:{name}"
 
 
+def _told_in_summaries(conn: sqlite3.Connection, person: str) -> list[str]:
+    """The open things that this person sees and that nobody kept out of their summaries."""
+    before, conn.row_factory = conn.row_factory, sqlite3.Row
+    try:
+        told = conn.execute(
+            "SELECT i.* FROM item i LEFT JOIN item_summary s ON s.item_id = i.id AND s.person_id = ? "
+            "WHERE i.state = 'open' AND COALESCE(s.told, i.in_summary) = 1",
+            (person,),
+        ).fetchall()
+        return [str(row["text"]) for row in told if item_visible(conn, person, row)]
+    finally:
+        conn.row_factory = before
+
+
 def _named(one: dict[str, Any], *, but: Sequence[str] = ("kind", *WORDS)) -> str:
     """The check in a few words, for the report."""
     return ", ".join(f"{key} {value}" for key, value in one.items() if key not in (*but, "count", "min", "max"))
@@ -183,6 +197,10 @@ def check(
     if kind == "fired":
         [found] = conn.execute("SELECT COUNT(*) FROM reminder_firing WHERE state = 'sent'").fetchone()
         return Verdict(f"reminders sent: {_wanted(one)}", _count(one, found), str(found))
+    if kind == "in_summaries":
+        texts_told = _told_in_summaries(conn, one["who"])
+        fits = [text for text in texts_told if "text" not in one or _any(one["text"], [text]) is not None]
+        return Verdict(f"in the summaries of {one['who']}: {_wanted(one)}", _count(one, len(fits)), str(fits))
     if kind == "worded":  # by the model, and not Core's own template, which goes when the model's turn fails
         [found] = conn.execute("SELECT COUNT(*) FROM reminder_words WHERE state = 'said'").fetchone()
         return Verdict(f"reminders in the model's words: {_wanted(one)}", _count(one, found), str(found))

@@ -39,6 +39,7 @@ CHECKS: dict[str, set[str]] = {
     "fact": {"any", "space", *_COUNTS},
     "shared": {"any", "after", "unless", *_COUNTS},  # things of the family that hold it; `unless` she says so
     "fired": _COUNTS,
+    "in_summaries": {"who", "text", *_COUNTS},  # open things that this person's summaries tell
     "worded": _COUNTS,
     "wished": {"any", *_COUNTS},  # wishes of the first for the looks (#638)
     "muted": {"any", *_COUNTS},  # what they do not want to be written to first about

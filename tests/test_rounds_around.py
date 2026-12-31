@@ -231,6 +231,17 @@ def test_what_is_done_or_kept_out_of_the_summary_does_not_come_back_as_a_date(ho
     assert home.papers() == []
 
 
+def test_a_day_kept_out_of_one_members_summaries_comes_back_in_none_of_theirs(home):
+    """#1241: as the plan of it, so its day in the paper."""
+    home.paper("letter")
+    key = home.day("letter", "2026-12-30", "The form must be handed in by 2026-12-30")
+    thing = home.matter("School form", "letter")
+    made = home.plan("hand in the form", "2026-12-30", kind="due", source="document", said=False, fact=(key, 1),
+                     matter=thing)  # fmt: skip
+    home.conn.execute("INSERT INTO item_summary VALUES (?, 'member', 0, 'owner', 1)", (made,))
+    assert home.papers("member") == []
+
+
 def test_a_birthday_they_keep_out_of_the_summary_does_not_come_back(home):
     home.plan("Olga's birthday", "2026-12-30", in_summary=0, fact=(birthday(home, "Olga", "1987-12-30"), 1))
     assert home.part("Birthdays") == []
