@@ -347,6 +347,7 @@ class HostSettings:
     search_agents: tuple[str, ...] = ()
     brave_key_path: Path | None = None
     rounds: bool = False  # #638: Klepa looks around by herself, on an agent of its own
+    reactions: bool = False  # #1255: OpenClaw notes what a member's reaction was put on
 
 
 def placeless_zone(zone: str, now: datetime | None = None) -> str:
@@ -402,6 +403,7 @@ def settings_of(cfg: Config, *, indexes: Mapping[str, int] | None = None) -> Hos
         search_agents=tuple(standins.agent_id(indexes[person]) for person in cfg.searchers if person in indexes),
         brave_key_path=cfg.brave_key_path,
         rounds=True,
+        reactions=cfg.host.reactions,
     )
 
 
@@ -588,6 +590,8 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
     }
     values |= _memory(settings)
     values |= _web_search(settings)
+    if settings.reactions:  # "own" knows OpenClaw's sends alone, not Core's reminders and finds; no "requireTopic"
+        values["channels.telegram.reactionNotifications"] = "all"  # beside it: it would drop those of the chat itself
     if settings.rounds:
         _add_rounds(values, layout, search=bool(settings.search_agents))
     if settings.search_agents:

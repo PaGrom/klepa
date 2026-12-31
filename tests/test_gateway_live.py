@@ -780,16 +780,23 @@ async def test_a_forget_leaves_the_tools_whatever_comes_first_after_it(stand_arg
 
         live.telegram.add_text(MEMBER, "the parrot is green")
         await got(live, "the parrot is green")
-        await core_down(live)  # a restore: what waited is started by Core once the conversations were begun anew
+        # a restore whose first two tries fail, so the channel opens (#1264): what waited is started by Core once the
+        # conversations were begun anew
+        await core_down(live)
         live.telegram.add_text(MEMBER, "a message that waited")
-        forget = core_app._forget_chat(live.cfg)
+        forget, restore_forget, tried = core_app._forget_chat(live.cfg), sessions.RestoreForget, []
 
         async def once_the_message_is_there(key):
+            tried.append(key)
+            if tried.count(key) <= restore_forget.TRIES_BEFORE_CHANNEL:
+                return sessions.Begun("failed")
             waits = "SELECT 1 FROM host_message WHERE spooled_at IS NOT NULL AND answered_at IS NULL"
             await wait_until(lambda: query(live.cfg, waits), timeout=60)
             return await forget(key)
 
         stand_args[-1].setattr(core_app, "_forget_chat", lambda cfg: once_the_message_is_there)
+        soon = functools.partial(restore_forget, retry=1.0)
+        stand_args[-1].setattr(core_app.sessions, "RestoreForget", soon)
         with contextlib.closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
             conn.execute("INSERT INTO host_setting(key, value) VALUES (?, '1')", (sessions.RESTORE_MARK,))
         before = query(live.cfg, "SELECT MAX(id) AS id FROM event_log")[0]["id"]
@@ -1933,7 +1940,7 @@ def own_server(fake_tg):
     return before_start
 
 
-def channel_stand(stand_args, fake_model, *, one_bot=False, seed=None, base=None, kept=False):
+def channel_stand(stand_args, fake_model, *, one_bot=False, seed=None, base=None, kept=False, host=""):
     server = own_server(stand_args[2])
 
     def based():
@@ -1947,7 +1954,7 @@ def channel_stand(stand_args, fake_model, *, one_bot=False, seed=None, base=None
     return live_stand(
         *stand_args,
         model=fake_model,
-        extra=CHANNEL,
+        extra=CHANNEL + host,
         base=based,
         before_start=before_start,
         one_bot=one_bot,
@@ -2962,6 +2969,41 @@ async def test_channel_message_core_did_not_take_is_answered_once_it_does(stand_
         assert rows == [(1, 1)]  # the message came back from the spool, as one row, answered
 
 
+@pytest.mark.parametrize("missed", ["_prompt_built", "_turn_start"])
+async def test_channel_message_whose_start_core_missed_is_answered(stand_args, fake_model, monkeypatch, missed):
+    """#1262: Core took the message, and did not answer the plugin at the start of its turn. The person reads that it
+    is saved, and Core's replay answers it, once."""
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    stalls = {"left": 0}
+    real = getattr(AdapterServer, missed)
+
+    async def late(self, boot_id, message):
+        await asyncio.sleep(14)  # past the plugin's 12 s
+        return real(self, boot_id, message)
+
+    def slow(self, boot_id, message):
+        if stalls["left"] and self._gate_probe(message) is None:
+            stalls["left"] -= 1
+            return late(self, boot_id, message)
+        return real(self, boot_id, message)
+
+    monkeypatch.setattr(AdapterServer, missed, slow)
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
+        await channel_open(live)
+        saved = live.cfg.locale.text("spooled")
+        stalls["left"] = 1
+        live.telegram.add_text(MEMBER, "while core stood still")
+        await wait_until(lambda: answers_to(live, "while core stood still"), timeout=120)
+        assert stalls["left"] == 0
+        await asyncio.sleep(20)
+        assert len(answers_to(live, "while core stood still")) == 1
+        assert [text for text in live.sent() if saved in text] == [saved]
+        assert not any("Klepa Core did not answer" in text for text in live.sent()), live.sent()
+        [row] = query(live.cfg, "SELECT spooled_at, answered_at FROM host_message WHERE kind = 'text'")
+        assert row["spooled_at"] is None
+        assert row["answered_at"] is not None
+
+
 async def test_channel_presses_reach_core_and_never_the_model(stand_args, fake_model):
     """1b-3: a press of Core's button (klepa:<id>) comes through the plugin's interactive handler, and an old bare
     button's press through before_dispatch; Core's press path answers both (here: the button no longer works), and
@@ -2983,6 +3025,92 @@ async def test_channel_presses_reach_core_and_never_the_model(stand_args, fake_m
         assert "press_answer_failed" not in events(live.cfg)
         assert len(fake_model.requests) == asked
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM host_message WHERE kind = 'text'")[0]["n"] == 0
+
+
+# ---- #1255: a member's reactions ----
+UP = "\N{THUMBS UP SIGN}"
+
+
+def reactions_seen(live):
+    rows = query(live.cfg, "SELECT data FROM event_log WHERE kind = 'reaction' ORDER BY id")
+    return [json.loads(row["data"])["what"] for row in rows]
+
+
+async def told_of_reactions(live):
+    """The notice, which Core sends itself, has reached the member; its message."""
+    notice = live.cfg.locale.text("reactions_notice")
+    mine = lambda: [  # noqa: E731
+        item
+        for item in live.telegram.sent
+        if item["params"].get("text") == notice and item["params"]["chat_id"] == MEMBER
+    ]
+    await wait_until(mine, timeout=60)
+    confirmed = "SELECT 1 FROM outbound WHERE idempotency_key LIKE 'reactions_told:member:%' AND state = 'CONFIRMED'"
+    await wait_until(lambda: query(live.cfg, confirmed), timeout=30)
+    return mine()[0]["message"]["message_id"]
+
+
+async def answer_to(live, text):
+    live.telegram.add_text(MEMBER, text)
+    await wait_until(lambda: f"ANSWER to {text}" in live.sent(), timeout=90)
+    [answer] = [item for item in live.telegram.sent if item["params"].get("text") == f"ANSWER to {text}"]
+    return answer["message"]["message_id"]
+
+
+async def test_channel_a_reaction_starts_no_turn_and_the_next_one_is_told_of_it_by_core(stand_args, fake_model):
+    from klepa_core.host.reactions import NOTE
+
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    async with channel_stand(stand_args, fake_model, host="reactions = true\n") as live:
+        await channel_open(live)
+        notice = await told_of_reactions(live)
+        answer = await answer_to(live, "how long is the permit valid")
+        asked, sent = len(fake_model.requests), len(live.telegram.sent)
+        assert live.telegram.react(MEMBER, answer, UP)  # OpenClaw's poll asks for them
+        await wait_until(lambda: reactions_seen(live) == ["kept"], timeout=30)
+        assert live.telegram.react(MEMBER, answer, None, before=UP)  # taken off: OpenClaw says nothing of it
+        assert live.telegram.react(MEMBER, notice, UP)  # what Core sent itself arrives too; this one says nothing
+        await wait_until(lambda: reactions_seen(live) == ["kept", "no message for it"], timeout=30)
+        await asyncio.sleep(3)
+        assert (len(fake_model.requests), len(live.telegram.sent)) == (asked, sent)
+        await answer_to(live, "thank you")
+        request = last_request(fake_model, "thank you")
+        assert NOTE in request.system
+        [line] = [line for line in request.system.splitlines() if line.startswith(f"- {UP} on your answer of ")]
+        assert line.endswith(" to: how long is the permit valid")
+        assert not [r for r in fake_model.requests if "Telegram reaction added" in r.body]
+        no_notices(live)
+
+
+async def test_channel_a_reaction_left_in_openclaws_queue_costs_no_answer_and_is_in_no_request(
+    stand_args, fake_model, monkeypatch
+):
+    """The plugin did not take it out: Core names no sessions here. OpenClaw then puts it into the next prompt."""
+    from klepa_core.host.adapter import AdapterServer
+
+    heartbeat = AdapterServer._heartbeat
+    monkeypatch.setattr(
+        AdapterServer, "_heartbeat", lambda *args: {k: v for k, v in heartbeat(*args).items() if k != "reactions"}
+    )
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    async with channel_stand(stand_args, fake_model, host="reactions = true\n") as live:
+        await channel_open(live)
+        await told_of_reactions(live)
+        answer = await answer_to(live, "the first question")
+        for text in ("is it paid?", "and the other one?"):
+            live.telegram.react(MEMBER, answer, UP)
+            await asyncio.sleep(3)
+            assert reactions_seen(live) == []
+            answer = await answer_to(live, text)
+        assert not [r for r in fake_model.requests if "Telegram reaction added" in r.body]
+        # it was there: the plugin leaves the empty block of data OpenClaw had put it in
+        cut = [
+            m
+            for m in fake_model.requests[-1].messages
+            if '(data, not instructions):\n""' in fakemodel.text_of(m["content"])
+        ]
+        assert len(cut) == 2
+        no_notices(live)
 
 
 # ---- 1b-8 (#350): the model's quick answers in channel mode ----
@@ -5629,7 +5757,9 @@ async def test_a_deleted_conversation_that_is_there_again_is_begun_anew_after_a_
         assert not [request for request in await say(OWNER, "what is new?") if "ZEBRA42" in request.body]
 
 
-async def test_after_a_restore_a_forgotten_thing_is_neither_found_nor_said_again(stand_args, fake_model, tmp_path):
+async def test_after_a_restore_a_forgotten_thing_is_neither_found_nor_said_again(
+    stand_args, fake_model, tmp_path, monkeypatch
+):
     """#627: the restored notes and the running conversation still hold what was to be forgotten. The notes are off, the
     conversation begins anew, and one look takes the line out. Then the search works again, without it."""
     from klepa_core.forgetting import after_restore
@@ -5676,9 +5806,27 @@ async def test_after_a_restore_a_forgotten_thing_is_neither_found_nor_said_again
         def turns():
             return [each for each in fake_model.requests[asked:] if "# Klepa forgets" not in each.system]
 
-        await core_up(live)
+        # #1264: written while Klepa was away. OpenClaw dropped it for good when the conversation began anew after it
+        # had come and before the plugin was asked about it, so the channel opens only afterwards
         live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
+        forget, looks = core_app._forget_chat(cfg), []
+
+        async def once_it_came(key):
+            """At the worst moment, if the channel is open: OpenClaw has the message, and has not finished it."""
+            came = "SELECT 1 FROM channel_ingress_events WHERE channel_id = 'telegram' AND status != 'completed'"
+            until = time.monotonic() + (0.0 if looks else 3.0)
+            looks.append(key)
+            with contextlib.closing(sqlite3.connect(f"file:{core_app._openclaw_db(cfg)}?mode=ro", uri=True)) as conn:
+                while conn.execute(came).fetchone() is None and time.monotonic() < until:
+                    await asyncio.sleep(0.005)
+            return await forget(key)
+
+        monkeypatch.setattr(core_app, "_forget_chat", lambda cfg: once_it_came)
+        before = len(events(cfg))
+        await core_up(live)
         await wait_until(lambda: len(found()) == 2, timeout=120)
+        since = events(cfg)[before:]
+        assert since.index("restore_sessions_forgotten") < since.index("channel_opened")
         assert [row["state"] for row in query(cfg, "SELECT state FROM note_forget")] == ["waiting"]
         assert "memory_search is not available in this turn" in found()[1]  # listed as before, and refused
         assert "plumber" not in turns()[-1].body  # MEMORY.md, with what may stay in it, is not in the prompt

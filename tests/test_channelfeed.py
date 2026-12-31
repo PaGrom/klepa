@@ -10,11 +10,12 @@ PLUGIN = Path(__file__).parents[1] / "core" / "klepa_core" / "host" / "openclaw"
 
 
 def plugin_keys(block_start: str) -> set[str]:
-    """The keys the plugin writes in a block of index.ts that starts with `block_start`, up to its closing `});`."""
+    """The keys the plugin writes in the block of index.ts from `block_start` to the line that closes it."""
     source = PLUGIN.read_text()
     start = source.index(block_start)
-    block = source[start : source.index("});", start)]
-    return set(re.findall(r"^\s*([a-z_]+):", block, flags=re.MULTILINE))
+    end = re.compile(r"^\s*\}\)?;$", flags=re.MULTILINE).search(source, start)
+    assert end is not None
+    return set(re.findall(r"^\s*([a-z_]+):", source[start : end.start()], flags=re.MULTILINE))
 
 
 async def test_a_text_update_becomes_the_plugins_dispatch_facts(fake_tg):

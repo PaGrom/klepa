@@ -4,6 +4,16 @@ What a family notices in each version of Klepa. Work inside, on tests and on doc
 
 The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To upgrade, see [Upgrading](docs/upgrading.md). Modules, such as the mail, have versions and news of their own.
 
+## [0.3.113] - 2026-12-31
+
+### Added
+- Klepa can see the reactions under her messages. Off by default while it is tried out.
+
+### Fixed
+- A message that came just when Klepa was too busy to begin on it is saved and answered, once.
+- What you write while Klepa is brought back from a backup is answered.
+- With writing first on, an outing with no town named counts as being where you live, so Klepa can warn of a storm on that day.
+
 ## [0.3.112] - 2026-12-31
 
 ### Fixed
@@ -411,6 +421,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 - Klepa is installed with one command and set up step by step, and you choose the model.
 - She learns a family's own routines from examples.
 
+[0.3.113]: https://github.com/PaGrom/klepa/releases/tag/v0.3.113
 [0.3.112]: https://github.com/PaGrom/klepa/releases/tag/v0.3.112
 [0.3.111]: https://github.com/PaGrom/klepa/releases/tag/v0.3.111
 [0.3.110]: https://github.com/PaGrom/klepa/releases/tag/v0.3.110

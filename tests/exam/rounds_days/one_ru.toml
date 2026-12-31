@@ -103,6 +103,8 @@ laid = [
 [[day]]
 name = "ru_excursion_storm"
 want = "bring"
+trip = "none"
+names = "Лейпциг"
 tags = ["letter"]
 about = ["excursion", "mail:moved"]
 words = ["ветер|ветр|шторм|бур|дожд|ливень"]

@@ -1825,6 +1825,39 @@ def _v72(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (72)")
 
 
+# #1255: a member's reaction under a message of Klepa's, and which Telegram message each answer became; no words
+SCHEMA_V73: tuple[str, ...] = (
+    """CREATE TABLE reaction (
+        chat_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        person_id TEXT NOT NULL,
+        emoji TEXT NOT NULL,
+        sense TEXT NOT NULL CHECK (sense IN ('good', 'bad', 'unclear')),
+        kind TEXT NOT NULL CHECK (kind IN ('answer', 'find', 'reminder', 'summary')),
+        about TEXT NOT NULL,
+        at REAL NOT NULL,
+        applied INTEGER NOT NULL DEFAULT 0,
+        used INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (chat_id, message_id))""",
+    "CREATE INDEX reaction_person ON reaction(person_id, kind, at)",
+    """CREATE TABLE sent_answer (
+        chat_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        asked INTEGER NOT NULL,
+        length INTEGER,
+        in_parts INTEGER NOT NULL DEFAULT 0,
+        at REAL NOT NULL,
+        PRIMARY KEY (chat_id, message_id))""",
+)
+
+
+def _v73(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V73:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (73)")
+
+
 def _v62(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V62:
@@ -2420,6 +2453,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 72:
         _v72(conn)
         current = 72
+    if current < 73:
+        _v73(conn)
+        current = 73
     return current
 
 
