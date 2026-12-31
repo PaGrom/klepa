@@ -1750,6 +1750,7 @@ def _restore_forget(
         return forget.pending() or (chat is not None and (reset.holds(chat) or repairs.repairing(chat)))
 
     host.queue.held = held
+    host.supervisor.channel_waits = forget.before_channel
     assert host.tools.forgetting is not None
     host.tools.forgetting.held = forget.pending  # what was to be forgotten is looked for once the talks begin anew
     return forget

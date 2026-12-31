@@ -436,8 +436,39 @@ stopped (`service uninstall`).
 hidden since among them. The restore marks them (`host_setting` `restore_forget_sessions`, and every reader peer's
 `needs_reset`). With Core's own gateway, once it runs, Core begins every member's conversation anew by a reset, as the
 weekly forget does, and never by a delete (Forgetting a session, below). Until all are forgotten the queue serves only the
-start gate's probes, so no person's message reaches an old session. A forget that fails is tried again every
-30 seconds. A gateway somebody else runs keeps its sessions: Core cannot reach them.
+start gate's probes, so no person's message reaches an old session.
+
+The channel waits for it (`before_channel`, #1264), so what people wrote meanwhile stays at Telegram. OpenClaw drops a
+message for good, and tells nobody, when its conversation begins anew after the message came and before the plugin was
+asked about it. A forget that fails is tried again 30 seconds later, for the people still owed one only. After two failed
+tries the channel opens all the same, or a gateway that refuses one call would keep everybody away from Klepa. It opens
+30 seconds after the second one, for the gateway may still carry out a call that timed out, and the next try comes
+30 seconds after the opening. People's messages wait in Core then. A gateway that was away meanwhile gets two tries
+behind a closed channel again, and a late heartbeat, which closes the channel too, counts as that. So the channel stays
+closed about a minute longer when the gateway refuses the calls; when every call hangs, up to a minute more for each
+person in each of the two tries; and longer only while heartbeats keep coming late as well. Nobody would be answered in
+that time with an open channel either, for no talk may run before all have begun anew.
+
+What can still be dropped: a message that comes in the very moment of a try after the second, or of a call of such a try
+that timed out and is carried out late, and one that comes in the moment of Resume. A paused Core has the channel open, for Resume may come through it; the gate after Resume closes it, and
+the talks begin anew behind it. A gateway somebody else runs keeps its sessions: Core cannot reach them.
+
+```mermaid
+sequenceDiagram
+    participant T as Telegram
+    participant O as OpenClaw
+    participant C as Core
+    Note over T: a person writes while Klepa is away
+    C->>O: the start gate
+    C->>O: every member's conversation begins anew
+    opt one of them failed
+        C->>O: once more after 30 s, for those owed
+        Note over C: failed again: 30 s later the channel opens all the same,<br/>and messages wait in Core until a later try succeeds
+    end
+    C->>O: the channel opens
+    T->>O: what was written meanwhile
+    O->>C: each message, into the new conversation
+```
 
 ```mermaid
 flowchart TD
@@ -458,7 +489,7 @@ flowchart TD
     K --> L[service install: Core starts in HOLD of restore]
     L --> M[members get the fixed answer once an hour; updates journalled]
     L --> N[owner: report with button]
-    N -- Leave the restore --> P[Core restarts; people's gateway sessions forgotten first]
+    N -- Leave the restore --> P[Core restarts; people's gateway sessions forgotten,<br/>then the channel opens]
     P --> O[Core serves the journalled updates]
     L -. no service bot: uninstall, restore --done, install .-> P
 ```
@@ -2734,7 +2765,8 @@ never reaches the model:
   (`gatekeeper.service`), so Pause and Resume work there. A quick answer's press, a button from before the switch
   too, is the person's word, which the replay brings to the model (1b-8, below).
 - **Pause keeps the channel open.** The channel is open while the plugin's heartbeat is fresh and the gateway is
-  RUNNING or paused by the owner, so Resume reaches Core through it. Paused, a member's text gets its ledger row and
+  RUNNING or paused by the owner, so Resume reaches Core through it. After a restore it waits, unless paused, until
+  people's conversations began anew (Sessions after a restore, above). Paused, a member's text gets its ledger row and
   the hold reply, starts no turn, and is marked spooled. Resume stamps such rows again, and the replay answers them:
   its ten minutes run from Resume, for the ledger counts only the time the gateway runs unpaused.
   A turn the pause itself blocked, a text's or a batch's, does not lose the time the pause took (`ledger.after_pause`,
