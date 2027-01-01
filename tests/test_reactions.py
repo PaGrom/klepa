@@ -427,6 +427,18 @@ def test_after_a_bare_yes_she_may_offer_it_once_more_and_then_it_is_over(mem, se
     assert noted(seen) == 0
 
 
+def test_where_she_asked_nothing_the_next_answer_ends_it(mem, seen):  # noqa: F811
+    three(seen)
+    waits(mem, 200)
+    ask(seen)
+    seen.answered(OWNER, 200, 202, 5, run="run-now")
+    assert ask(seen, run="run-2") == ""
+    seen.answered(OWNER, 204, 205, 5, run="run-2")
+    offers(seen, 205)  # of another matter
+    assert ask(seen, run="run-3") == ""
+    assert noted(seen) == 0
+
+
 def ended(seen, mem, run, message, well=1):  # noqa: F811
     """The run that answered this message is over; of its answer nothing was told yet."""
     seen.conn.execute(

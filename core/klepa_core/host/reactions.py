@@ -200,7 +200,7 @@ class Reactions:
         if chat not in self.members:
             return
         try:  # the quick answers and Core's lines come after this: a fault here must not cost them
-            self._settle(self.members[chat], run, asked)
+            self._settle(chat, run, asked)
         except Exception as error:
             self.events.log("reactions_asking_failed", {"error": type(error).__name__})
         if sent is None:
@@ -463,10 +463,11 @@ class Reactions:
         ).fetchone()
         return None if sent is None else (text_of(str(sent["payload"])), str(sent["created_at"]))
 
-    def _settle(self, person: str, run: str, asked: int) -> None:
+    def _settle(self, chat: int, run: str, asked: int) -> None:
         """An answer to this message has arrived. If its run was told of the bad ones, or came after one that was and
         whose own report is late or lost: whatever they say to it, those of that kind are used up, the good ones too,
         and she asks again only after new ones. The answer after hers may offer the change once more, no later one."""
+        person = self.members[chat]
         told, noted = self._noted(ASKED, person), self._noted(OPEN, person)
         with transaction(self.conn):
             if told is not None and (told[0] == run or self._ended_well(told[0])):
@@ -478,7 +479,8 @@ class Reactions:
                 self._note(ASKED, person)
                 self._note(OPEN, person, run, asked, kind, int(told[0] == run))
             elif noted is not None and noted[0] != run:
-                self._note(OPEN, person, *((run, asked, noted[2], 0) if noted[3] == "1" else ()))
+                once_more = noted[3] == "1" and self._she_asked(chat, person) is not None
+                self._note(OPEN, person, *((run, asked, noted[2], 0) if once_more else ()))
                 return
             else:
                 return
