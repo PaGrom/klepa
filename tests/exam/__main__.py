@@ -6,6 +6,7 @@ PYTHONPATH=tests .venv/bin/python -m exam run        with the real model
     PYTHONPATH=tests .venv/bin/python -m exam judge      the judge itself, on chats with a known verdict
     PYTHONPATH=tests .venv/bin/python -m exam nights     which sentences of invented days become notes (#1031)
     PYTHONPATH=tests .venv/bin/python -m exam mornings   whether the note of yesterday is of use the next day (#1031)
+    PYTHONPATH=tests .venv/bin/python -m exam asks       three bad reactions: does she ask once, and rightly (#1255)
     PYTHONPATH=tests .venv/bin/python -m exam rounds     what a look around brings on invented days (#638); it goes on
                                                          where the last run ended
 """
@@ -29,7 +30,7 @@ from klepa_core import app
 from klepa_core.host import install as host
 from klepa_core.host import runtime as rt
 
-from . import dialogue, judge, mornings, nights, rounds, rounds_days_of, rounds_world, scripted
+from . import asks, dialogue, judge, mornings, nights, rounds, rounds_days_of, rounds_world, scripted
 from .budget import Budget, Stopped
 from .run import Exam, place, report
 from .stand import Home, config_text, configure, installed
@@ -41,7 +42,7 @@ RUNTIME = Path.home() / "Library" / "Application Support" / "Klepa" / "openclaw"
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m exam", description=__doc__)
-    parser.add_argument("command", choices=("signin", "dry", "run", "judge", "nights", "mornings", "rounds"))
+    parser.add_argument("command", choices=("signin", "dry", "run", "judge", "nights", "mornings", "asks", "rounds"))
     parser.add_argument("dialogues", nargs="*", help="their names; none: all of them")
     parser.add_argument("--home", type=Path, default=HOME, help="the exam's own folder, with its sign-in")
     parser.add_argument("--runtime", type=Path, default=Path(os.environ.get("KLEPA_TEST_RUNTIME", RUNTIME)))
@@ -52,7 +53,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--most-used", default="50", help="stop at this share of the plan's limits, in percent, or any")
     parser.add_argument("--hours", default="01:00-06:00", help="when it may run, by this Mac's clock, or any")
     parser.add_argument("--at-night", type=float, help="rounds: this share instead, from 00:00 to 07:00")
-    parser.add_argument("--most-week", type=float, help="rounds: this share of the week's limit instead")
+    parser.add_argument("--most-week", type=float, help="asks, rounds: this share of the week's limit instead")
     parser.add_argument("--wait", action="store_true", help="rounds: wait for room, within the hours")
     parser.add_argument("--group", action="append", help="rounds: only the days of this group, or with this tag")
     parser.add_argument("--aside", action="store_true", help="rounds: the days that were kept to the end too")
@@ -180,7 +181,7 @@ def main() -> int:
             for name, right, said in found:
                 print(f"{'ok' if right else 'WRONG'}: {name}: {said}")
             return 0 if all(right for _, right, _ in found) else 1
-        if args.command in ("nights", "mornings"):
+        if args.command in ("nights", "mornings", "asks"):
             home = Home(args.home)
             home.make(args.runtime)
             path, most = place(home.root / "reports"), None if args.most_used == "any" else float(args.most_used)
@@ -189,6 +190,11 @@ def main() -> int:
                 if args.command == "nights":
                     days = [day for day in nights.load() if not args.dialogues or day.name in args.dialogues]
                     good = asyncio.run(nights.run(home, days, args.model, most, keep, _build()))
+                elif args.command == "asks":
+                    guard = rounds.Guard(
+                        most, hours=None if args.hours == "any" else args.hours, most_week=args.most_week
+                    )
+                    good = asyncio.run(asks.run(home, args.model, guard, keep, _build(), only=args.dialogues))
                 else:
                     good = asyncio.run(mornings.run(home, args.model, most, keep, _build(), only=args.dialogues))
             print(f"The report: {path}")

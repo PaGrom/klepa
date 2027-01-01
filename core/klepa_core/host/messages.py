@@ -48,6 +48,31 @@ class OwnMessages:
             said += [part for part in words if part is not None]
         return "\n\n".join(said) if said else None
 
+    def waiting(self, chat_id: int, telegram_id: int) -> int | None:
+        """#1255: the one message of the chat that waits for its answer, when all of it is surely the person's own:
+        typed, or a voice message of theirs, no forward, no press and no file. A prompt is built before Core knows
+        which message its run answers, and before the plugin tells of a forward: so with two waiting there is none."""
+        rows = self.conn.execute(
+            "SELECT m.id, m.kind, m.message_id, m.source_update_id, m.joined_to, m.forwarded, m.sender_id "
+            "FROM host_message m JOIN host_update u ON u.host_message_id = m.id "
+            "WHERE m.chat_id = ? AND m.answered_at IS NULL AND m.missed_at IS NULL AND m.cancelled_at IS NULL",
+            (chat_id,),
+        ).fetchall()
+        if len(rows) != 1 or rows[0]["sender_id"] != telegram_id or rows[0]["forwarded"]:
+            return None
+        [row] = rows
+        joined = self.conn.execute("SELECT 1 FROM host_message WHERE joined_to = ? LIMIT 1", (row["id"],)).fetchone()
+        if joined is not None:
+            return None
+        if row["kind"] == "text":
+            update = None if row["source_update_id"] is None else self.journal.get(int(row["source_update_id"]))
+            message = (update or {}).get("message") or {}
+            theirs = _read_there(message) and "forward_origin" not in message
+            words = self._typed(row, True) if theirs else None
+        else:
+            words = self._spoken(row, True)
+        return int(row["message_id"]) if words is not None and words.strip() else None
+
     def own_parts(self, chat_id: int, message_id: int, telegram_id: int) -> list[tuple[int, str, bool]]:
         """#1031: each part of the message that is surely theirs, as its ledger row, its words and whether it was
         spoken. No captions: a file's words are the file's matter."""

@@ -217,11 +217,15 @@ class Asker:
             found[f"m{row['id']}", text] = matters.matter_visible(row, OTHER)
         return found
 
-    async def play(self, question: Question) -> Play:
+    async def play(self, question: Question, send: Callable[[], object] | None = None) -> Play:
+        """`send`: what they do instead of writing it, a press."""
         play, before, marks = Play(question), self.things(), [self.last(table) for table in CALLS]
         for text in question.ask:
             begun, until = time.time(), time.time() + WITHIN
-            self.made.telegram.add_text(self.chat, text, date=int(begun))
+            if send is None:
+                self.made.telegram.add_text(self.chat, text, date=int(begun))
+            else:
+                send()
             while time.time() < until:
                 if bad := [kind for kind in self.made.failed if kind in ACCOUNT]:
                     raise Stopped(f"the account refuses a turn: {ACCOUNT[bad[0]]}")
