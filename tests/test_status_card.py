@@ -592,12 +592,19 @@ async def test_edits_nobody_answers_are_few(stand, monkeypatch):
     monkeypatch.setattr("klepa_core.telegram.client.SEND_SECONDS", 0.02)
     stand.tg.fail("editMessageText", status=200, hold=0.1, times=100)
     stand.health.telegram_slow = lambda: True
-    before = stand.tg.calls.count("editMessageText")
+    tried, call = [], stand.api.call
+
+    async def counted(method, params, **options):
+        """Counted where Klepa tries: on a slow machine an edit's 20 ms can be over before it is at Telegram (#1276)."""
+        tried.append(method)
+        return await call(method, params, **options)
+
+    monkeypatch.setattr(stand.api, "call", counted)
     for _ in range(20):  # twenty minutes
         stand.now += 60
         await stand.outbox.send_due()
         await stand.bot.tend_card()
-    assert stand.tg.calls.count("editMessageText") - before in (2, 3)
+    assert tried.count("editMessageText") in (2, 3)
 
 
 async def test_the_loop_pins_the_card_by_itself(stand, monkeypatch):
