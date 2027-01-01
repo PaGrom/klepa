@@ -858,8 +858,8 @@ class Week:
 
     @staticmethod
     def _with_whose(item: WeekItem, whos: Mapping[str, str]) -> WeekItem:
-        """For Core's own text: whose bill it is."""
-        if not (item.others and item.bill):
+        """For Core's own text: whose it is, for who reads only the line may take it for theirs."""
+        if not item.others:
             return item
         return replace(item, text=f"{item.text} ({', '.join(whos[who] for who in item.others)})")
 

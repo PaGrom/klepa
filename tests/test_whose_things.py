@@ -141,10 +141,11 @@ def test_a_name_s_place_is_written_as_it_stands(wk, text):
             write(wk, summary, text)
 
 
-def test_core_s_own_text_has_no_errand_of_another_and_says_whose_a_bill_is(core_db):
+def test_core_s_own_text_has_no_errand_of_another_and_says_whose_the_rest_is(core_db):
     week = make_week(core_db, when_empty=False)
     bill(week.conn)
     theirs(week.conn, "order the cake", kind="task", day="2027-01-13", todo=True)
+    theirs(week.conn, "haircut", at="15:00")
     remind(week.conn, item(week.conn, "buy eye drops", kind="task", day="2027-01-13", todo=True), "09:00")
     week.queue_day("2027-01-11")
     week.send_pending()  # no turn ran
@@ -152,6 +153,8 @@ def test_core_s_own_text_has_no_errand_of_another_and_says_whose_a_bill_is(core_
     assert ("internet" in owners, "buy eye drops" in owners, "cake" in owners, "Owner" in owners) == (
         True, True, False, False,
     )  # fmt: skip
+    assert "15:00 · haircut (Member)" in owners
+    assert "15:00 · haircut\n" in members + "\n"
     assert "internet (Owner)" in members
     assert "cake" in members
     assert "drops" not in members
