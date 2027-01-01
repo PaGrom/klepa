@@ -2,6 +2,8 @@
 still to go out goes, and a thing nothing else reminds of is reminded of at its new time. #716: a last reminder that
 the night holds is shown with the moment it is sent at."""
 
+from datetime import datetime
+
 import pytest
 
 from helpers import MEMBER, OWNER
@@ -13,6 +15,7 @@ from test_now_once_more import again, there
 from test_one_message import sent
 from test_plan_tools import at, box, rows  # noqa: F401  (box is a fixture)
 from test_tools import read_as, store
+from test_week import ZONE, make_week
 
 NOW = {"time": "now", "for": "member"}
 FIVE = {"time": "17:00", "for": "member"}
@@ -525,3 +528,23 @@ def test_a_day_done_before_its_reminder_is_passed_over(box):  # noqa: F811
     assert thing["reminders"][0]["next"]["date"] == "2027-01-16"
     at(box, 2027, 1, 15, 19, 0)
     assert sent(box) == []
+
+
+# ---- a habit put off is no news ------------------------------------------------------------------------------------
+def test_a_habit_put_off_by_a_week_does_not_begin_in_the_month(box, core_db):  # noqa: F811
+    """#1280, by the tool: "not this week" gives the thing a later first day, and its reminder moves with it."""
+    turn(box, OWNER, "run-1", "remind me of the gym every Friday at 17:00", 10)
+    call(box, "plan", {"text": "gym", "date": "2027-01-15", "time": "17:00", "todo": False,
+                       "repeat": {"kind": "weekly", "weekdays": ["fri"]}, "remind": [{}]})  # fmt: skip
+    for day in (15, 22):
+        at(box, 2027, 1, day, 17, 0)
+        sent(box)
+    turn(box, OWNER, "run-2", "no gym this week", 11)
+    at(box, 2027, 1, 27, 9, 30)
+    change(box, date="2027-02-05")
+    assert rows(box[0].conn, "SELECT on_date FROM item") == [("2027-02-05",)]
+    week = make_week(core_db, clock=lambda: datetime(2027, 2, 1, 9, tzinfo=ZONE).timestamp())
+    week.queue_day("2027-02-01")
+    [summary] = week.conn.execute("SELECT id FROM week_summary WHERE person_id = 'owner'").fetchone()
+    [line] = [line for line in week.turn_text(summary).splitlines() if line.startswith("- ")]
+    assert "| every week on Friday | next on Friday 2027-02-05 | at 17:00 | gym" in line
