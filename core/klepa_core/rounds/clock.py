@@ -29,6 +29,7 @@ KEPT_SECONDS = 24 * 3600.0  # a set look whose own time was missed goes along wi
 TALK_SECONDS = 300.0  # after the last message of a talk
 UNANSWERED_SECONDS = 3600.0  # an older message without an answer holds nothing up
 MOST_A_DAY = 2
+NOT_STARTED = "not started"  # `round.why`: the gateway did not take it, or its run was refused before it began
 MOST_USED = 60.0  # percent of the plan's five hours
 LIMIT_SECONDS = 300.0
 LIMIT_CALL_SECONDS = 20.0
@@ -183,9 +184,12 @@ class Clock:
         return True
 
     def _had(self, due: _Due) -> int:
-        """The rounds of their own times this day had."""
-        sql = "SELECT COUNT(*) FROM round WHERE person_id = ? AND slot LIKE ? AND state != 'skipped'"
-        return int(self.conn.execute(sql, (due.person, f"{due.slot[:10]} %")).fetchone()[0])
+        """The rounds of their own times this day had. One that never began was none (#1260)."""
+        sql = (
+            "SELECT COUNT(*) FROM round WHERE person_id = ? AND slot LIKE ? AND state != 'skipped' "
+            "AND NOT (state = 'failed' AND why IS ?)"
+        )
+        return int(self.conn.execute(sql, (due.person, f"{due.slot[:10]} %", NOT_STARTED)).fetchone()[0])
 
     def _row(self, due: _Due, state: str, why: str | None) -> None:
         """The round's row. One that is queued takes along every look that was set and has come."""
