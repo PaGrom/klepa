@@ -2504,7 +2504,7 @@ def _open_matter(box: ToolBox, caller: Caller, value: object) -> sqlite3.Row:
 
 
 SEVERAL_HOURS = (  # #966
-    "Nothing was changed: it has several times a day, and a new time alone does not say which of them. If their words "
+    "it has several times a day, and a new time alone does not say which of them. If their words "
     "say which (the evening one), call again with remind, its whole set: that one changed, the rest as they are: {set}"
     "; {own}. If they do not, ask which one, with offer_answers"
 )
@@ -2512,7 +2512,7 @@ SEVERAL_HOURS_FILING = "it has several times a day, and a document does not say 
 
 
 OWN_TIME_STAYS = (
-    "Nothing was changed: time is the thing's own, now {own}, and remind still has one at {own}. If another one is "
+    "time is the thing's own, now {own}, and remind still has one at {own}. If another one is "
     "meant, leave time out; if that one, give it the new time in remind too"
 )
 

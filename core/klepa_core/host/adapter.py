@@ -84,7 +84,7 @@ from .repair import refusal_code
 from .runkind import INTERNAL_KINDS, RunKind, agent_of, run_kind
 from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
-from .tools import ANSWER_MAX, Outside, Picture, ToolBox, ToolRefused, parse_call
+from .tools import ANSWER_MAX, NOT_DONE, Outside, Picture, ToolBox, ToolRefused, parse_call
 from .turns import AGAIN, IN_NEW_TAB, JOB_PREFIX, REPLAY_PREFIX, REPORT_SECONDS, Prompt, Turn, TurnRegistry
 from .websearch import REASONS, WEB_SEARCH, WebSearches
 
@@ -431,7 +431,8 @@ class AdapterServer:
             result = asked.marked(name, arguments, result)
         except ToolRefused as exc:
             self.events.log("tool_refused", {"reason": exc.reason[:80]})
-            return web.json_response({"isError": True, "content": [{"type": "text", "text": str(exc)}]})
+            said = f"{str(exc).rstrip('.')}. {NOT_DONE}" if exc.nothing_done else str(exc)  # #1251
+            return web.json_response({"isError": True, "content": [{"type": "text", "text": said}]})
         except Exception as exc:  # a tool's own failure: the model hears that it failed, never how
             log.warning("a tool failed: %s", type(exc).__name__)  # its text may carry a person's data
             self.events.log("tool_failed", {"error": type(exc).__name__})
@@ -947,6 +948,8 @@ class AdapterServer:
                 self.reader.on_reply(replied[1], ok, None if ok else BLOCKED if blocked else _reason(message))
             return {"ok": True}
         if message.get("success") is True:
+            if (undone := self.tools.ended_undone(run_id)) is not None:  # #1251: only counted
+                self.events.log("ended_on_refusal", {"tool": undone})
             self._closed(run_id, "ended")
             asked = self.turns.asked(run_id)
             if asked is not None and self.run_ended is not None and not self.turns.send_failed(run_id):
