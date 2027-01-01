@@ -144,10 +144,10 @@ does something ("{{who1}} sees to the cake"), never with an ending or after a pr
 and a woman alike.
 
 "its bill has not come yet" in a line: every month a bill comes for it, and this one is not here. It is no debt, and \
-nothing is to be paid now. Tell all such lines together in one short sentence, as what usually comes, with no list of \
-names and no days ("the usual bills of the house come towards the middle of the month, none is here yet"); one or two \
-you may name. Say that the last ones are paid only when each line says so. A bill without these words is here or has \
-a fixed day: it is told by itself, with its day.
+nothing is to be paid now. It must be told all the same, but tell all such lines together in one short sentence, as \
+what usually comes, with no list of names and no days ("the usual bills of the house come towards the middle of the \
+month, none is here yet"); one or two you may name. All their ids go in told. Say that the last ones are paid only \
+when each line says so. A bill without these words is here or has a fixed day: it is told by itself, with its day.
 
 Never tell the times of a course, nor a \
 reminder or when one comes. What is "usually due about" a day is said as a guess.

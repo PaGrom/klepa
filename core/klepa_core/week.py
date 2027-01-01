@@ -428,7 +428,7 @@ class Week:
             guess, to_come = expected(self.conn, row), awaited(self.conn, row, self.zone)
             if day >= start and to_come:  # #1285: no debt yet, and told together with the others that are to come
                 note = NOT_COME + ("; the one before is paid" if self._paid_before(row) else "")
-                found.append(WeekItem(f"p{row['id']}", "due", day, None, named, expected=guess, weight="free",
+                found.append(WeekItem(f"p{row['id']}", "due", day, None, named, expected=guess, weight="must",
                                       note=note, awaited=True))  # fmt: skip
             elif day >= start:
                 found.append(WeekItem(f"p{row['id']}", "due", day, None, named, expected=guess, weight="must",
@@ -629,7 +629,6 @@ class Week:
                             item if item.awaited else self._with_whose(item, whos)
                             for item in items
                             if item.weight == "must"
-                            or item.awaited
                             or (
                                 not item.others
                                 and (
@@ -765,13 +764,6 @@ class Week:
                 if given
                 else "text: no listed thing has a word in braces, so write none"
             )
-        asked, to_come = self._asked.setdefault(summary, set()), [item.id for item in items if item.awaited]
-        if to_come and NOT_COME not in asked and not any(one in told for one in to_come):  # #1285: once
-            asked.add(NOT_COME)
-            wrong.append(
-                f"text: say in a few words that the usual bills have not come yet: {', '.join(to_come)}. If the text "
-                "does say it, give their ids in told"
-            )
         if text:
             wrong += self._wrong_text(summary, text, items, set(told), month)
         elif told:  # what must be told is in there, or refused already
@@ -793,7 +785,8 @@ class Week:
     ) -> list[str]:
         """What is wrong with a text. A bill's known day is asked for each time; whether the other things are there no
         rule can surely tell ("on New Year's night"), so each is asked about once."""
-        wrong, musts = [], [item for item in items if item.weight == "must"]
+        wrong = []  # the bills that have not come are told together, without names or days (#1285)
+        musts = [item for item in items if item.weight == "must" and not item.awaited]
         if len(text) > (most := most_chars(month, len(musts))):
             wrong.append(f"text: at most {most} characters, it has {len(text)}")
         times = {time for item in items for time in (item.time, *item.times, *times_in(item.text)) if time}
@@ -904,8 +897,7 @@ class Week:
         the same, and then at least that nothing is planned (#1209)."""
         summary, template = int(row["id"]), _cut(str(row["template"]))
         if self.old(summary) or any(
-            item.weight == "must" or item.awaited or (item.note in ONE_TIME and not item.others)
-            for item in self.summary_items(summary)
+            item.weight == "must" or (item.note in ONE_TIME and not item.others) for item in self.summary_items(summary)
         ):
             return template
         if mode != "on":

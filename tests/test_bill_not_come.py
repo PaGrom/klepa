@@ -80,7 +80,7 @@ def month(week):
 def test_the_writer_is_told_that_the_bill_has_not_come(wk):
     bill(wk.conn, "internet")
     assert lines_of(wk, "2027-04-01")["internet"] == (
-        "free | due | Monday 2027-04-12 | usually due about that day, which no paper names: say it so | "
+        "must | due | Monday 2027-04-12 | usually due about that day, which no paper names: say it so | "
         "its bill has not come yet; the one before is paid"
     )
 
@@ -91,7 +91,7 @@ def test_a_day_a_person_set_changes_nothing_of_it(wk):
     wk.conn.execute("UPDATE item SET person_at = ? WHERE id = ?", (AT, made))
     assert awaited(wk.conn, new)
     assert lines_of(wk, "2027-04-01")["internet"] == (
-        "free | due | Monday 2027-04-12 | its bill has not come yet; the one before is paid"
+        "must | due | Monday 2027-04-12 | its bill has not come yet; the one before is paid"
     )
 
 
@@ -133,6 +133,18 @@ def test_a_paper_that_left_no_period_counts_by_its_day(wk):
     assert awaited(wk.conn, new)
 
 
+@pytest.mark.parametrize(("first", "waits"), [(date(2027, 1, 12), True), (date(2026, 9, 12), False)])
+def test_with_no_period_known_an_older_paper_will_do(wk, first, waits):
+    """Its one paper is of some months ago, and nothing tells how the months between went."""
+    made = item(wk.conn, "waste", kind="due", day=first.isoformat(), rule={"kind": "monthly", "day": 12}, todo=True,
+                nudge=1, source="document")  # fmt: skip
+    new = periods.add_row(wk.conn, made, APRIL, APRIL, None, "rule", AT)
+    paper(wk.conn, "old", made, (first.isoformat(), f"pay by {first:%d.%m.%Y}"))
+    assert awaited(wk.conn, new) is waits
+    periods.add_row(wk.conn, made, MARCH, MARCH, None, "rule", AT)  # a month that came without one
+    assert not awaited(wk.conn, new)
+
+
 def test_a_receipt_is_no_bill(wk):
     made, old, new = bill(wk.conn, "rent", before="rule")
     paper(wk.conn, "receipt", made, (MARCH.isoformat(), "received on 12.03.2027"), kind="closed", row=old)
@@ -163,18 +175,16 @@ def test_told_together_without_names_or_days(wk):
     write(wk, turn(wk, "2027-04-01"), "The dentist is on 14 April at 14:30. The usual bills come towards the middle.")
 
 
-def test_none_of_them_told_is_asked_about_once(wk):
+def test_none_of_them_is_ever_left_out(wk):
     ids = [f"p{bill(wk.conn, name)[2]}" for name in ("internet", "water")]
-    item(wk.conn, "dentist", day="2027-04-14", at="14:30")
     summary = turn(wk, "2027-04-01")
-    with pytest.raises(WeekRefused, match="have not come yet"):
-        write(wk, summary, "The dentist is on 14 April at 14:30.", left_out=ids)
-    write(wk, summary, "The dentist is on 14 April at 14:30.", left_out=ids)
-
-
-def test_one_told_is_enough(wk):
-    ids = [f"p{bill(wk.conn, name)[2]}" for name in ("internet", "water")]
-    write(wk, turn(wk, "2027-04-01"), "The usual bills come towards the middle.", left_out=ids[:1])
+    for _ in range(2):
+        with pytest.raises(WeekRefused, match=f"never left out: {ids[0]}"):
+            write(wk, summary, "The usual bills come towards the middle.", left_out=ids[:1])
+        with pytest.raises(WeekRefused, match="never left out"):
+            write(wk, summary, "", left_out=ids)
+        with pytest.raises(WeekRefused, match="text: write it"):
+            write(wk, summary, "")
 
 
 def test_core_s_own_text_has_them_in_one_line(wk):

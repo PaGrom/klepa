@@ -450,7 +450,8 @@ def guessed(conn: sqlite3.Connection, item: sqlite3.Row, day: date) -> bool:
 def awaited(conn: sqlite3.Connection, period: sqlite3.Row, zone: ZoneInfo) -> bool:
     """#1285: whether the paper of this period of a bill is still to come: the one before it had a paper, this one has
     none, and no paper says that its day comes back (a contract's). Where the one before came without a paper too, none
-    is waited for: rent, a fee. In doubt it is not, and the bill is told with its day."""
+    is waited for: rent, a fee. Where no period before it is known at all (the catch-up kept none of an old paper), a
+    paper of up to four repeats ago will do. In doubt it is not, and the bill is told with its day."""
     item = conn.execute("SELECT * FROM item WHERE id = ?", (period["item_id"],)).fetchone()
     found = None if item is None or not item["nudge"] or item["kind"] != "due" else _item_rule(item)
     if found is None or found[0].kind == "once":
@@ -484,7 +485,11 @@ def awaited(conn: sqlite3.Connection, period: sqlite3.Row, zone: ZoneInfo) -> bo
         "AND field_kind LIKE 'date%' AND field_value = ? AND superseded_by IS NULL LIMIT 1",
         (item["matter_id"], day.isoformat()),
     ).fetchone()
-    return here is None and any(half < (day - one).days <= 3 * half + 2 for one in days)
+    known = conn.execute(
+        "SELECT 1 FROM due_period WHERE item_id = ? AND cycle < ? LIMIT 1", (item["id"], period["cycle"])
+    ).fetchone()
+    far = 3 * half + 2 if known is not None else 8 * half + 8  # the one before; if none is known, four back at most
+    return here is None and any(half < (day - one).days <= far for one in days)
 
 
 def _gives(value: str, quote: str, day: date) -> bool:
