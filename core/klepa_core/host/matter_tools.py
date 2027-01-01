@@ -60,7 +60,7 @@ from ..still_says import lost_just_it, only_without_it
 from ..week import taken_off
 from . import family_list, one_space, out_of_sight, tools
 from .messages import session_start
-from .served import EXPECTED, clean
+from .served import AWAITED, EXPECTED, clean
 from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, record_to_build_on
 from .turns import JOB_PREFIX
 
@@ -486,7 +486,10 @@ def item_view(box: ToolBox, caller: Caller, item: sqlite3.Row) -> dict[str, Any]
         guessed = {int(r["id"]) for r in rows if r["state"] == "open" and periods.expected(box.conn, r)}
         view["rows"] = [
             {"row": f"p{r['id']}", "expected" if int(r["id"]) in guessed else "due_on": r["due_on"],
-             "label": r["label"], "state": r["state"]} for r in rows
+             "label": r["label"], "state": r["state"]}
+            | ({"bill": "not come yet"}
+               if r["state"] == "open" and _to_come(box.conn, r, reminders) else {})
+            for r in rows
         ]  # fmt: skip
         for doubt in payments.doubts(box.conn, [int(r["id"]) for r in rows]):  # #851
             if doubt["record_space"] not in caller.spaces:
@@ -639,13 +642,23 @@ def _matters(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     answer = _looked_up(box, caller, params)
     shown = [answer["matter"]] if "matter" in answer else answer.get("matters", answer.get("from_documents", []))
     items = [item for each in shown for item in each["items"]] + answer.get("loose", [])
-    if any(map(_has_a_guess, items)):
-        answer["say"] = EXPECTED  # once, however many bills (#1046)
+    if said := _of_bills(items):
+        answer["say"] = said
     return answer
 
 
-def _has_a_guess(view: Mapping[str, Any]) -> bool:
-    return any("expected" in one for one in (view, *view.get("rows", ())))
+def _to_come(conn: sqlite3.Connection, period: sqlite3.Row, reminders: Reminders) -> bool:
+    """#1285: its bill has not come, and its day is not over: after it it is to pay like any other, for the bill may
+    have been lost."""
+    early = str(period["due_on"]) >= reminders.zone_now().date().isoformat()
+    return early and periods.awaited(conn, period, reminders.zone)
+
+
+def _of_bills(views: Iterable[Mapping[str, Any]]) -> str:
+    """What is to be known of the days and the papers of the bills shown: once, however many they are (#1046, #1285)."""
+    shown = [one for view in views for one in (view, *view.get("rows", ()))]
+    guess, to_come = any("expected" in one for one in shown), any("bill" in one for one in shown)
+    return ". ".join([*([EXPECTED] if guess else []), *([AWAITED] if to_come else [])])
 
 
 def _looked_up(box: ToolBox, caller: Caller, params: dict[str, Any]) -> dict[str, Any]:
@@ -1977,8 +1990,8 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         answer = _planned(box, caller, params)
     if caller.filing is None:
         answer = _who_sees(box, caller, params, answer, for_all, stays)
-    if _has_a_guess(answer.get("item", {})):
-        answer = answer | {"say": f"{answer.get('say', '')}. {EXPECTED}".removeprefix(". ")}
+    if of_bills := _of_bills([answer.get("item", {})]):
+        answer = answer | {"say": f"{answer.get('say', '')}. {of_bills}".removeprefix(". ")}
     if "in_summary" in params and "id" in answer and "summaries" not in answer:  # one that is there already
         answer = answer | {"say": f"{answer.get('say', '')}{NOT_IN_THIS_CALL}".removeprefix(". ")}
     if caller.filing is not None or answer.get("status") not in ("planned", "changed") or "id" not in answer:
@@ -3756,10 +3769,11 @@ def _paid_before(box: ToolBox, caller: Caller, item: sqlite3.Row, oldest: sqlite
     if oldest is None:
         return answer
     ahead = box.conn.execute("SELECT * FROM due_period WHERE id = ?", (oldest["id"],)).fetchone()
-    if not periods.expected(box.conn, ahead):
-        return answer | {"next": {"row": f"p{oldest['id']}", "due_on": str(oldest["due_on"])}}
-    return answer | {"next": {"row": f"p{oldest['id']}", "expected": str(oldest["due_on"])},
-                     "say": f"{SAID_PAID_BEFORE}. {EXPECTED}"}  # fmt: skip
+    key = "expected" if periods.expected(box.conn, ahead) else "due_on"
+    following = {"row": f"p{oldest['id']}", key: str(oldest["due_on"])}
+    if _to_come(box.conn, ahead, reminders):
+        following["bill"] = "not come yet"
+    return answer | {"next": following, "say": ". ".join(filter(None, [SAID_PAID_BEFORE, _of_bills([following])]))}
 
 
 def _which_hours(params: Mapping[str, Any], undo: bool) -> str | None:

@@ -31,7 +31,7 @@ from .gatekeeper.outbox import Outbox
 from .host.served import clean
 from .locale import Locale
 from .nudges import KEPT
-from .periods import expected, guessed
+from .periods import awaited, expected, guessed
 from .recurrence import OFTEN_DAYS, Rule, in_quiet_hours, occurrences, often, place
 from .set_before import Unsaid
 from .week_check import has_trace, most_chars, says_day, strange_times, strange_words, times_in
@@ -50,6 +50,7 @@ PUT_OFF_DAYS = 31  # a habit that stood still for longer begins anew: a course a
 LEFT_DAYS = 14  # a to-do not done is left over this long (§5.3; a bill's unpaid periods have no cut, R2.6)
 # the notes of an errand with a day, on it and after it: a trifle or not, the writer weighs it (#1209)
 ONE_TIME = ("one time, on its day", "one time, not done on its day")
+NOT_COME = "its bill has not come yet"
 _NOON = time_of_day(12)
 
 
@@ -78,6 +79,7 @@ class WeekItem:
     note: str = ""  # for the writer, what helps to weigh what is free: begun now, missed, open for long
     before: bool = False  # an often item that was there before its first day, and is only put off (#1280)
     others: tuple[str, ...] = ()  # the members whom alone it reminds, when the summary's person is none (#1282)
+    awaited: bool = False  # a bill of the time whose paper has not come yet (#1285)
 
     def as_data(self, *, stored: bool = False) -> dict[str, object]:
         """`stored`: in a summary's row, with what only its writing needs."""
@@ -99,6 +101,7 @@ class WeekItem:
             **({"note": self.note} if stored and self.note else {}),
             **({"before": True} if stored and self.before else {}),
             **({"others": list(self.others)} if stored and self.others else {}),
+            **({"bill": "not come yet"} if self.awaited else {}),
         }
 
     @staticmethod
@@ -122,6 +125,7 @@ class WeekItem:
             str(data.get("note") or ""),
             bool(data.get("before", False)),
             tuple(str(each) for each in _listed(data.get("others"))),
+            bool(data.get("bill")),
         )
 
     @property
@@ -180,9 +184,16 @@ def _daily(rule: Rule) -> bool:
 def _of_others(thing: WeekItem, others: tuple[str, ...]) -> WeekItem:
     """What another member has to do may be left out of this person's summary, but for a bill. An appointment stays as
     it is: it may be the family's though one of them is reminded (#1282)."""
+    if thing.awaited:  # nobody has anything to do yet (#1285)
+        return thing
     if thing.bill or thing.kind in ("event", "often"):
         return replace(thing, others=others)
     return replace(thing, others=others, weight="free", say_day=None)
+
+
+def _each_told(items: Sequence[WeekItem]) -> list[WeekItem]:
+    """What must be told by itself: the bills that have not come are told together, without names or days (#1285)."""
+    return [item for item in items if item.weight == "must" and not item.awaited]
 
 
 def _whos(items: Sequence[WeekItem]) -> dict[str, str]:
@@ -421,13 +432,25 @@ class Week:
         ).fetchall():
             day = date.fromisoformat(str(row["due_on"]))
             named = f"{text} ({clean(str(row['label']))})" if row["label"] else text
-            guess = expected(self.conn, row)
-            if day >= start:
+            guess, to_come = expected(self.conn, row), awaited(self.conn, row, self.zone)
+            if day >= start and to_come:  # #1285: no debt yet, and told together with the others that are to come
+                note = NOT_COME + ("; the one before is paid" if self._paid_before(row) else "")
+                found.append(WeekItem(f"p{row['id']}", "due", day, None, named, expected=guess, weight="must",
+                                      note=note, awaited=True))  # fmt: skip
+            elif day >= start:
                 found.append(WeekItem(f"p{row['id']}", "due", day, None, named, expected=guess, weight="must",
                                       say_day=None if guess else self._ahead(day)))  # fmt: skip
             elif left:
-                found.append(WeekItem(f"lp{row['id']}", "left", day, None, named, expected=guess, weight="must"))
+                found.append(WeekItem(f"lp{row['id']}", "left", day, None, named, expected=guess, weight="must",
+                                      note="no bill of it has come" if to_come else ""))  # fmt: skip
         return found
+
+    def _paid_before(self, period: sqlite3.Row) -> bool:
+        before = self.conn.execute(
+            "SELECT state FROM due_period WHERE item_id = ? AND due_on < ? ORDER BY due_on DESC, cycle DESC LIMIT 1",
+            (period["item_id"], period["due_on"]),
+        ).fetchone()
+        return before is not None and before["state"] == "done"
 
     def _days(self, rule: Rule | None, first: date, start: date, end: date, last: date | None) -> list[date]:
         """The item's days in [start, end], none after its end."""
@@ -480,7 +503,7 @@ class Week:
         often = [item for item in items if item.kind == "often"]
         if often:
             lines += [("", 0), *((self._line(item), 1) for item in often)]
-        dated = [item for item in items if item.kind in ("event", "due")]
+        dated = [item for item in items if item.kind in ("event", "due") and not item.awaited]
         weekdays = [name.strip() for name in self.locale.text("week_weekdays").split(",")]
         by_day = start + timedelta(days=6) if period == "week" or start.weekday() == 0 else start - timedelta(days=1)
         rest = False  # the rest of a month, as dd.mm lines, stands apart from its head or its first week
@@ -493,6 +516,9 @@ class Week:
                     lines.append(("", 0))
                     rest = True
                 lines += [(f"{day.strftime('%d.%m')} · {line}", 1) for line, _ in those]
+        if to_come := [item.text for item in items if item.awaited]:  # #1285
+            bills = self.locale.text("summary_awaited").format(bills=", ".join(to_come))
+            lines += [("", 0), (bills, len(to_come))]
         left = [item for item in items if item.kind == "left"]
         if left:
             lines += [("", 0), (self.locale.text("week_left_head"), 0)]
@@ -699,8 +725,8 @@ class Week:
             + " Of each thing: its id, its weight, its kind, its day, more, and what it is. Kinds: event happens (at "
             "its time when one is given); due must be done or paid by its day; left is still not done from before; "
             "often repeats; open is a to-do with no day. "
-            f"At most {most_chars(month, musts)} characters.{empty} Write the summary and call klepa__write_week with "
-            "it and every id, in told or in left_out; then answer with the one word: done."
+            f"At most {most_chars(month, len(_each_told(items)))} characters.{empty} Write the summary and call "
+            "klepa__write_week with it and every id, in told or in left_out; then answer with the one word: done."
         )
         around = self._around(str(row["person_id"]), start, last, items, month=month)
         return head + "\n\n" + ("\n".join(lines) if lines else "(nothing)") + around
@@ -766,7 +792,7 @@ class Week:
     ) -> list[str]:
         """What is wrong with a text. A bill's known day is asked for each time; whether the other things are there no
         rule can surely tell ("on New Year's night"), so each is asked about once."""
-        wrong, musts = [], [item for item in items if item.weight == "must"]
+        wrong, musts = [], _each_told(items)
         if len(text) > (most := most_chars(month, len(musts))):
             wrong.append(f"text: at most {most} characters, it has {len(text)}")
         times = {time for item in items for time in (item.time, *item.times, *times_in(item.text)) if time}

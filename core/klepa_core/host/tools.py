@@ -75,7 +75,7 @@ from ..whatsnew import NewsRefused, WhatsNew
 from ..workflows import STEP_KINDS
 from .answers import QuickAnswers
 from .messages import OwnMessages, session_start
-from .served import EXPECTED, SAID_SETTLED, clean
+from .served import AWAITED, EXPECTED, SAID_SETTLED, clean
 
 if TYPE_CHECKING:
     from ..gatekeeper.drafts import Drafts
@@ -2088,7 +2088,8 @@ def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "say": "Answer from these in your own words, by day; never show ids. This is what awaits this week, never "
         "the reminders: asked which reminders are set, do not answer from this, call klepa__matters and list every one"
         + (f". {SAID_SETTLED}" if settled else "")
-        + (f". {EXPECTED}" if any("expected" in item for item in items) else ""),
+        + (f". {EXPECTED}" if any("expected" in item for item in items) else "")
+        + (f". {AWAITED}" if any("bill" in item for item in items) else ""),
     }
 
 

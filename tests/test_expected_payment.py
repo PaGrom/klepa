@@ -9,7 +9,7 @@ import pytest
 
 from klepa_core import matters
 from klepa_core.host.instruction import instruction
-from klepa_core.host.served import EXPECTED
+from klepa_core.host.served import AWAITED, EXPECTED
 from klepa_core.host.tools import TOOLS
 from klepa_core.nudges import Nudges
 from klepa_core.recurrence import Rule
@@ -69,9 +69,9 @@ def test_the_day_of_the_repeat_is_shown_as_expected(scene):  # noqa: F811
     view = shown(scene, item)
     assert [{key: one[key] for key in one if key != "label"} for one in view["rows"]] == [
         {"row": f"p{january}", "due_on": "2027-01-16", "state": "done"},
-        {"row": f"p{january + 1}", "expected": "2027-02-16", "state": "open"},
+        {"row": f"p{january + 1}", "expected": "2027-02-16", "state": "open", "bill": "not come yet"},
     ]
-    assert view["say"] == EXPECTED
+    assert view["say"] == f"{EXPECTED}. {AWAITED}"
     turn(scene, OWNER, "run-7", "later", 97)
     scene[0].reminders.clock = lambda: NOW + 5 * 86400  # past the 16th: the next one is February's
     assert shown_at(scene, item)["next"] is None
@@ -84,19 +84,19 @@ def test_paid_names_no_later_period_as_open(scene):  # noqa: F811
 
 
 @pytest.mark.parametrize(
-    "given",
-    [
-        lambda conn, item: conn.execute("UPDATE item SET source = 'person' WHERE id = ?", (item,)),
-        lambda conn, item: conn.execute("UPDATE item SET person_at = ? WHERE id = ?", (NOW, item)),
-        lambda conn, item: conn.execute("UPDATE due_period SET made_by = 'filing' WHERE item_id = ?", (item,)),
+    ("given", "say"),
+    [  # a person's day is a fact, and still its paper is to come (#1285)
+        (lambda conn, item: conn.execute("UPDATE item SET source = 'person' WHERE id = ?", (item,)), AWAITED),
+        (lambda conn, item: conn.execute("UPDATE item SET person_at = ? WHERE id = ?", (NOW, item)), AWAITED),
+        (lambda conn, item: conn.execute("UPDATE due_period SET made_by = 'filing' WHERE item_id = ?", (item,)), None),
     ],
 )
-def test_a_day_a_person_or_a_later_paper_gave_is_a_fact(scene, given):  # noqa: F811
+def test_a_day_a_person_or_a_later_paper_gave_is_a_fact(scene, given, say):  # noqa: F811
     item, _, _ = paid_bill(scene)
     given(scene[0].conn, item)
     view = shown(scene, item)
     assert view["rows"][-1]["due_on"] == "2027-02-16"
-    assert view["say"] is None
+    assert view["say"] == say
 
 
 @pytest.mark.parametrize(
@@ -200,7 +200,9 @@ def test_the_week_says_it_too(ahead):
     [item] = ahead.week.items("owner", ahead.today, date(2027, 2, 20), left=False)
     assert item.expected
     assert WeekItem.from_data(item.as_data(stored=True)) == item
-    text = ahead.week.template([item], ahead.today)
+    assert item.awaited  # no paper of it has come: it is in no line of its own (#1285)
+    assert ahead.locale.text("week_expected").format(text="heating") not in ahead.week.template([item], ahead.today)
+    text = ahead.week.template([replace(item, awaited=False)], ahead.today)
     assert ahead.locale.text("week_expected").format(text="heating") in text
     assert ahead.locale.text("week_deadline").format(text="heating") not in text
 
