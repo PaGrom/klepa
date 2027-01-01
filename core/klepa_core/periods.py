@@ -447,6 +447,66 @@ def guessed(conn: sqlite3.Connection, item: sqlite3.Row, day: date) -> bool:
     return given is None and not any(_gives(str(fact["field_value"]), str(fact["quote"]), day) for fact in facts)
 
 
+_GIVEN = (  # a period r that a paper gave
+    "(r.made_by = 'filing' OR EXISTS (SELECT 1 FROM filing_effect e WHERE e.row_id = r.id "
+    "AND e.kind IN ('added', 'period')))"
+)
+_NEAR_ITS_DAY = 3  # days between a bill's own day and what its paper says: a weekend
+
+
+def awaited(conn: sqlite3.Connection, period: sqlite3.Row, zone: ZoneInfo) -> bool:
+    """#1285: whether the paper of this period of a bill is still to come: a paper gave the period before it, none gave
+    this one, and none says that its day comes back (a contract's). Where the one before came without a paper too, none
+    is waited for: rent, a fee. Where no period before is known at all (the catch-up keeps none of an old paper), a
+    paper with one of the bill's own days of the last four repeats will do. In doubt it is not, and the bill is told
+    with its day: what is wrongly waited for would be a debt that nobody hears of as one."""
+    item = conn.execute("SELECT * FROM item WHERE id = ?", (period["item_id"],)).fetchone()
+    found = None if item is None or not item["nudge"] or item["kind"] != "due" else _item_rule(item)
+    if found is None or found[0].kind == "once":
+        return False
+    given = f"SELECT {_GIVEN} FROM due_period r WHERE "
+    if conn.execute(f"{given} r.id = ?", (period["id"],)).fetchone()[0]:
+        return False
+    day, facts = date.fromisoformat(str(period["due_on"])), _dates_of(conn, item)
+    if any(_gives(str(fact["field_value"]), str(fact["quote"]), day) for fact in facts):
+        return False
+    before = conn.execute(
+        f"{given} r.item_id = ? AND r.cycle < ? AND NOT r.extra ORDER BY r.cycle DESC LIMIT 1",
+        (item["id"], period["cycle"]),
+    ).fetchone()
+    if before is not None:
+        return bool(before[0])
+    rule, first = found
+    cycle = date.fromisoformat(str(period["cycle"]))
+    own = _cycles(rule, first, max(first, cycle - timedelta(days=_LOOK_BACK)), cycle - timedelta(days=1), zone)[-4:]
+    return any(
+        fact["gave"] and abs((said - one).days) <= _NEAR_ITS_DAY
+        for fact in facts if (said := _full_day(str(fact["field_value"]))) is not None
+        for one in own
+    )  # fmt: skip
+
+
+def _dates_of(conn: sqlite3.Connection, item: sqlite3.Row) -> list[sqlite3.Row]:
+    """The dates in the papers of a bill and in those of its matter; `gave`: of one that gave the bill or a period of
+    it, no receipt and nothing that only lies beside it."""
+    return conn.execute(
+        "SELECT field_value, quote, source_evidence_id IN (SELECT f.evidence_id FROM filing_effect e JOIN filing f "
+        "ON f.extraction_id = e.filing_id WHERE e.item_id = ?1 AND e.kind IN ('added', 'period')) AS gave FROM fact "
+        "WHERE (source_evidence_id IN (SELECT f.evidence_id FROM filing_effect e JOIN filing f "
+        "ON f.extraction_id = e.filing_id WHERE e.item_id = ?1) "
+        "OR source_evidence_id IN (SELECT evidence_id FROM matter_record WHERE matter_id = ?2)) "
+        "AND field_kind LIKE 'date%' AND field_value IS NOT NULL AND superseded_by IS NULL",
+        (item["id"], item["matter_id"]),
+    ).fetchall()
+
+
+def _full_day(value: str) -> date | None:
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError:
+        return None
+
+
 def _gives(value: str, quote: str, day: date) -> bool:
     """A date of a paper is this day, or says that it comes back on it."""
     parts = date_parts(value.strip())

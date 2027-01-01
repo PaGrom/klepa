@@ -49,6 +49,10 @@ EXPECTED = (
     'expected is a day worked out from the repeat: no paper or person gave it. Say it as usual or likely ("usually '
     'due at the end of January"), never as due or scheduled for that day'
 )
+AWAITED = (
+    'bill "not come yet": the bill of that period is not here, and the one before had one. Say so in passing ("the '
+    'usual one has not come yet"), never as a debt or as something not paid'
+)
 _DONE = "done"
 # A mark's brackets and the ones that look like them: no text may hold any of them.
 _BRACKETS = str.maketrans({OPEN: "[", CLOSE: "]", "\u301a": "[", "\u301b": "]"})
