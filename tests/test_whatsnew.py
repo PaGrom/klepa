@@ -489,6 +489,7 @@ def test_the_instruction_of_the_news():
     assert "Russian" in text
     assert "klepa__write_news" in text
     assert "informal singular" in text
+    assert "a man or a woman" in text  # the informal past tense of ru, uk and sr shows it
     assert text.isascii()
     assert len(text) <= MAX_CHARS
 

@@ -1396,7 +1396,8 @@ flowchart TD
   - A button of the service chat or a module that a line names in quotes is given to the turn by the name that the chat
     shows in the family's language (`names_in`), read from the locale and the modules' own titles; a module's title of
     more than one word also without quotes. So the news never translate a name that nobody finds in the chat. The turn
-    writes to one person, informally, like the other texts of the service chat.
+    writes to one person, informally, like the other texts of the service chat, and in no form that shows whether that
+    is a man or a woman.
   - There is one message, never a second one. It waits for the words at most 3 minutes from the upgrade's end. At once and
     without them it goes when nothing is new, no reader runs, the usage limit is used up, or the turn failed; so does the
     one that says Klepa is still paused.
