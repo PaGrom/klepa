@@ -11,8 +11,9 @@ from klepa_core.host.instruction import week_instruction
 from klepa_core.host.served import AWAITED, EXPECTED
 from klepa_core.week import WeekItem, WeekRefused
 from test_expected_payment import paid_bill, shown
-from test_memory_tools import mem  # noqa: F401  (a fixture)
-from test_paid_said import scene  # noqa: F401  (a fixture)
+from test_memory_tools import call, mem  # noqa: F401  (mem is a fixture)
+from test_memory_tools import turn as telling
+from test_paid_said import OWNER, scene  # noqa: F401  (a fixture)
 from test_plan_tools import box  # noqa: F401  (a fixture)
 from test_summaries import item, lines_of, nine, turn, write
 from test_tools import store
@@ -145,6 +146,65 @@ def test_with_no_period_known_an_older_paper_will_do(wk, first, waits):
     assert not awaited(wk.conn, new)
 
 
+@pytest.mark.parametrize("day", ["2027-03-12", "2027-03-20"])
+def test_a_contract_with_one_day_does_not_make_rent_a_bill_that_comes(wk, day):
+    """Each period came by the repeat: that its one paper names a day tells nothing."""
+    made, _, new = bill(wk.conn, "rent", before="rule")
+    paper(wk.conn, "contract", made, (day, "signed or first paid on that day"))
+    assert not awaited(wk.conn, new)
+
+
+def test_another_date_of_an_old_paper_bridges_no_month(wk):
+    made, _, _ = bill(wk.conn, "internet", day=date(2027, 2, 12),
+                      facts=[("2027-02-12", "pay by 12.02.2027"), ("2027-03-15", "next reading")])  # fmt: skip
+    last = periods.add_row(wk.conn, made, APRIL, APRIL, None, "rule", AT)
+    assert not awaited(wk.conn, last)
+
+
+def test_with_no_period_known_only_the_bill_s_own_day_counts(wk):
+    made = item(wk.conn, "waste", kind="due", day="2027-01-12", rule={"kind": "monthly", "day": 12}, todo=True,
+                nudge=1, source="document")  # fmt: skip
+    new = periods.add_row(wk.conn, made, APRIL, APRIL, None, "rule", AT)
+    paper(wk.conn, "old", made, ("2027-01-28", "signed on 28.01.2027"))
+    assert not awaited(wk.conn, new)
+
+
+def test_with_no_period_known_a_receipt_says_nothing(wk):
+    made = item(wk.conn, "rent", kind="due", day=MARCH.isoformat(), rule={"kind": "monthly", "day": 12}, todo=True,
+                nudge=1, source="document")  # fmt: skip
+    new = periods.add_row(wk.conn, made, APRIL, APRIL, None, "rule", AT)
+    paper(wk.conn, "receipt", made, (MARCH.isoformat(), "received on 12.03.2027"), kind="closed")
+    assert not awaited(wk.conn, new)
+
+
+def test_a_second_bill_of_the_month_before_is_not_the_one_before(wk):
+    made, _, new = bill(wk.conn, "internet", before="rule")
+    periods.add_row(wk.conn, made, date(2027, 3, 20), date(2027, 3, 20), None, "filing", AT, extra=True)
+    assert not awaited(wk.conn, new)
+
+
+def test_a_paper_that_only_changed_the_bill_is_here_too(wk):
+    made, _, new = bill(wk.conn, "internet")
+    paper(wk.conn, "april", made, (APRIL.isoformat(), "pay by 12.04.2027"), kind="closed")
+    assert not awaited(wk.conn, new)
+
+
+@pytest.mark.parametrize(("rule", "before", "this"), [
+    ({"kind": "monthly", "day": 31}, date(2027, 1, 31), date(2027, 2, 28)),
+    ({"kind": "yearly", "month": 4, "day": 12}, date(2026, 4, 12), APRIL),
+    ({"kind": "months", "every": 3}, date(2027, 1, 12), APRIL),
+])  # fmt: skip
+@pytest.mark.parametrize("known", [True, False])
+def test_short_months_and_rarer_bills(wk, rule, before, this, known):
+    made = item(wk.conn, "tax", kind="due", day=before.isoformat(), rule=rule, todo=True, nudge=1,
+                source="document")  # fmt: skip
+    if known:
+        periods.add_row(wk.conn, made, before, before, None, "filing", AT)
+    new = periods.add_row(wk.conn, made, this, this, None, "rule", AT)
+    paper(wk.conn, "old", made, (before.isoformat(), f"pay by {before:%d.%m.%Y}"))
+    assert awaited(wk.conn, new)
+
+
 def test_a_receipt_is_no_bill(wk):
     made, old, new = bill(wk.conn, "rent", before="rule")
     paper(wk.conn, "receipt", made, (MARCH.isoformat(), "received on 12.03.2027"), kind="closed", row=old)
@@ -226,6 +286,19 @@ def test_the_chat_knows_it(scene):  # noqa: F811
     assert [one.get("bill") for one in view["rows"]] == [None, "not come yet"]
     assert view["rows"][0]["row"] == f"p{january}"
     assert view["say"] == f"{EXPECTED}. {AWAITED}"
+
+
+@pytest.mark.parametrize("by_person", [False, True])
+def test_paid_said_again_names_the_next_one_as_one_to_come(scene, by_person):  # noqa: F811
+    made, january, _ = paid_bill(scene)
+    if by_person:
+        scene[0].conn.execute("UPDATE item SET person_at = 1 WHERE id = ?", (made,))
+    telling(scene, OWNER, "run-5", "paid", 95)
+    answer = call(scene, "done", {"id": f"i{made}"}, run_id="run-5")
+    assert answer["status"] == "already done"
+    day = "due_on" if by_person else "expected"
+    assert answer["next"] == {"row": f"p{january + 1}", day: "2027-02-16", "bill": "not come yet"}
+    assert answer["say"].endswith(AWAITED)
 
 
 def test_the_instruction_speaks_of_it():

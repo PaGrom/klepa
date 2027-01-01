@@ -3762,10 +3762,11 @@ def _paid_before(box: ToolBox, caller: Caller, item: sqlite3.Row, oldest: sqlite
     if oldest is None:
         return answer
     ahead = box.conn.execute("SELECT * FROM due_period WHERE id = ?", (oldest["id"],)).fetchone()
-    if not periods.expected(box.conn, ahead):
-        return answer | {"next": {"row": f"p{oldest['id']}", "due_on": str(oldest["due_on"])}}
-    return answer | {"next": {"row": f"p{oldest['id']}", "expected": str(oldest["due_on"])},
-                     "say": f"{SAID_PAID_BEFORE}. {EXPECTED}"}  # fmt: skip
+    key = "expected" if periods.expected(box.conn, ahead) else "due_on"
+    following = {"row": f"p{oldest['id']}", key: str(oldest["due_on"])}
+    if periods.awaited(box.conn, ahead, reminders.zone):
+        following["bill"] = "not come yet"
+    return answer | {"next": following, "say": ". ".join(filter(None, [SAID_PAID_BEFORE, _of_bills([following])]))}
 
 
 def _which_hours(params: Mapping[str, Any], undo: bool) -> str | None:
