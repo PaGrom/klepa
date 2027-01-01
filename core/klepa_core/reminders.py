@@ -829,8 +829,9 @@ class Reminders:
         """Klepa marks the item's occurrence done when a file or the person's words show it (the owner, 2026-12-14:
         "she decides, and only tells me"): for a repeat, the day `_occurrence` finds, and when that is marked, none
         ("already done", #958). `undo` opens Klepa's own mark, never a person's ✅, and
-        its latest message comes again in an hour with its button. #964: of a thing with several hours a day, the
-        person's hours that have come (`_done_hours`), or those `which` names ("HH:MM", "all")."""
+        its latest message comes again in an hour with its button, but for one told once (#1243). #964: of a thing
+        with several hours a day, the person's hours that have come (`_done_hours`), or those `which` names ("HH:MM",
+        "all")."""
         row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
         if row is None:
             raise ReminderRefused("no such item")
@@ -1202,7 +1203,8 @@ class Reminders:
 
     def _latest_for_each(self, item: int, occurrence: str) -> list[sqlite3.Row]:
         """The latest message of the occurrence for each person, and each of a reminder until done (#825): one that
-        comes a number of times is not all that is left to come. Of one moved since nothing comes."""
+        comes a number of times is not all that is left to come. Of one moved since nothing comes, nor of one told
+        once (#1243): the thing is open again in the lists, and that is all."""
         found: list[sqlite3.Row] = []
         reached: set[str] = set()
         for row in self.conn.execute(
@@ -1210,7 +1212,7 @@ class Reminders:
             "r.until_done AND r.again_times IS NULL AS until "
             "FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
             f"WHERE r.item_id = ? AND f.item_occurrence = ? AND f.state = 'sent' AND r.state != 'cancelled' "
-            f"AND {FIRING_OPEN} ORDER BY f.due_at DESC, f.id DESC",
+            f"AND r.until_done AND {FIRING_OPEN} ORDER BY f.due_at DESC, f.id DESC",
             (item, occurrence),
         ).fetchall():
             people = set(json.loads(row["recipients"]))
@@ -2359,6 +2361,8 @@ class Reminders:
         taken off. One told once takes nothing over (#866: "once more at 18:30"): a repeat due with it gives way to it
         this once, uncounted (#871).
         One that came before the thing repeated has no next time of its own to end it: the thing's next day does.
+        The reminder's own last one is over too when it would not have come again (told once, or its repeats have run
+        out): its "In an hour", pressed now, would send yesterday's day beside today's (#1243).
         With no new one (`newer` 0) the occurrence is done, for everybody."""
         reached, buttons = None, False
         new = self.conn.execute(
@@ -2373,10 +2377,13 @@ class Reminders:
             "r.again_times, r.again_every "
             "FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id "
-            f"WHERE f.id <> ? AND {FIRING_OPEN} AND f.next_repeat_at IS NOT NULL "
+            f"WHERE f.id <> ? AND {FIRING_OPEN} AND ((f.next_repeat_at IS NOT NULL "
             "AND (f.reminder_id = ? OR (r.item_id = ? AND (f.item_occurrence = ? "
-            "OR (? AND f.item_occurrence < ? AND json_extract(r.rule, '$.kind') = 'once'))))",
-            (newer, reminder, item, occurrence, repeats, occurrence),
+            "OR (? AND f.item_occurrence < ? AND json_extract(r.rule, '$.kind') = 'once'))))) "
+            "OR (f.id = (SELECT MAX(id) FROM reminder_firing WHERE reminder_id = ? AND id <> ? AND state = 'sent') "
+            "AND EXISTS (SELECT 1 FROM button_action b WHERE b.action IN (? || f.id, ? || f.id) "
+            "AND b.used_at IS NULL)))",
+            (newer, reminder, item, occurrence, repeats, occurrence, reminder, newer, DONE, LATER),
         ).fetchall():
             people = json.loads(row["recipients"])
             covered = reached is not None and reached.issuperset(people) and row["again_times"] is not None

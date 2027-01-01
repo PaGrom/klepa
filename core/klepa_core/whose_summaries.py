@@ -31,14 +31,17 @@ def kept_out_by(conn: sqlite3.Connection, item: int, person: str) -> str | None:
     return None if row is None else str(row[0])
 
 
-def on_whom(conn: sqlite3.Connection, item: sqlite3.Row, owner: str) -> str | None:
+def on_whom(
+    conn: sqlite3.Connection, item: sqlite3.Row, owner: str, waiting: Collection[str] = ()
+) -> str | None:  # fmt: skip
     """The one person the thing is on, who may say it for the others too: the one a bill's morning line asks, else the
     only one its reminders are for (also those that came already; of a thing that repeats those that still come, if any
     do, for whom it reminded last year says nothing), else who planned it, or for a paper's repeating bill of the
-    family's the owner. Of several, nobody."""
+    family's the owner. Of several, nobody. `waiting`: whom those are for that were asked for and wait for a press
+    (`Reminders.waiting`); they count as set (#1243)."""
     if item["nudge"]:
         return matters.bill_person(item, owner)
-    if reminded := _reminded(conn, item):
+    if reminded := _reminded(conn, item) | set(waiting):
         return reminded.pop() if len(reminded) == 1 else None
     space = str(item["space_id"])
     if space.startswith("personal:"):
@@ -54,10 +57,13 @@ def _repeats(item: sqlite3.Row) -> bool:
 
 def _reminded(conn: sqlite3.Connection, item: sqlite3.Row) -> set[str]:
     rows = conn.execute(
-        "SELECT recipients, state FROM reminder WHERE item_id = ? AND state != 'cancelled'", (item["id"],)
+        "SELECT r.recipients, r.state = 'active' OR EXISTS (SELECT 1 FROM reminder_firing f WHERE f.reminder_id = r.id "
+        f"AND f.next_repeat_at IS NOT NULL AND {matters.FIRING_OPEN}) AS comes "
+        "FROM reminder r WHERE r.item_id = ? AND r.state != 'cancelled'",
+        (item["id"],),
     ).fetchall()
-    if _repeats(item) and any(row["state"] == "active" for row in rows):
-        rows = [row for row in rows if row["state"] == "active"]
+    if _repeats(item) and any(row["comes"] for row in rows):  # also one that came and comes again until its ✅ (#1243)
+        rows = [row for row in rows if row["comes"]]
     return {person for row in rows for person in json.loads(row["recipients"])}
 
 
