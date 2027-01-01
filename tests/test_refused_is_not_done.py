@@ -7,7 +7,9 @@ import pytest
 
 from helpers import OWNER
 from klepa_core.host import tools as host_tools
+from klepa_core.host.round_tools import ROUND_TOOLS
 from klepa_core.host.tools import CHANGES, NOT_DONE, ToolRefused
+from klepa_core.modules.builtin import LINKS, MAIL_KEEP, MODULES_CARD, ROUNDS
 from klepa_core.reminders import ReminderRefused
 from test_adapter import CHANNEL_IDS, channel, channel_row, channel_turn, server  # noqa: F401  (two are fixtures)
 from test_memory_tools import call, mem, module_said, turn  # noqa: F401  (mem is a fixture)
@@ -34,9 +36,10 @@ def events_of(conn, kind):
 
 def test_each_tool_is_known_to_change_something_or_not():
     """A new one must be put on one side: one that changes something and is not in CHANGES may be told as done."""
-    names = {tool.name for tool in host_tools.TOOLS}
-    assert names - CHANGES == OTHERS & names
+    names = {tool.name for tool in (*host_tools.TOOLS, *ROUND_TOOLS)}
+    assert names - CHANGES == OTHERS
     assert names >= CHANGES
+    assert {one.id for one in (LINKS, ROUNDS, MAIL_KEEP, MODULES_CARD) if one.changes} == {"rounds", "mail"}
 
 
 @pytest.mark.parametrize(("name", "params"), [
@@ -71,6 +74,7 @@ def test_a_refusal_after_a_part_was_saved_does_not_say_that_nothing_was(box, tmp
     said = refusal(box, "plan", {"id": "i1", "date": "2029-01-22"}, run_id="run-2")
     assert "changed already" in str(said)
     assert not said.nothing_done
+    assert box[0].ended_undone("run-2") == "plan"  # a refusal all the same, for the count
 
 
 def test_a_call_that_core_has_had_is_not_said_to_have_changed_nothing(box):  # noqa: F811
@@ -111,6 +115,8 @@ async def test_the_model_reads_it_once_under_the_refusal(channel):  # noqa: F811
     (["refused", "look"], ["drop"]),  # to look again is no change
     (["went"], []),
     ([], []),
+    (["refused", "attempt"], []),  # the attempt failed, and the next one made no call
+    (["attempt", "refused"], ["drop"]),
 ])  # fmt: skip
 async def test_a_turn_that_ends_on_a_refused_change_is_counted(channel, monkeypatch, calls, counted):  # noqa: F811
     """Only counted, by the tool's name: whether Klepa then said that it was done, no plain code can tell."""
@@ -120,10 +126,14 @@ async def test_a_turn_that_ends_on_a_refused_change_is_counted(channel, monkeypa
     box = adapter_server.tools  # noqa: F811
     monkeypatch.setitem(box.tools, "done", host_tools.Tool("done", "", {}, (), lambda *_: {"status": "done"}))
     monkeypatch.setitem(box.tools, "matters", host_tools.Tool("matters", "", {}, (), lambda *_: {"loose": []}))
+    ends = functools.partial(adapter.send, "turn_end", session_key=CHANNEL_IDS["session_key"])
     for one in calls:
+        if one == "attempt":
+            await ends(run_id="run-1", success=False, attempt=1)
+            await channel_turn(adapter, "run-1", "hi")
+            continue
         name, params = {"refused": ("drop", {"x": 1}), "went": ("done", {}), "look": ("matters", {})}[one]
         assert (await adapter.tool("run-1", name, params))["isError"] is (one == "refused")
-    ends = functools.partial(adapter.send, "turn_end", session_key=CHANNEL_IDS["session_key"], success=True)
     for _ in range(2):  # sent again: the answer was lost
-        await ends(run_id="run-1")
+        await ends(run_id="run-1", success=True)
     assert events_of(conn, "ended_on_refusal") == [{"tool": one} for one in counted]

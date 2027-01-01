@@ -867,6 +867,7 @@ class AdapterServer:
         alone = self._words_turn(run_id) or self._link_turn(run_id)  # nobody waits for another attempt of these
         if failed and run_id in self._admitted and _reason(message) not in FINAL_KINDS and not alone:
             self._between[run_id] = (self.mono(), message)
+            self.tools.ended_undone(run_id)  # the next attempt makes its own calls
             if run_id.startswith(JOB_PREFIX):
                 self._job_failures[run_id] = _reason(message)
                 while len(self._job_failures) > INTERNAL_KEEP:

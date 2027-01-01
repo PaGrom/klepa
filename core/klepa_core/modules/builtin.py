@@ -29,6 +29,7 @@ class Builtin:
     hint: str
     tools: Mapping[str, Mapping[str, Any]]  # as Installed.tools
     told_with: str = ""  # the tool of the module of that id with whose answers its lines go, not in every prompt
+    changes: bool = False  # it changes or keeps something: refused, it did not (#1251, host/tools.py NOT_DONE)
 
 
 LINKS = Builtin(
@@ -75,6 +76,7 @@ ROUNDS = Builtin(
             },
         }
     },
+    changes=True,
 )
 BUILTINS: Mapping[str, Builtin] = {LINKS.id: LINKS, ROUNDS.id: ROUNDS}
 
@@ -106,6 +108,7 @@ MAIL_KEEP = Builtin(
         }
     },
     told_with="read",
+    changes=True,
 )
 
 # Of the owner alone, whether they have any or not (#1112, #1144): it changes nothing, a press on the card does.

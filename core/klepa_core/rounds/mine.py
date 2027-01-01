@@ -145,7 +145,7 @@ class Mine:
                 return name
         these = ", ".join(there) or "nothing"
         raise ToolRefused(
-            f"Nothing was changed, and do not say it was: besides the family's own you look at: {these}",
+            f"besides the family's own you look at: {these}",
             reason="rounds module",
         )
 
