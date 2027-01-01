@@ -10,7 +10,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 - While Klepa is set to see reactions, still off by default: a reaction under something she wrote first does what its buttons do. After three bad ones of a kind she asks once whether to change something, and learns only from your answer.
 
 ### Fixed
-- After a restart Klepa is back a few seconds sooner.
+- After a restart Klepa is back a little sooner.
 - With writing first on, a look that could not start is no longer counted as one of the day's looks.
 
 ## [0.3.113] - 2026-12-31
