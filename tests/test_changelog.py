@@ -10,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from klepa_core import __version__
+from klepa_core import __version__, changelog, whatsnew
+from klepa_core.modules.builtin import BUILTINS
+from klepa_core.modules.desk import SHIPPED
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "changelog_part.py"
@@ -68,3 +70,66 @@ def test_versions_stand_newest_first_and_each_has_its_link():
         re.findall(r"^\[([\d.]+)\]: https://github\.com/PaGrom/klepa/releases/tag/v\1$", CHANGELOG, re.MULTILINE)
     )
     assert named == linked
+
+
+# ---- what Klepa herself reads of it ----------------------------------------------------------------------------------
+TOLD = """# Changelog
+
+- No version.
+
+## [0.4.1] to [0.4.3] - 2026-02-01 and 2026-02-02
+
+### Added
+- One for all.
+- For who has both. <!-- needs: mail, web-search -->
+- Cannot be read. <!-- needs mail -->
+- Off until you turn it on. <!-- needs: owner or rounds -->
+
+### Fixed
+- An old fault.
+
+## Unreleased
+
+- Not yet.
+
+[0.4.3]: https://example.com/3
+"""
+
+
+def test_klepa_reads_the_lines_with_their_version_day_and_whom_they_are_for():
+    assert changelog.parse(TOLD) == [
+        changelog.Line("0.4.3", "2026-02-02", "Added", "One for all.", ()),
+        changelog.Line("0.4.3", "2026-02-02", "Added", "For who has both.", ({"mail"}, {"web-search"})),
+        changelog.Line("0.4.3", "2026-02-02", "Added", "Off until you turn it on.", ({"owner", "rounds"},)),
+        changelog.Line("0.4.3", "2026-02-02", "Fixed", "An old fault.", ()),
+    ]
+
+
+def test_a_line_is_for_who_has_all_it_needs():
+    _, both, offer, old = changelog.parse(TOLD)
+    assert old.is_for(lambda name: False)
+    assert not both.is_for(lambda name: name == "mail")
+    assert both.is_for(lambda name: name in {"mail", "web-search"})
+    assert [offer.is_for(lambda name, has=has: name == has) for has in ("owner", "rounds", "mail")] == [
+        True,
+        True,
+        False,
+    ]
+
+
+def test_every_line_can_be_told_and_names_only_what_klepa_knows():
+    lines = changelog.parse(CHANGELOG)
+    assert lines[0].version == __version__
+    assert len(lines) == len(re.findall(r"^- ", CHANGELOG, flags=re.MULTILINE))
+    known = {*changelog.NEEDS, *BUILTINS, *(folder.name for folder in SHIPPED.iterdir())}
+    for line in lines:
+        whatsnew.check(line)
+        assert frozenset().union(*line.needs) <= known, line
+        assert line.kind in {"Added", "Changed", "Fixed", "Security"}, line
+
+
+def test_it_ships_with_the_code():
+    """A wheel has it beside the code; a checkout finds its own."""
+    project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert '"CHANGELOG.md" = "klepa_core/CHANGELOG.md"' in project
+    assert changelog.shipped().read_text(encoding="utf-8") == CHANGELOG
