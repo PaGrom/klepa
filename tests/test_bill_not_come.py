@@ -2,6 +2,7 @@
 paper yet, one by one as debts. Now Core knows a bill whose paper has not come, and the writer tells them together."""
 
 import json
+import re
 from datetime import date
 
 import pytest
@@ -245,6 +246,16 @@ def test_none_of_them_is_ever_left_out(wk):
             write(wk, summary, "", left_out=ids)
         with pytest.raises(WeekRefused, match="text: write it"):
             write(wk, summary, "")
+
+
+def test_the_length_that_is_promised_is_the_one_that_is_checked(wk):
+    for name in ("internet", "water", "heating", "waste", "power", "phone"):
+        bill(wk.conn, name)
+    summary = turn(wk, "2027-04-01")
+    most = int(re.search(r"At most (\d+) characters", wk.turn_text(summary))[1])
+    with pytest.raises(WeekRefused, match=f"at most {most} characters"):
+        write(wk, summary, "a" * (most + 1))
+    write(wk, summary, "a" * most)
 
 
 def test_core_s_own_text_has_them_in_one_line(wk):
