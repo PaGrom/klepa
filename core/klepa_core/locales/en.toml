@@ -926,6 +926,8 @@ plan_words = [
 # asks: what asks to remember and says nothing itself; knows: with a "not" it is a secret too;
 # others: who it is, a fact that names somebody must not say by itself
 [own_words]
+# after these a name takes another form, and Core puts it in only as it is configured (#1282)
+before_name = []
 # what a number is the number of (#1039, #1153), each form by itself: words that also mean something else beside a
 # number ("office 7 pm", "class 7") are left out
 room = ["room", "ward"]

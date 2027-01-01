@@ -72,7 +72,8 @@ def others_alone(
 
 # In what the model reads and writes of a summary no other member is named (#1282): each has a place there, and Core
 # puts the name in as the text goes out.
-_PLACE = re.compile(r"(?<!\w)\{who[1-9]\d*\}(?!\w)")
+_PLACE = re.compile(r"(?<!\w)\{who[1-9]\d*\}(?![\w{]|[-\u2010\u2011]\w)")
+_BEFORE_PLACE = re.compile(r"(\w+)\s+\{who[1-9]")
 _NO_PLACE = re.compile(r"\{\s*who|\bwho\d", re.IGNORECASE)
 
 
@@ -80,8 +81,11 @@ def places(people: Collection[str]) -> dict[str, str]:
     return {person: f"{{who{n}}}" for n, person in enumerate(sorted(people), 1)}
 
 
-def misplaced(text: str, given: Collection[str]) -> bool:
-    """Whether a place is written in another way than it was given: no name could be put there."""
+def misplaced(text: str, given: Collection[str], before: Collection[str] = ()) -> bool:
+    """Whether a place is written in another way than it was given, or after a word that gives a name another form
+    (`before`, the language's own): no name could be put there."""
+    if any(found.lower() in before for found in _BEFORE_PLACE.findall(text)):
+        return True
     return any(found not in given for found in _PLACE.findall(text)) or bool(_NO_PLACE.search(_PLACE.sub("", text)))
 
 

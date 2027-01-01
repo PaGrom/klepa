@@ -44,6 +44,7 @@ TICK_SECONDS = 30.0
 MONTH_LATE_DAYS = 3  # a month missed on the 1st is still sent up to the 3rd (R2.0.9)
 LINES = 40  # a summary's template, cut by whole lines (R2.7)
 LINE_CHARS = 600  # one thing's own line: a longer one would leave no room for the others
+PLACE_ROOM = 100  # of it, for what stands around a thing's text where its line ends with whose it is (#1282)
 FEW_DAYS = 3  # asked what is on this week, a repeat on no more days of it stands on each of them (the owner, #1209)
 PUT_OFF_DAYS = 31  # a habit that stood still for longer begins anew: a course after the summer (#1280)
 LEFT_DAYS = 14  # a to-do not done is left over this long (§5.3; a bill's unpaid periods have no cut, R2.6)
@@ -736,9 +737,14 @@ class Week:
                               "the summary is over")  # fmt: skip
         items, text, month = self.summary_items(summary), text.strip(), row["period"] == "month"
         wrong = _wrong_ids(items, told, left_out)
-        if whose_summaries.misplaced(text, (whos := _whos(items)).values()):
-            wrong.append("text: write " + (", ".join(whos.values()) or "no {who1}") + " exactly as it stands, as a "
-                         "word of its own with no ending")  # fmt: skip
+        given = _whos(items).values()
+        if whose_summaries.misplaced(text, given, self.locale.own_words.get("before_name", ())):
+            wrong.append(
+                f"text: write {', '.join(given)} exactly as it stands, as a word of its own: the one who does "
+                "something, with no ending and after no preposition"
+                if given
+                else "text: no listed thing has a word in braces, so write none"
+            )
         if text:
             wrong += self._wrong_text(summary, text, items, set(told), month)
         elif told:  # what must be told is in there, or refused already
@@ -861,7 +867,10 @@ class Week:
         """For Core's own text: whose it is, for who reads only the line may take it for theirs."""
         if not item.others:
             return item
-        return replace(item, text=f"{item.text} ({', '.join(whos[who] for who in item.others)})")
+        place = f" ({', '.join(whos[who] for who in item.others)})"
+        most = LINE_CHARS - PLACE_ROOM - len(place)  # the line has its day or time too, and a cut place has no name
+        text = item.text if len(item.text) <= most else item.text[: most - 1] + "…"
+        return replace(item, text=text + place)
 
     def _plain(self, row: sqlite3.Row, mode: str) -> str:
         """What goes when no text came: Core's template; when nothing must be told, only for who wants to hear it all

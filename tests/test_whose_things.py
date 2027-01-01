@@ -131,6 +131,8 @@ def test_it_may_be_left_out(wk):
         "{who} orders the cake.",
         "{Who1} orders the cake.",
         "who1 orders the cake.",
+        "{who1}-s cake.",
+        "{who1}{who1} orders the cake.",
     ],
 )
 def test_a_name_s_place_is_written_as_it_stands(wk, text):
@@ -139,6 +141,30 @@ def test_a_name_s_place_is_written_as_it_stands(wk, text):
     for _ in range(2):
         with pytest.raises(WeekRefused, match="exactly as it stands"):
             write(wk, summary, text)
+
+
+def test_who_has_no_place_to_write_is_told_to_write_none(wk):
+    item(wk.conn, "dentist", at="14:30")
+    with pytest.raises(WeekRefused, match="so write none"):
+        write(wk, turn(wk), "On Wednesday at 14:30 {who1} goes to the dentist.")
+
+
+def test_two_others_have_a_place_each(wk):
+    wk.members = {**wk.members, "third": wk.members["member"]}
+    wk.conn.execute("INSERT INTO member(person_id, telegram_id, name, role) VALUES ('third', 333, 'Third', 'member')")
+    remind(wk.conn, item(wk.conn, "order the cake", **TO_DO), "10:00", recipients=("third", "member"))
+    summary = turn(wk)
+    assert "| {who1} and {who2} do this |" in wk.turn_text(summary)
+    write(wk, summary, "{who1} and {who2} order the cake on Wednesday.")
+    wk.send_pending()
+    assert sent(wk) == ["Member and Third order the cake on Wednesday."]
+
+
+def test_a_long_appointment_is_cut_before_the_name(wk):
+    theirs(wk.conn, "haircut " + "d" * 700, at="15:00")
+    wk.queue_day("2027-01-11")
+    wk.send_pending()  # no turn ran
+    assert "d… (Member)" in sent(wk)[0]
 
 
 def test_core_s_own_text_has_no_errand_of_another_and_says_whose_the_rest_is(core_db):

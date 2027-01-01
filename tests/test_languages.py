@@ -2228,3 +2228,19 @@ def test_an_ordinary_question_leaves_in_any_of_them(text):
     family = ["Миша", "Маша", "Olga Petrova", "Đorđe", "Нина", "Лев", "Ира", "Тима", "Алиса", "Соня", "Роман", "Майя",
               "Юля", "Коля"]  # fmt: skip
     assert refused(text, family, ["Zmaj Jovina 4, Novi Sad", "ул. Ленина 5, кв. 3"]) is None
+
+
+@pytest.mark.parametrize(("code", "bad", "good"), [
+    ("ru", "В среду у {who1} стрижка.", "В среду {who1} идёт на стрижку."),
+    ("uk", "У середу до {who1} прийдуть гості.", "У середу {who1} йде на стрижку."),
+    ("sr", "U sredu kod {who1} dolaze gosti.", "U sredu {who1} ide na šišanje."),
+    ("en", "", "On Wednesday the haircut is for {who1}."),
+])  # fmt: skip
+def test_no_name_is_put_after_a_word_that_would_change_it(code, bad, good):
+    """#1282: Core knows a name only as it is configured."""
+    from klepa_core.locale import load_locale
+    from klepa_core.whose_summaries import misplaced
+
+    before = load_locale(code).own_words["before_name"]
+    assert misplaced(bad, ["{who1}"], before) is bool(bad)
+    assert not misplaced(good, ["{who1}"], before)
