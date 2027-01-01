@@ -3,7 +3,7 @@ paper yet, one by one as debts. Now Core knows a bill whose paper has not come, 
 
 import json
 import re
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
@@ -307,6 +307,15 @@ def test_the_chat_knows_it(scene):  # noqa: F811
     assert view["say"] == f"{EXPECTED}. {AWAITED}"
 
 
+@pytest.mark.parametrize(("day", "bill"), [("2027-02-16", "not come yet"), ("2027-02-17", None)])
+def test_one_whose_day_is_over_is_to_pay_in_the_chat(scene, day, bill):  # noqa: F811
+    """Its paper may have been lost: kept out of what is to pay, nobody would hear of it."""
+    made, january, _ = paid_bill(scene)
+    scene[0].reminders.clock = lambda: datetime.fromisoformat(f"{day}T12:00+01:00").timestamp()
+    late = next(one for one in shown(scene, made)["rows"] if one["row"] == f"p{january + 1}")
+    assert (late["state"], late.get("bill")) == ("open", bill)
+
+
 @pytest.mark.parametrize("by_person", [False, True])
 def test_paid_said_again_names_the_next_one_as_one_to_come(scene, by_person):  # noqa: F811
     made, january, _ = paid_bill(scene)
@@ -318,6 +327,12 @@ def test_paid_said_again_names_the_next_one_as_one_to_come(scene, by_person):  #
     day = "due_on" if by_person else "expected"
     assert answer["next"] == {"row": f"p{january + 1}", day: "2027-02-16", "bill": "not come yet"}
     assert answer["say"].endswith(AWAITED)
+
+
+def test_the_chat_is_told_to_keep_them_out_of_what_is_to_pay():
+    """Seen with the real model: seven payments with a day each, and below that five of them had not come."""
+    assert "list only the others with their days" in AWAITED
+    assert "in one sentence and without their days" in AWAITED
 
 
 def test_the_instruction_speaks_of_it():
