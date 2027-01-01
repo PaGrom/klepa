@@ -2222,7 +2222,7 @@ async def run_service(
                         installed = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
                         owner = next(member.person_id for member in cfg.members if member.role == "owner")
                         new = WhatsNew(conn, events, owner, functools.partial(whatsnew.is_on, installed, cfg))
-                        new.turns, new.limited = True, host.reader.limited
+                        new.turns, new.limited, new.locale = True, host.reader.limited, cfg.locale
                         host.reader.news = host.tools.news = news.whatsnew = new
                         host.queue.news_text = new.turn_text
                     if supervisor is not None:

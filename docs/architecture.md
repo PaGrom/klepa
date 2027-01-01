@@ -1393,6 +1393,10 @@ flowchart TD
     the one tool `write_news`. It picks one to three and says them in the family's language, or says that none is worth a
     message. Core refuses ids it did not list, a digit that no told line holds, and whatever Telegram would make a link, a
     mention, a command or a phone number of.
+  - A button of the service chat or a module that a line names in quotes is given to the turn by the name that the chat
+    shows in the family's language (`names_in`), read from the locale and the modules' own titles; a module's title of
+    more than one word also without quotes. So the news never translate a name that nobody finds in the chat. The turn
+    writes to one person, informally, like the other texts of the service chat.
   - There is one message, never a second one. It waits for the words at most 3 minutes from the upgrade's end. At once and
     without them it goes when nothing is new, no reader runs, the usage limit is used up, or the turn failed; so does the
     one that says Klepa is still paused.
