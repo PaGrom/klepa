@@ -2,6 +2,7 @@
 
 import asyncio
 import dataclasses
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -255,6 +256,26 @@ async def test_the_rounds_stand_in_the_list_and_have_a_card_of_their_own(rounds,
     assert "writing first is on" in rounds.last()
     text, _ = await rounds.desk._list()
     assert text.split("Writing first")[1].splitlines()[2] == "On for: Owner"  # the other is only asked so far
+
+
+async def test_an_offer_made_at_night_says_its_time_everywhere(rounds, service_tg, service_api):
+    """#1296: under the press, on the card, in the list, and to the command."""
+    night = datetime.fromtimestamp(rounds.now, ZoneInfo(rounds.cfg.timezone)).replace(hour=23, minute=22)
+    rounds.now = night.timestamp()
+    rounds.bot.on_modules = rounds.desk.list_pressed
+    rounds.do(action="on", module="rounds", person="member")
+    await rounds.desk.look()
+    line = "\u2022 Member: Klepa asks in the morning, at 08:00"
+    assert "Done. Member: it is night now" in rounds.last()
+    assert line in rounds.last()
+    text, _ = await rounds.desk.own_pressed("own:rounds")
+    assert line in text
+    text, _ = await rounds.desk._list()
+    assert f"Off for everyone\n{line}" in text
+    text, _ = await rounds.desk.own_pressed("own:rounds:off:member")
+    assert "taken back" in text
+    text, _ = await rounds.desk._list()
+    assert "Klepa asks" not in text
 
 
 async def test_a_sentence_of_the_owners_brings_that_card(rounds, hub):
