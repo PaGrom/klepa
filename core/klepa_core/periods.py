@@ -447,6 +447,46 @@ def guessed(conn: sqlite3.Connection, item: sqlite3.Row, day: date) -> bool:
     return given is None and not any(_gives(str(fact["field_value"]), str(fact["quote"]), day) for fact in facts)
 
 
+def awaited(conn: sqlite3.Connection, period: sqlite3.Row, zone: ZoneInfo) -> bool:
+    """#1285: whether the paper of this period of a bill is still to come: the one before it had a paper, this one has
+    none, and no paper says that its day comes back (a contract's). Where the one before came without a paper too, none
+    is waited for: rent, a fee. In doubt it is not, and the bill is told with its day."""
+    item = conn.execute("SELECT * FROM item WHERE id = ?", (period["item_id"],)).fetchone()
+    found = None if item is None or not item["nudge"] or item["kind"] != "due" else _item_rule(item)
+    if found is None or found[0].kind == "once":
+        return False
+    day = date.fromisoformat(str(period["due_on"]))
+    half = half_gap(*found, date.fromisoformat(str(period["cycle"])), zone)
+    given = {
+        date.fromisoformat(str(row["due_on"])): int(row["id"])
+        for row in conn.execute(
+            "SELECT r.id, r.due_on FROM due_period r WHERE r.item_id = ? AND (r.made_by = 'filing' OR EXISTS (SELECT 1 "
+            "FROM filing_effect e WHERE e.row_id = r.id AND e.kind IN ('added', 'period')))",
+            (item["id"],),
+        )
+    }
+    if int(period["id"]) in given.values():
+        return False
+    days = set(given)
+    for fact in conn.execute(  # the catch-up keeps no period from before its month, only its paper
+        "SELECT field_value, quote FROM fact WHERE source_evidence_id IN (SELECT f.evidence_id FROM filing_effect e "
+        "JOIN filing f ON f.extraction_id = e.filing_id WHERE e.item_id = ? AND e.kind IN ('added', 'period')) "
+        "AND field_kind LIKE 'date%' AND field_value IS NOT NULL AND superseded_by IS NULL",
+        (item["id"],),
+    ):
+        if _gives(str(fact["field_value"]), str(fact["quote"]), day):
+            return False
+        year, month, number = date_parts(str(fact["field_value"]).strip()) or (None, None, 0)
+        if year is not None and month is not None:
+            days.add(date(year, month, number))
+    here = conn.execute(  # one that came silently gives no period where a person set the day since (#1010)
+        "SELECT 1 FROM fact WHERE source_evidence_id IN (SELECT evidence_id FROM matter_record WHERE matter_id = ?) "
+        "AND field_kind LIKE 'date%' AND field_value = ? AND superseded_by IS NULL LIMIT 1",
+        (item["matter_id"], day.isoformat()),
+    ).fetchone()
+    return here is None and any(half < (day - one).days <= 3 * half + 2 for one in days)
+
+
 def _gives(value: str, quote: str, day: date) -> bool:
     """A date of a paper is this day, or says that it comes back on it."""
     parts = date_parts(value.strip())

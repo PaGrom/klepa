@@ -171,6 +171,7 @@ TEXT_KEYS = (
     "summary_every_day_until",  # bills PR 3: the month and week summaries over items
     "summary_often_until",
     "summary_more",
+    "summary_awaited",
     "month_head",
     "month_head_late",
     "month_empty",
