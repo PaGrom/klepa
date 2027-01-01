@@ -2960,8 +2960,8 @@ class Seen:
         self.taken.append(found)
         return "kept"
 
-    def answered(self, *facts, in_parts):
-        self.sent.append((*facts, in_parts))
+    def answered(self, *facts, run, in_parts):
+        self.sent.append((*facts, run, in_parts))
 
 
 async def test_reactions_come_from_the_plugin_and_the_heartbeat_names_the_sessions(channel):
@@ -2984,7 +2984,7 @@ async def test_an_answer_that_was_sent_is_known_by_its_message(channel):
     await channel_turn(adapter, "run-1", "hello")
     await adapter.send("turn_reply", run_id="run-1", error=False, one_message=True)
     await adapter.send("turn_sent", run_id="run-1", success=True, message_id="11", length=1600, in_parts=True)
-    assert [facts[1:] for facts in seen.sent] == [(10, 11, 1600, True)]
+    assert [facts[1:] for facts in seen.sent] == [(10, 11, 1600, "run-1", True)]
 
 
 async def test_only_a_persons_own_turn_may_be_told_to_ask_about_bad_ones(channel):

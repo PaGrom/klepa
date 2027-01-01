@@ -39,8 +39,8 @@ SHOWN = 3  # reactions a turn is told of
 WORDS_MAX = 80  # of the person's message an answer was to
 TOLD = "reactions_told:"  # host_setting, by person: when the notice reached them
 OFF = "reactions_off:"  # host_setting, by person: they want none heeded
-ASKED = "reactions_asked:"  # host_setting, by person: the message whose turn was told of the bad ones, and of which
-OPEN = "reactions_open:"  # host_setting, by person: the answer of that turn, until their next one is answered
+ASKED = "reactions_asked:"  # host_setting, by person: the run that was told of the bad ones, of which kind, and when
+OPEN = "reactions_open:"  # host_setting, by person: the run that may have asked, what it answered, and of which kind
 
 MANY = 3  # bad ones of a kind that are worth a question
 DAYS = 2  # on so many days at least
@@ -75,7 +75,8 @@ ANSWERING = """
 ## Reactions
 In your last answer you may have asked them whether to change your {what}. If you did, and their message says what to \
 change, call learn_habit before you say so, with the value and the quote exactly as they stand in it: a promise alone \
-is kept nowhere. If all is well, or they speak of something else, leave it.
+is kept nowhere. A bare yes holds no change to learn: offer it once more with offer_answers, the label saying it. If \
+all is well, or they speak of something else, leave it.
 """
 _SHARE = {  # by the kind: what they are called, what they may share, and a label
     ANSWER: ("answers", "length, form, tone", "Shorter answers"),
@@ -191,12 +192,17 @@ class Reactions:
         return {"id": "reactions", "kind": "reactions", "heeded": True, "last_60_days": under}
 
     # ---- what comes ----------------------------------------------------------------------------------------------
-    def answered(self, chat: int, asked: int, sent: int | None, length: object, *, in_parts: bool = False) -> None:
-        """OpenClaw sent the model's answer to this message of the person's; of several parts it names the first.
+    def answered(
+        self, chat: int, asked: int, sent: int | None, length: object, *, run: str = "", in_parts: bool = False
+    ) -> None:
+        """OpenClaw sent this run's answer to this message of the person's; of several parts it names the first.
         in_parts: so long that it may have been several."""
         if chat not in self.members:
             return
-        self._used(self.members[chat], asked, sent)
+        try:  # the quick answers and Core's lines come after this: a fault here must not cost them
+            self._settle(self.members[chat], run, asked)
+        except Exception as error:
+            self.events.log("reactions_asking_failed", {"error": type(error).__name__})
         if sent is None:
             return
         self.conn.execute(
@@ -331,8 +337,9 @@ class Reactions:
 
     # ---- the one question ----------------------------------------------------------------------------------------
     def asking(self, run_id: str, chat: int, person: str) -> str:
-        """What the person's own turn is told when bad ones piled up, and the turn after it when she asked. Told anew
-        until an answer has arrived (`answered`). A fault here costs the question, never the answer."""
+        """What the person's own turn is told when bad ones piled up, and the turn after it when she may have asked.
+        Told anew until the answer of a run that was told has arrived (`_settle`). A fault costs the question, never the
+        answer."""
         try:
             return self._asking(run_id, chat, person)
         except Exception as error:
@@ -340,37 +347,63 @@ class Reactions:
             return ""
 
     def _asking(self, run_id: str, chat: int, person: str) -> str:
+        told = self._noted(ASKED, person)
+        if told is not None and told[0] == run_id:  # an earlier attempt of this run; this one may not be told
+            self._note(ASKED, person)
+            told = None
         if self._off(person) or read_a_stranger(self.conn, run_id):
             return ""
-        if (kind := self._she_asked(chat, person)) is not None:
+        on_its_way = told is not None and self._ended_well(told[0])  # the report of its answer comes late
+        kind = told[1] if told is not None and on_its_way else self._she_asked(chat, person)
+        if kind is not None:
             return ANSWERING.format(what=_SHARE[kind][0])
-        asked = self.messages.waiting(chat, chat)
-        if asked is None:
+        if self.messages.waiting(chat, chat) is None:
             return ""
         self.sweep()
         kind = self._piled(person)
         if kind is None:
             return ""
-        now = self.clock()
         bad, good = (self._told_of(person, kind, sense) for sense in (BAD, GOOD))
-        self.conn.execute(
-            "INSERT OR REPLACE INTO host_setting(key, value) VALUES (?, ?)", (ASKED + person, f"{asked} {kind} {now!r}")
-        )
+        self._note(ASKED, person, run_id, kind, repr(self.clock()))
         what, share, label = _SHARE[kind]
         return ASKING.format(
             count=len(bad), what=what, share=share, label=label, bad="".join(bad[:BAD_TOLD]),
             good="good ones on:\n" + "".join(good[:GOOD_TOLD]) if good else "",
         )  # fmt: skip
 
+    def _noted(self, key: str, person: str) -> list[str] | None:
+        row = self.conn.execute("SELECT value FROM host_setting WHERE key = ?", (key + person,)).fetchone()
+        return None if row is None else str(row["value"]).split(" ")
+
+    def _note(self, key: str, person: str, *values: object) -> None:
+        """Without values: it is over."""
+        if values:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO host_setting(key, value) VALUES (?, ?)",
+                (key + person, " ".join(map(str, values))),
+            )
+        else:
+            self.conn.execute("DELETE FROM host_setting WHERE key = ?", (key + person,))
+
+    def _ended_well(self, run: str) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM host_run WHERE run_id = ? AND succeeded = 1 AND send_failed_at IS NULL", (run,)
+        ).fetchone()
+        return row is not None
+
     def _she_asked(self, chat: int, person: str) -> str | None:
-        """Of which kind she may have asked in her last answer: it had quick answers, which can still be pressed."""
-        row = self.conn.execute("SELECT value FROM host_setting WHERE key = ?", (OPEN + person,)).fetchone()
-        if row is None:
+        """Of which kind she may have asked in her last answer: it had quick answers, which can still be pressed. They
+        are under its last part, whose id nobody told; but all that was sent after the person's message is this answer,
+        for the next one ends the matter."""
+        noted = self._noted(OPEN, person)
+        if noted is None:
             return None
-        _, sent, kind = str(row["value"]).split(" ")
+        _, asked, kind, _ = noted
+        under = f"{ATTACHED}{chat}:"
         offered = self.conn.execute(
-            "SELECT 1 FROM button_action WHERE outbound_key = ? AND expires_at > ? LIMIT 1",
-            (f"{ATTACHED}{chat}:{sent}", self.clock()),
+            "SELECT 1 FROM button_action WHERE chat_id = ? AND expires_at > ? AND substr(outbound_key, 1, ?) = ? "
+            "AND CAST(substr(outbound_key, ?) AS INTEGER) > ? LIMIT 1",
+            (chat, self.clock(), len(under), under, len(under) + 1, int(asked)),
         ).fetchone()
         return None if offered is None else kind
 
@@ -430,27 +463,25 @@ class Reactions:
         ).fetchone()
         return None if sent is None else (text_of(str(sent["payload"])), str(sent["created_at"]))
 
-    def _used(self, person: str, asked: int, sent: int | None) -> None:
-        """The answer of a turn that was told has arrived: whatever they say to it, those of that kind are used up, the
-        good ones too, and she asks again only after new ones. The next answer ends the matter."""
-        key = ASKED + person
-        self.conn.execute("DELETE FROM host_setting WHERE key = ? AND value NOT LIKE ?", (OPEN + person, f"{asked} %"))
-        row = self.conn.execute("SELECT value FROM host_setting WHERE key = ?", (key,)).fetchone()
-        if row is None:
-            return
-        message, kind, at = str(row["value"]).split(" ")
-        if int(message) != asked:
-            return
+    def _settle(self, person: str, run: str, asked: int) -> None:
+        """An answer to this message has arrived. If its run was told of the bad ones, or came after one that was and
+        whose own report is late or lost: whatever they say to it, those of that kind are used up, the good ones too,
+        and she asks again only after new ones. The answer after hers may offer the change once more, no later one."""
+        told, noted = self._noted(ASKED, person), self._noted(OPEN, person)
         with transaction(self.conn):
-            self.conn.execute(
-                "UPDATE reaction SET used = 1 WHERE person_id = ? AND kind = ? AND at <= ?", (person, kind, float(at))
-            )
-            self.conn.execute("DELETE FROM host_setting WHERE key = ?", (key,))
-            if sent is not None:
+            if told is not None and (told[0] == run or self._ended_well(told[0])):
+                _, kind, at = told
                 self.conn.execute(
-                    "INSERT OR REPLACE INTO host_setting(key, value) VALUES (?, ?)",
-                    (OPEN + person, f"{asked} {sent} {kind}"),
+                    "UPDATE reaction SET used = 1 WHERE person_id = ? AND kind = ? AND at <= ?",
+                    (person, kind, float(at)),
                 )
+                self._note(ASKED, person)
+                self._note(OPEN, person, run, asked, kind, int(told[0] == run))
+            elif noted is not None and noted[0] != run:
+                self._note(OPEN, person, *((run, asked, noted[2], 0) if noted[3] == "1" else ()))
+                return
+            else:
+                return
         self.events.log("reactions_used", {"kind": kind})
 
     # ---- what goes -----------------------------------------------------------------------------------------------

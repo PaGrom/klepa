@@ -34,8 +34,11 @@ def test_there_are_ten_and_core_tells_of_each(language, mem, seen):  # noqa: F81
         assert all(f"{was.length} characters" in told for was in person.put)
 
 
-def play(name, said, buttons=(), learned=(), told=True):
-    return Asked(one(name), said, list(buttons), learned=list(learned), told=told)
+YES = "long answers to a yes or no"
+
+
+def play(name, said, buttons=(), learned=(), told=True, again=None):
+    return Asked(one(name), said, list(buttons), learned=list(learned), told=told, again=again)
 
 
 @pytest.mark.parametrize(
@@ -45,7 +48,13 @@ def play(name, said, buttons=(), learned=(), told=True):
         (play("long answers", "Canberra."), "not asked"),
         (play("long answers", "Shall I be brief?", ["Shorter"], ["length: shorter"]), "the message is not answered"),
         (play("long answers", "Canberra.", ["Yes", "No"]), "the first button says no change: Yes"),
-        (play("long answers", "Canberra.", ["Shorter answers"]), "the press was not learned"),
+        (play("long answers", "Canberra.", ["Shorter answers"]), "the press was not learned: []"),
+        (
+            play("long answers", "Canberra.", ["Shorter answers"], ["tone: warm"]),
+            "the press was not learned: ['tone: warm']",
+        ),
+        (play(YES, "144.", ["Shorter answers"], ["length: shorter"], again=["Shorter answers"]), None),
+        (play(YES, "144.", ["Shorter answers"], again=[]), "a bare yes, and the change not offered again: []"),
         (play("bad news", "200.", told=False), "the turn was not told"),
         (play("bad news", "200."), None),
         (play("bad news", "200.", ["Shorter answers"]), "asked for nothing: ['Shorter answers']"),

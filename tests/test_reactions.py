@@ -56,7 +56,7 @@ def sent(conn, key, chat, message, *, bot="family", text="Pay the water", method
 
 def answer(mem, reactions, asked, message, text="how long is the permit valid", chat=OWNER, in_parts=False):  # noqa: F811
     turn(mem, chat, f"run-{asked}", text, asked)
-    reactions.answered(chat, asked, message, 900, in_parts=in_parts)
+    reactions.answered(chat, asked, message, 900, run=f"run-{asked}", in_parts=in_parts)
 
 
 def test_a_reaction_on_an_answer_is_shown_to_its_person_alone(mem, seen):  # noqa: F811
@@ -364,9 +364,9 @@ def test_three_bad_ones_have_one_turn_told(mem, seen):  # noqa: F811
     assert "\\" not in told
     assert "Learn nothing before they answer." in told
     assert ask(seen) == told  # another attempt, or the replay after a turn that failed
-    seen.answered(OWNER, 199, 201, 5)  # an answer to something else
+    seen.answered(OWNER, 199, 201, 5, run="run-199")  # an answer to something else
     assert ask(seen) == told
-    seen.answered(OWNER, 200, 202, 5)
+    seen.answered(OWNER, 200, 202, 5, run="run-now")
     assert ask(seen) == ""
     assert seen.conn.execute("SELECT SUM(used) FROM reaction").fetchone()[0] == 4
     assert seen.conn.execute("SELECT 1 FROM host_setting WHERE key LIKE 'reactions_asked:%'").fetchone() is None
@@ -374,35 +374,126 @@ def test_three_bad_ones_have_one_turn_told(mem, seen):  # noqa: F811
     assert [json.loads(row[0]) for row in logged] == [{"kind": "answer"}]
 
 
-def test_the_turn_after_her_question_is_told_that_she_asked(mem, seen):  # noqa: F811
+def offers(seen, message, ident="a"):
+    """Her answer has quick answers under it: Core puts them on its last part."""
+    sent(seen.conn, f"answers:{OWNER}:{message}", OWNER, None, method="editMessageReplyMarkup")
+    seen.conn.execute(
+        "INSERT INTO button_action(id, chat_id, action, outbound_key, expires_at) VALUES (?, ?, 'answer:x', ?, ?)",
+        (ident, OWNER, f"answers:{OWNER}:{message}", seen.now[0] + DAY),
+    )
+
+
+def noted(seen):
+    return seen.conn.execute(
+        "SELECT COUNT(*) FROM host_setting WHERE key LIKE 'reactions_asked:%' OR key LIKE 'reactions_open:%'"
+    ).fetchone()[0]
+
+
+@pytest.mark.parametrize("last", [202, 203])  # of several parts OpenClaw names the first
+def test_the_turn_after_her_question_is_told_that_she_asked(mem, seen, last):  # noqa: F811
     """Else she may promise the change and keep it nowhere, as one of nine did with the real model."""
+    offers(seen, 198, "old")  # an earlier answer's own
     three(seen)
     waits(mem, 200)
     ask(seen)
-    seen.answered(OWNER, 200, 202, 5)
-    assert ask(seen) == ""  # she asked nothing
-    sent(seen.conn, f"answers:{OWNER}:202", OWNER, None, method="editMessageReplyMarkup")
-    seen.conn.execute(
-        "INSERT INTO button_action(id, chat_id, action, outbound_key, expires_at) VALUES ('a', ?, 'answer:x', ?, ?)",
-        (OWNER, f"answers:{OWNER}:202", NOW + DAY),
-    )
-    told = ask(seen)
+    seen.answered(OWNER, 200, 202, 5, run="run-now", in_parts=True)
+    assert ask(seen, run="run-2") == ""  # she asked nothing
+    offers(seen, last)
+    told = ask(seen, run="run-2")
     assert told == rx.ANSWERING.format(what="answers")
     assert ask(seen, MEMBER) == ""
-    seen.answered(OWNER, 200, 203, 5)  # another part of the same answer
-    assert ask(seen) == told
+    seen.answered(OWNER, 200, 203, 5, run="run-now")  # another part of the same answer
+    assert ask(seen, run="run-2") == told
     seen.now[0] += DAY + 1
-    assert ask(seen) == ""
+    assert ask(seen, run="run-2") == ""
     seen.now[0] = NOW
-    seen.answered(OWNER, 204, 205, 5)
-    assert ask(seen) == ""
+    seen.answered(OWNER, last, 205, 5, run="run-2")  # to their press
+    assert ask(seen, run="run-3") == ""
+
+
+def test_after_a_bare_yes_she_may_offer_it_once_more_and_then_it_is_over(mem, seen):  # noqa: F811
+    three(seen)
+    waits(mem, 200)
+    ask(seen)
+    seen.answered(OWNER, 200, 202, 5, run="run-now")
+    offers(seen, 202)
+    assert "A bare yes" in ask(seen, run="run-2")
+    seen.answered(OWNER, 204, 205, 5, run="run-2")
+    offers(seen, 205, "b")
+    assert "A bare yes" in ask(seen, run="run-3")
+    seen.answered(OWNER, 205, 206, 5, run="run-3")
+    offers(seen, 206, "c")  # of another matter
+    assert ask(seen, run="run-4") == ""
+    assert noted(seen) == 0
+
+
+def ended(seen, mem, run, message, well=1):  # noqa: F811
+    """The run that answered this message is over; of its answer nothing was told yet."""
+    seen.conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at, ended_at, succeeded) SELECT ?, 'boot', ?, ?, ?, id, ?, ?, ?, ? FROM host_message "
+        "WHERE message_id = ?",
+        (run, OWNER, OWNER, NOW, NOW, NOW + 600, NOW, well, message),
+    )
+    if well:
+        seen.conn.execute("UPDATE host_message SET answered_at = 1 WHERE message_id = ?", (message,))
+
+
+@pytest.mark.parametrize("again", ["run-now", "replay-1"])  # another attempt, or the replay after a run that failed
+def test_an_answer_of_a_turn_that_was_not_told_uses_nothing_up(mem, seen, again):  # noqa: F811
+    three(seen)
+    waits(mem, 200)
+    assert ask(seen)
+    ended(seen, mem, "run-now", 200, well=0)
+    waits(mem, 210)
+    assert ask(seen, run=again) == ""  # two wait
+    seen.answered(OWNER, 200, 202, 5, run=again)
+    seen.conn.execute("UPDATE host_message SET answered_at = 1 WHERE message_id = 200")
+    assert seen.conn.execute("SELECT SUM(used) FROM reaction").fetchone()[0] == 0
+    assert "on 3 of your answers" in ask(seen, run="run-210")
+
+
+@pytest.mark.parametrize("comes", [True, False])
+def test_she_asks_once_though_the_report_of_her_answer_is_late_or_lost(mem, seen, comes):  # noqa: F811
+    three(seen)
+    waits(mem, 200)
+    ask(seen)
+    ended(seen, mem, "run-now", 200)
+    waits(mem, 210, "yes, shorter please")
+    assert ask(seen, run="run-2") == rx.ANSWERING.format(what="answers")
+    if comes:
+        seen.answered(OWNER, 200, 202, 5, run="run-now")
+    seen.answered(OWNER, 210, 212, 5, run="run-2")
+    assert seen.conn.execute("SELECT SUM(used) FROM reaction").fetchone()[0] == 3
+    assert ask(seen, run="run-3") == ""
+    seen.answered(OWNER, 220, 222, 5, run="run-3")
+    assert noted(seen) == 0
+
+
+def test_an_answer_that_did_not_get_through_is_asked_for_anew(mem, seen):  # noqa: F811
+    three(seen)
+    waits(mem, 200)
+    told = ask(seen)
+    ended(seen, mem, "run-now", 200)
+    seen.conn.execute("UPDATE host_run SET send_failed_at = 1, succeeded = 0")
+    seen.conn.execute("UPDATE host_message SET answered_at = NULL")
+    assert ask(seen, run="replay-1") == told
+
+
+def test_a_fault_as_an_answer_arrives_costs_the_question_alone(mem, seen):  # noqa: F811
+    """The quick answers and Core's own lines come after it."""
+    seen.conn.execute("INSERT INTO host_setting(key, value) VALUES ('reactions_asked:owner', 'run-now x')")
+    seen.answered(OWNER, 200, 202, 5, run="run-now")
+    assert seen.conn.execute("SELECT 1 FROM sent_answer WHERE message_id = 202").fetchone() is not None
+    logged = seen.conn.execute("SELECT data FROM event_log WHERE kind = 'reactions_asking_failed'").fetchone()
+    assert json.loads(logged[0]) == {"error": "ValueError"}
 
 
 def test_an_answer_whose_message_is_not_known_uses_them_up_too(mem, seen):  # noqa: F811
     three(seen)
     waits(mem, 200)
     assert ask(seen)
-    seen.answered(OWNER, 200, None, None)
+    seen.answered(OWNER, 200, None, None, run="run-now")
     assert ask(seen) == ""
 
 
@@ -412,7 +503,7 @@ def test_one_that_came_while_she_asked_counts_for_the_next_time(mem, seen):  # n
     ask(seen)
     seen.now[0] += 5
     reacted(seen, 131, DOWN)
-    seen.answered(OWNER, 200, 202, 5)
+    seen.answered(OWNER, 200, 202, 5, run="run-now")
     assert seen.conn.execute("SELECT message_id FROM reaction WHERE used = 0").fetchall()[0][0] == 131
     seen.conn.execute("UPDATE host_message SET answered_at = 1")
     waits(mem, 210)
@@ -475,7 +566,7 @@ def test_the_kind_with_the_most_is_asked_of_first_and_the_other_the_next_time(me
         reacted(seen, 120 + number, DOWN, ago=number, kind="reminder")
     waits(mem, 200)
     assert "4 of your reminders" in ask(seen)
-    seen.answered(OWNER, 200, 202, 5)
+    seen.answered(OWNER, 200, 202, 5, run="run-now")
     seen.conn.execute("UPDATE host_message SET answered_at = 1")
     waits(mem, 210)
     assert "3 of your answers" in ask(seen)

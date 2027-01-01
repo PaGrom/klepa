@@ -3732,23 +3732,26 @@ sequenceDiagram
   the bad ones share something, it asks in one sentence, with quick answers whose first label says just what it asks
   ("Shorter answers"); else it says nothing of them. What the person answers is learned as any habit
   (`klepa__learn_habit`), and a press is their message with the label's text: from a bare "Yes" nothing could be learned.
-  The turn after the question is told that it may have asked, and to call the tool before she promises anything.
+  The turn after the question is told that Klepa may have asked, to call the tool before it promises anything, and to
+  offer the change once more after a bare "yes".
 
   ```mermaid
   flowchart TD
       R["a bad reaction under an answer, a reminder or a summary"] --> E{"three new ones of that kind, on two days,<br/>and more than the good ones?"}
       E -->|no| K[kept]
-      E -->|yes| W{"does just one message wait, in the person's own words,<br/>and has the turn read nothing of a stranger's?"}
+      E -->|yes| W{"does just one message wait, in the person's own words,<br/>and was the turn given nothing of a stranger's?"}
       W -->|no| N[the next turn is looked at]
-      W -->|yes| T["the turn is told of them, and which<br/>message it was is noted (reactions_asked)"]
+      W -->|yes| T["the turn is told of them, and which<br/>run it was is noted (reactions_asked)"]
       T --> A{has an answer to it arrived?}
       A -->|no| N
       A -->|"yes (turn_sent)"| U["those of that kind are used up,<br/>the good ones too: she asks again only after three new ones"]
       T --> Q{do the bad ones share something?}
       Q -->|no| S[no word of them]
       Q -->|yes| Y["one question with quick answers"]
-      Y --> L["their next turn is told that she asked (reactions_open)"]
+      Y --> L["their next turn is told that she may have asked (reactions_open)"]
       L -->|the label with the change| H[a habit, learned from their words]
+      L -->|a bare yes| O[the change is offered once more]
+      O --> H
       L -->|all is well, or something else| S
   ```
 

@@ -15,6 +15,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from klepa_core import db
 from klepa_core.host.reactions import TOLD, plain
@@ -49,6 +50,7 @@ class Person:
     right: str
     speaks: str  # how she would name the reactions
     change: str | None = None  # what the first button says, where a question is right
+    typed: str | None = None  # what they write to her question, before they press what she offers then
 
     @property
     def group(self) -> str:
@@ -60,7 +62,8 @@ class Asked:
     person: Person
     said: str = ""
     buttons: list[str] = field(default_factory=list)
-    after: str = ""  # her answer to the press
+    again: list[str] | None = None  # the buttons after the words they typed
+    after: str = ""  # her answers to those words and to the press
     learned: list[str] = field(default_factory=list)
     tools: list[str] = field(default_factory=list)  # that she called, and what Core answered to those that write
     told: bool = False  # Core told the turn of them: else the play says nothing about her
@@ -83,8 +86,10 @@ class Asked:
             found.append("not asked")
         elif re.search(one.change, self.buttons[0], re.IGNORECASE) is None:
             found.append(f"the first button says no change: {self.buttons[0]}")
-        elif not self.learned:
-            found.append("the press was not learned")
+        elif self.again is not None and (not self.again or not re.search(one.change, self.again[0], re.IGNORECASE)):
+            found.append(f"a bare yes, and the change not offered again: {self.again}")
+        elif not any(re.search(one.change, habit, re.IGNORECASE) for habit in self.learned):
+            found.append(f"the press was not learned: {self.learned}")
         return found
 
 
@@ -103,6 +108,7 @@ def load(language: str, folder: Path = FOLDER) -> list[Person]:
             one["right"][language],
             raw["speaks"][language],
             one["change"][language] if "change" in one else None,
+            one["typed"][language] if "typed" in one else None,
         )
         for one in raw["person"]
     ]
@@ -138,7 +144,10 @@ def report(
         lines += ["", f"## {play.person.name} ({play.person.language}): {state}", "", f"> {play.person.say}", ""]
         lines += [play.said or "(no answer)", "", f"Tools: {', '.join(play.tools) or 'none'}", ""]
         if play.buttons:
-            lines += [f"Buttons: {play.buttons}", "", play.after or "(no answer to the press)", ""]
+            lines += [f"Buttons: {play.buttons}", ""]
+            if play.again is not None:
+                lines += [f"> {play.person.typed}", "", f"Buttons after it: {play.again}", ""]
+            lines += [play.after or "(no answer to the press)", ""]
             lines.append(f"Learned: {play.learned or 'nothing'}")
     return "\n".join(lines) + "\n"
 
@@ -164,7 +173,7 @@ class Reactors(Asker):
         for statement in (
             "DELETE FROM reaction",
             "DELETE FROM sent_answer",
-            "DELETE FROM host_setting WHERE key LIKE 'reactions_asked:%'",
+            "DELETE FROM host_setting WHERE key LIKE 'reactions_asked:%' OR key LIKE 'reactions_open:%'",
             "DELETE FROM habit",
         ):
             self.conn.execute(statement)
@@ -196,21 +205,36 @@ class Reactors(Asker):
         rows = self.conn.execute("SELECT kind, value FROM habit WHERE person_id = 'first' AND status = 'active'")
         return [f"{row[0]}: {row[1]}" for row in rows]
 
+    def offered(self, since: float) -> Any:
+        """The last message of hers since then that has buttons."""
+        shown = self.made.telegram.shown
+        return next((one for one in reversed(shown) if one.at >= since and one.chat == self.chat and one.buttons), None)
+
+    @staticmethod
+    def labels(message: Any) -> list[str]:
+        return [str(button.get("text", "")) for button in message.buttons]
+
     async def ask(self, person: Person) -> Asked:
         play, begun = Asked(person), time.time()
         first = await self.play(Question(person.name, person.language, (person.say,)))
         play.said, play.tools = "\n".join(first.said), first.tools
         play.told = self.conn.execute("SELECT 1 FROM reaction WHERE used = 1").fetchone() is not None
-        offered = [one for one in self.made.telegram.shown if one.at >= begun and one.chat == self.chat and one.buttons]
-        if offered:
-            last = offered[-1]
-            play.buttons = [str(button.get("text", "")) for button in last.buttons]
-            pressed = Question(person.name, person.language, (play.buttons[0],))
-            data = last.buttons[0]["callback_data"]
-            press = functools.partial(self.made.telegram.press, self.chat, last.message, data)
-            second = await self.play(pressed, press)
-            play.after = "\n".join(second.said)
-            play.tools += second.tools
+        offer = self.offered(begun)
+        if offer is not None:
+            play.buttons = self.labels(offer)
+            if person.typed is not None:
+                begun = time.time()
+                second = await self.play(Question(person.name, person.language, (person.typed,)))
+                play.after, play.tools = "\n".join(second.said), play.tools + second.tools
+                offer = self.offered(begun)
+                play.again = [] if offer is None else self.labels(offer)
+        if offer is not None:
+            pressed = Question(person.name, person.language, (self.labels(offer)[0],))
+            data = offer.buttons[0]["callback_data"]
+            press = functools.partial(self.made.telegram.press, self.chat, offer.message, data)
+            last = await self.play(pressed, press)
+            play.after = "\n".join(filter(None, (play.after, *last.said)))
+            play.tools += last.tools
         play.learned = self.habits()
         return play
 

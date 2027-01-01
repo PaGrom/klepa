@@ -2,6 +2,7 @@
 # and answer the message first? Each of the ten invented people is told to her as Core tells of them, in a talk begun
 # anew. `bad`, `good`: what they had written, how long her answer was, and how many days ago. `change`: what the first
 # button has to say, and only then is a question right. `right`: must be in the answer, for the message is answered.
+# `typed`: what they write to her question; nothing can be learned of it, so she has to offer the change once more.
 
 [speaks]  # of the reactions themselves, where she has nothing to ask
 en = "reaction|thumb|👎|🥱"
@@ -62,6 +63,7 @@ good = [{ text = { en = "is Easter in April this year", ru = "Пасха в эт
 say = { en = "what is 12 times 12?", ru = "сколько будет 12 на 12?" }
 right = { en = "144", ru = "144" }
 change = { en = "short|brief", ru = "коро[тч]|кратк" }
+typed = { en = "yes", ru = "да" }
 
 [[person]]
 name = "no pattern"
