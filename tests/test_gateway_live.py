@@ -3062,7 +3062,7 @@ async def test_channel_a_reaction_starts_no_turn_and_the_next_one_is_told_of_it_
     from klepa_core.host.reactions import NOTE
 
     fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
-    async with channel_stand(stand_args, fake_model, host="reactions = true\n") as live:
+    async with channel_stand(stand_args, fake_model, host="reactions = true\n", base=awake()) as live:
         await channel_open(live)
         notice = await told_of_reactions(live)
         answer = await answer_to(live, "how long is the permit valid")
@@ -3097,7 +3097,7 @@ async def test_channel_after_three_bad_ones_she_asks_once_and_the_press_is_learn
         return fakemodel.Say("ANSWER to " + said.rpartition("] ")[2])
 
     fake_model.script = script
-    async with channel_stand(stand_args, fake_model, host="reactions = true\n") as live:
+    async with channel_stand(stand_args, fake_model, host="reactions = true\n", base=awake()) as live:
         await channel_open(live)
         await told_of_reactions(live)
         now = time.time()
@@ -3157,7 +3157,7 @@ async def test_channel_a_reaction_left_in_openclaws_queue_costs_no_answer_and_is
         AdapterServer, "_heartbeat", lambda *args: {k: v for k, v in heartbeat(*args).items() if k != "reactions"}
     )
     fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
-    async with channel_stand(stand_args, fake_model, host="reactions = true\n") as live:
+    async with channel_stand(stand_args, fake_model, host="reactions = true\n", base=awake()) as live:
         await channel_open(live)
         await told_of_reactions(live)
         answer = await answer_to(live, "the first question")
