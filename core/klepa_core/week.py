@@ -17,7 +17,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
@@ -44,7 +44,9 @@ TICK_SECONDS = 30.0
 MONTH_LATE_DAYS = 3  # a month missed on the 1st is still sent up to the 3rd (R2.0.9)
 LINES = 40  # a summary's template, cut by whole lines (R2.7)
 LINE_CHARS = 600  # one thing's own line: a longer one would leave no room for the others
+PLACE_ROOM = 100  # of it, for what stands around a thing's text where its line ends with whose it is (#1282)
 FEW_DAYS = 3  # asked what is on this week, a repeat on no more days of it stands on each of them (the owner, #1209)
+PUT_OFF_DAYS = 31  # a habit that stood still for longer begins anew: a course after the summer (#1280)
 LEFT_DAYS = 14  # a to-do not done is left over this long (§5.3; a bill's unpaid periods have no cut, R2.6)
 # the notes of an errand with a day, on it and after it: a trifle or not, the writer weighs it (#1209)
 ONE_TIME = ("one time, on its day", "one time, not done on its day")
@@ -74,6 +76,8 @@ class WeekItem:
     weight: str = ""
     say_day: date | None = None  # the day its text must have
     note: str = ""  # for the writer, what helps to weigh what is free: begun now, missed, open for long
+    before: bool = False  # an often item that was there before its first day, and is only put off (#1280)
+    others: tuple[str, ...] = ()  # the members whom alone it reminds, when the summary's person is none (#1282)
 
     def as_data(self, *, stored: bool = False) -> dict[str, object]:
         """`stored`: in a summary's row, with what only its writing needs."""
@@ -93,6 +97,8 @@ class WeekItem:
             **({"weight": self.weight} if stored and self.weight else {}),
             **({"say_day": self.say_day.isoformat()} if stored and self.say_day is not None else {}),
             **({"note": self.note} if stored and self.note else {}),
+            **({"before": True} if stored and self.before else {}),
+            **({"others": list(self.others)} if stored and self.others else {}),
         }
 
     @staticmethod
@@ -114,7 +120,13 @@ class WeekItem:
             str(data.get("weight") or ""),
             _iso(data.get("say_day")),
             str(data.get("note") or ""),
+            bool(data.get("before", False)),
+            tuple(str(each) for each in _listed(data.get("others"))),
         )
+
+    @property
+    def bill(self) -> bool:
+        return self.id.startswith(("p", "lp"))
 
 
 def _listed(value: object) -> list[object]:
@@ -163,6 +175,19 @@ def _daily(rule: Rule) -> bool:
         or (rule.kind == "days" and rule.every == 1)
         or (rule.kind == "weekly" and rule.every == 1 and len(set(rule.weekdays)) == 7)
     )
+
+
+def _of_others(thing: WeekItem, others: tuple[str, ...]) -> WeekItem:
+    """What another member has to do may be left out of this person's summary, but for a bill. An appointment stays as
+    it is: it may be the family's though one of them is reminded (#1282)."""
+    if thing.bill or thing.kind in ("event", "often"):
+        return replace(thing, others=others)
+    return replace(thing, others=others, weight="free", say_day=None)
+
+
+def _whos(items: Sequence[WeekItem]) -> dict[str, str]:
+    """By each other member that a summary's things are of, the place that stands for their name."""
+    return whose_summaries.places({who for item in items for who in item.others})
 
 
 def _made(item_id: str) -> int:
@@ -234,6 +259,7 @@ class Week:
         if not (asked or for_all):
             told, whose = whose_summaries.TOLD, (person,)
         unsaid = Unsaid(self.conn, person, self.clock())  # #1153
+        owner = next((who for who, member in self.members.items() if member.role == "owner"), person)
         for row in self.conn.execute(
             f"SELECT i.* FROM item i WHERE i.state = 'open' AND {told} "
             "AND (i.matter_id IS NULL OR EXISTS "
@@ -243,7 +269,7 @@ class Week:
             if not matters.item_visible(self.conn, person, row):
                 continue
             try:  # one broken item leaves the rest of the summary (the final review's M2)
-                found += self._of_item(
+                things = self._of_item(
                     row,
                     unsaid.item(row) or self.locale.text("plan_no_words"),
                     start,
@@ -252,6 +278,10 @@ class Week:
                     month=month,
                     by_day=by_day,
                 )
+                if things and not (asked or for_all):
+                    others = whose_summaries.others_alone(self.conn, row, person, owner, self.members)
+                    things = [_of_others(thing, others) for thing in things] if others else things
+                found += things
             except (ValueError, KeyError, TypeError) as exc:
                 self.events.log("week_item_failed", {"item": int(row["id"]), "error": type(exc).__name__})
         return sorted(found, key=lambda each: (_ORDER[each.kind], each.day, each.time or "99:99", _made(each.id)))
@@ -295,7 +325,7 @@ class Week:
             said = days if (every or first > max(start, today) if month else of_week < 7) else []
             found = [WeekItem(f"f{ident}", "often", days[0], None, text, last, times, _daily(rule), weekdays,
                               every=every, days=tuple(said[:1] if month else said),
-                              weight="free",
+                              weight="free", before=self._there_before(ident, first),
                               note=self._note(row, rule, first, last, start, month=month))] if days else []  # fmt: skip
             return found + self._left(ident, text, rule, first, start, last, todo=bool(row["todo"]) or kind == "due",
                                       left=left and not event and month and not often(rule))  # fmt: skip
@@ -355,7 +385,8 @@ class Week:
     def _note(self, row: sqlite3.Row, rule: Rule, first: date, last: date | None, start: date, *, month: bool) -> str:
         """Of a habit, what may make it worth a word after all, from fields."""
         notes = ["every week"] if not often(rule) and not month else []
-        if first >= start and not month:  # a month's line has the day it begins
+        # a month's line has the day it begins
+        if first >= start and not month and not self._there_before(int(row["id"]), first):
             notes.append("begins now")
         if row["todo"] or row["kind"] == "due":  # nobody marks an event done
             before = self._days(rule, first, start - timedelta(days=LEFT_DAYS), start - timedelta(days=1), last)
@@ -363,6 +394,18 @@ class Week:
             if len(missed) > 1:
                 notes.append(f"not done the last {len(missed)} times")
         return ", ".join(notes)
+
+    def _there_before(self, ident: int, first: date) -> bool:
+        """Whether the thing had a time in the month before what is its first day now: one that a reminder of it came
+        for, or was missed, or that was marked done (#1280). Then it was put off ("not this week") and does not begin.
+        A habit that never had a reminder nor a mark leaves no trace of that."""
+        found = self.conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
+            "WHERE r.item_id = ?1 AND f.item_occurrence >= ?3 AND f.item_occurrence < ?2) "
+            "OR EXISTS (SELECT 1 FROM item_done WHERE item_id = ?1 AND occurrence >= ?3 AND occurrence < ?2)",
+            (ident, first.isoformat(), (first - timedelta(days=PUT_OFF_DAYS)).isoformat()),
+        ).fetchone()
+        return bool(found[0])
 
     def _ahead(self, day: date | None) -> date | None:
         """A day already past helps nobody: what was to be done on it is told without it."""
@@ -551,6 +594,7 @@ class Week:
                     (person, period, start.isoformat(), self.clock(), self.clock()),
                 )
                 continue
+            whos = _whos([item for item in items if item.weight != "around"])  # of those that are stored
             cursor = self.conn.execute(
                 "INSERT OR IGNORE INTO week_summary(person_id, period, week_start, items, template, state, queued_at) "
                 "VALUES (?, ?, ?, ?, ?, 'queued', ?)",
@@ -563,11 +607,16 @@ class Week:
                     ),
                     self.template(  # what must be told, what ends, and an errand, which only the writer can weigh
                         [
-                            item
+                            self._with_whose(item, whos)
                             for item in items
                             if item.weight == "must"
-                            or item.note in ONE_TIME
-                            or (item.weight == "free" and item.until is not None and item.until <= end)
+                            or (
+                                not item.others
+                                and (
+                                    item.note in ONE_TIME
+                                    or (item.weight == "free" and item.until is not None and item.until <= end)
+                                )
+                            )
                         ],
                         start,
                         period=period,
@@ -604,6 +653,7 @@ class Week:
         name = clean(member.name) if member is not None else "the person"
         lines = []
         items = self.summary_items(summary)
+        whos = _whos(items)
         for item in items:
             parts = [item.id, item.weight, item.kind]
             if item.kind == "often":
@@ -614,7 +664,7 @@ class Week:
                 else:
                     parts.append("repeats")  # queued by a version that kept no more (#1209)
                 if item.days and month:
-                    parts.append(f"{'next' if item.every else 'begins'} on {_named(item.days[0])}")
+                    parts.append(f"{'next' if item.every or item.before else 'begins'} on {_named(item.days[0])}")
                 elif item.days:
                     parts.append("this week: " + ", ".join(map(_named, item.days)))
                 if item.until is not None:
@@ -629,6 +679,12 @@ class Week:
                     parts.append(f"until {_named(item.until)}")
                 if item.expected:
                     parts.append("usually due about that day, which no paper names: say it so")
+            if item.others:
+                who, several = " and ".join(whos[one] for one in item.others), len(item.others) > 1
+                if item.kind in ("event", "often"):
+                    parts.append(f"only {who} {'are' if several else 'is'} reminded")
+                else:
+                    parts.append(f"{who} {'do' if several else 'does'} this")
             parts += [item.note] if item.note else []
             parts.append(item.text)
             lines.append("- " + " | ".join(" ".join(clean(part).split()) for part in parts))
@@ -681,6 +737,14 @@ class Week:
                               "the summary is over")  # fmt: skip
         items, text, month = self.summary_items(summary), text.strip(), row["period"] == "month"
         wrong = _wrong_ids(items, told, left_out)
+        given = _whos(items).values()
+        if whose_summaries.misplaced(text, given, self.locale.own_words.get("before_name", ())):
+            wrong.append(
+                f"text: write {', '.join(given)} exactly as it stands, as a word of its own: the one who does "
+                "something, with no ending and after no preposition"
+                if given
+                else "text: no listed thing has a word in braces, so write none"
+            )
         if text:
             wrong += self._wrong_text(summary, text, items, set(told), month)
         elif told:  # what must be told is in there, or refused already
@@ -725,6 +789,17 @@ class Week:
             if item.id in told and item.id not in asked and item.id not in bills
             and (item.id in dayless or not has_trace(text, item.text))
         ]  # fmt: skip
+        whos = _whos(items)
+        if nobodys := [
+            item.id for item in items
+            if item.others and item.kind not in ("event", "often") and item.id in told
+            and f"whose {item.id}" not in asked and not any(whos[who] in text for who in item.others)
+        ]:  # fmt: skip
+            asked.update(f"whose {one}" for one in nobodys)
+            wrong.append(
+                f"text: another member does these, and the text does not say so: {', '.join(nobodys)}. Leave them out, "
+                "or say who by the word in braces that their line has"
+            )
         if missing:
             asked.update(missing)
             wrong.append(
@@ -776,18 +851,33 @@ class Week:
                 )
                 self.events.log("week_dropped", {"summaries": 1})
                 continue
+            names = {
+                place: str(self.conn.execute("SELECT name FROM member WHERE person_id = ?", (who,)).fetchone()[0])
+                for who, place in _whos(self.summary_items(int(row["id"]))).items()
+            }
+            text = _cut(whose_summaries.put_in(text, names))
             with transaction(self.conn):
                 count += self.outbox.enqueue_text(f"week_summary:{row['id']}", member.telegram_id, text)
                 self.conn.execute("UPDATE week_summary SET state = 'sent', sent_at = ? WHERE id = ?", (now, row["id"]))
             self.events.log("week_sent", {"written": written})
         return count
 
+    @staticmethod
+    def _with_whose(item: WeekItem, whos: Mapping[str, str]) -> WeekItem:
+        """For Core's own text: whose it is, for who reads only the line may take it for theirs."""
+        if not item.others:
+            return item
+        place = f" ({', '.join(whos[who] for who in item.others)})"
+        most = LINE_CHARS - PLACE_ROOM - len(place)  # the line has its day or time too, and a cut place has no name
+        text = item.text if len(item.text) <= most else item.text[: most - 1] + "…"
+        return replace(item, text=text + place)
+
     def _plain(self, row: sqlite3.Row, mode: str) -> str:
         """What goes when no text came: Core's template; when nothing must be told, only for who wants to hear it all
         the same, and then at least that nothing is planned (#1209)."""
         summary, template = int(row["id"]), _cut(str(row["template"]))
         if self.old(summary) or any(
-            item.weight == "must" or item.note in ONE_TIME for item in self.summary_items(summary)
+            item.weight == "must" or (item.note in ONE_TIME and not item.others) for item in self.summary_items(summary)
         ):
             return template
         if mode != "on":

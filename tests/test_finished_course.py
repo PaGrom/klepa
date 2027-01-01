@@ -330,6 +330,7 @@ def week_of(box):  # noqa: F811
     summaries = Week.__new__(Week)  # only what `items` reads
     summaries.conn, summaries.zone, summaries.clock = box[0].conn, ZONE, box[0].clock
     summaries.events = EventLog(box[0].conn)
+    summaries.members = box[0].reminders.members
     return [item.text for item in summaries.items("owner", date(2027, 1, 15), date(2027, 1, 21), left=True)]
 
 

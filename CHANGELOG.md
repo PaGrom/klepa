@@ -4,55 +4,63 @@ What a family notices in each version of Klepa. Work inside, on tests and on doc
 
 The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To upgrade, see [Upgrading](docs/upgrading.md). Modules, such as the mail, have versions and news of their own.
 
+## [0.3.115] - 2027-01-01
+
+### Changed
+- In a summary Klepa says when something is another member's to do, and leaves their small errands out.
+
+### Fixed
+- A habit that you put off for a while is no longer told in the summaries as a new one.
+
 ## [0.3.114] - 2027-01-01
 
 ### Added
-- While Klepa is set to see reactions, still off by default: a reaction under something she wrote first does what its buttons do. After three bad ones of a kind she asks once whether to change something, and learns only from your answer.
+- While Klepa is set to see reactions, still off by default: a reaction under something she wrote first does what its buttons do. After three bad ones of a kind she asks once whether to change something, and learns only from your answer. <!-- needs: reactions, rounds -->
 
 ### Fixed
 - After a restart Klepa is back a little sooner.
-- With writing first on, a look that could not start is no longer counted as one of the day's looks.
+- With writing first on, a look that could not start is no longer counted as one of the day's looks. <!-- needs: rounds -->
 
 ## [0.3.113] - 2026-12-31
 
 ### Added
-- Klepa can see the reactions under her messages. Off by default while it is tried out.
+- Klepa can see the reactions under her messages. Off by default while it is tried out. <!-- needs: owner or reactions -->
 
 ### Fixed
 - A message that came just when Klepa was too busy to begin on it is saved and answered, once.
 - What you write while Klepa is brought back from a backup is answered.
-- With writing first on, an outing with no town named counts as being where you live, so Klepa can warn of a storm on that day.
+- With writing first on, an outing with no town named counts as being where you live, so Klepa can warn of a storm on that day. <!-- needs: rounds -->
 
 ## [0.3.112] - 2026-12-31
 
 ### Fixed
-- With writing first on, Klepa no longer stands still for some seconds before she looks around, and a look that could not start is tried again.
+- With writing first on, Klepa no longer stands still for some seconds before she looks around, and a look that could not start is tried again. <!-- needs: rounds -->
 
 ## [0.3.111] - 2026-12-31
 
 ### Added
-- Web search is set up in the service chat: the key, and who may search.
-- After an upgrade Klepa says in her own words what is new.
+- Web search is set up in the service chat: the key, and who may search. <!-- needs: owner -->
+- After an upgrade Klepa says in her own words what is new. <!-- needs: owner -->
 - A family bill can be left out of one member's summaries. It stays the family's, and that member gets it back by asking.
 
 ### Changed
-- With writing first on, Klepa can ask the web and the weather about more of your plans.
+- With writing first on, Klepa can ask the web and the weather about more of your plans. <!-- needs: rounds -->
 
 ### Fixed
 - A guest's ticket is no longer taken for your own trip.
-- While a mailbox is linked, Klepa knows that it was she who asked for the password.
+- While a mailbox is linked, Klepa knows that it was she who asked for the password. <!-- needs: mail -->
 
 ## [0.3.110] - 2026-12-30
 
 ### Added
-- Writing first: twice a day Klepa looks whether there is something you need to know, and writes only when there is. It is off until you turn it on, and each member decides alone.
+- Writing first: twice a day Klepa looks whether there is something you need to know, and writes only when there is. It is off until you turn it on, and each member decides alone. <!-- needs: owner or rounds -->
 - A reminder can come just once, and Klepa says how often one comes.
 
 ## [0.3.109] - 2026-12-29
 
 ### Changed
 - The summaries of the week and the month are told in words: what matters, and what kind of time it is.
-- The card of a module's update says first what is new.
+- The card of a module's update says first what is new. <!-- needs: owner -->
 
 ### Fixed
 - "Only for me" is understood at once, also when the family's note is in another language.
@@ -60,7 +68,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.108] - 2026-12-28
 
 ### Added
-- Papers and bills that come by mail can be kept, a bill only when you press the button.
+- Papers and bills that come by mail can be kept, a bill only when you press the button. <!-- needs: mail -->
 - "What is on this week?" also names the days of what repeats.
 
 ### Fixed
@@ -78,7 +86,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.106] - 2026-12-28
 
 ### Added
-- One person can link several mailboxes.
+- One person can link several mailboxes. <!-- needs: mail -->
 - When the model's limit is used up, Klepa stays on, and answers what you wrote meanwhile once it is back.
 
 ### Changed
@@ -95,10 +103,10 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.104] - 2026-12-27
 
 ### Added
-- A card of the modules in the service chat: what is there, and what can be added.
+- A card of the modules in the service chat: what is there, and what can be added. <!-- needs: owner -->
 
 ### Changed
-- The household has one budget of web searches: 1000 in any 31 days.
+- The household has one budget of web searches: 1000 in any 31 days. <!-- needs: web-search -->
 
 ### Fixed
 - A corrected private date replaces the old one.
@@ -107,17 +115,17 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.103] - 2026-12-27
 
 ### Changed
-- The card of a module's update says in plain words what is new.
+- The card of a module's update says in plain words what is new. <!-- needs: owner -->
 
 ### Fixed
-- A restore from a backup keeps to what was forgotten or hidden after that backup was made. For older entries of this kind Klepa takes a new backup by herself at the first start of this version: restore from that one or a newer one.
+- A restore from a backup keeps to what was forgotten or hidden after that backup was made. For older entries of this kind Klepa takes a new backup by herself at the first start of this version: restore from that one or a newer one. <!-- needs: owner -->
 - What you keep to yourself from a family letter is not told to the others out of the letter either.
 
 ## [0.3.102] - 2026-12-26
 
 ### Added
-- Klepa opens a file of a mail when you ask about it.
-- Links are given to a member from the service chat, with buttons.
+- Klepa opens a file of a mail when you ask about it. <!-- needs: mail -->
+- Links are given to a member from the service chat, with buttons. <!-- needs: owner -->
 
 ## [0.3.101] - 2026-12-26
 
@@ -138,7 +146,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.99] - 2026-12-26
 
 ### Added
-- Links: Klepa looks at the page you send and says what is on it. Off until it is given to a member.
+- Links: Klepa looks at the page you send and says what is on it. Off until it is given to a member. <!-- needs: owner or links -->
 
 ### Fixed
 - A forgotten fact does not come back when its paper is read again.
@@ -174,7 +182,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.94] - 2026-12-25
 
 ### Changed
-- A mailbox is linked in smaller steps, one message each.
+- A mailbox is linked in smaller steps, one message each. <!-- needs: mail -->
 - Whoever sent a paper hears when it could not be filed.
 
 ### Fixed
@@ -225,35 +233,35 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 
 ### Changed
 - When a document moves a thing you already have, those it concerns hear of it once.
-- Every alert that says "press Resume" brings the button.
+- Every alert that says "press Resume" brings the button. <!-- needs: owner -->
 
 ### Security
-- A password sent to link a mailbox is not left in a file on your Mac.
+- A password sent to link a mailbox is not left in a file on your Mac. <!-- needs: mail -->
 
 ## [0.3.87] - 2026-12-25
 
 ### Changed
 - Faster answers to plain orders.
 - When Klepa crashes again and again, or an update fails, the owner and those who wrote hear of it.
-- Updates of Klepa's own modules are offered by themselves.
+- Updates of Klepa's own modules are offered by themselves. <!-- needs: owner -->
 
 ## [0.3.86] - 2026-12-24
 
 ### Fixed
-- Linking a mailbox from a phone: the password is read as it was pasted, and a refusal says what is wrong.
+- Linking a mailbox from a phone: the password is read as it was pasted, and a refusal says what is wrong. <!-- needs: mail -->
 
 ## [0.3.85] - 2026-12-24
 
 ### Added
-- Almost any mailbox with an app password can be linked. Klepa finds its server and asks before she signs in.
+- Almost any mailbox with an app password can be linked. Klepa finds its server and asks before she signs in. <!-- needs: mail -->
 
 ### Changed
-- The card that asks to allow a module says in plain words what Klepa will be able to do.
+- The card that asks to allow a module says in plain words what Klepa will be able to do. <!-- needs: owner -->
 
 ## [0.3.84] - 2026-12-24
 
 ### Added
-- The mail, as a module: each person links their own mailbox in the chat, and Klepa finds and reads letters there. Off until the owner adds it.
+- The mail, as a module: each person links their own mailbox in the chat, and Klepa finds and reads letters there. Off until the owner adds it. <!-- needs: owner or mail -->
 
 ### Fixed
 - "Now, and once more at 20:00" is one thing.
@@ -262,7 +270,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.83] - 2026-12-24
 
 ### Changed
-- The owner's daily status is one pinned card. A new message comes only when something needs them.
+- The owner's daily status is one pinned card. A new message comes only when something needs them. <!-- needs: owner -->
 - A receipt closes the bill it pays.
 - "Remind her now too" needs no press.
 
@@ -295,7 +303,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.79] - 2026-12-23
 
 ### Added
-- Modules, with the weather as the first one. Off until the owner turns it on.
+- Modules, with the weather as the first one. Off until the owner turns it on. <!-- needs: owner or weather -->
 
 ### Changed
 - After a pause of more than a day old messages are not answered, and their senders are told once.
@@ -332,7 +340,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.71] to [0.3.75] - 2026-12-22
 
 ### Added
-- Web search, for the people the owner names.
+- Web search, for the people the owner names. <!-- needs: owner or web-search -->
 
 ### Changed
 - What you name is removed at once.
@@ -378,13 +386,13 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.37] to [0.3.42] - 2026-12-17
 
 ### Added
-- Moving from an earlier Klepa to a new install.
-- Klepa tells the owner of files she could not read and messages that did not arrive.
+- Moving from an earlier Klepa to a new install. <!-- needs: owner -->
+- Klepa tells the owner of files she could not read and messages that did not arrive. <!-- needs: owner -->
 
 ## [0.3.21] to [0.3.36] - 2026-12-15 and 2026-12-16
 
 ### Added
-- A preview of a new way of talking to Telegram, off by default.
+- A preview of a new way of talking to Telegram, off by default. <!-- needs: owner -->
 
 ## [0.3.15] to [0.3.20] - 2026-12-14
 
@@ -398,7 +406,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 
 ### Added
 - Tabs in the family bot's chats.
-- One bot can do for both the family and the service messages.
+- One bot can do for both the family and the service messages. <!-- needs: owner -->
 
 ### Fixed
 - A press of a button no longer waits behind downloads.
@@ -419,7 +427,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.0] and [0.3.1] - 2026-12-09
 
 ### Added
-- The service bot offers a new version, and one press installs it.
+- The service bot offers a new version, and one press installs it. <!-- needs: owner -->
 
 ### Changed
 - A comment and the messages forwarded with it are one request.
@@ -427,9 +435,10 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.2.0] - 2026-12-09
 
 ### Added
-- Klepa is installed with one command and set up step by step, and you choose the model.
+- Klepa is installed with one command and set up step by step, and you choose the model. <!-- needs: owner -->
 - She learns a family's own routines from examples.
 
+[0.3.115]: https://github.com/PaGrom/klepa/releases/tag/v0.3.115
 [0.3.114]: https://github.com/PaGrom/klepa/releases/tag/v0.3.114
 [0.3.113]: https://github.com/PaGrom/klepa/releases/tag/v0.3.113
 [0.3.112]: https://github.com/PaGrom/klepa/releases/tag/v0.3.112

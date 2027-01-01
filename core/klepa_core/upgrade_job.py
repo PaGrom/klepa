@@ -94,7 +94,7 @@ class News:
     ) -> None:  # fmt: skip
         self.cfg, self.conn, self.outbox, self.events, self.clock = cfg, conn, outbox, events, clock
         self.path = cfg.data_dir / NEWS_NAME
-        self._unread = False
+        self._unread = self._from_unknown = False
         self.with_resume: Callable[[str, int, str], bool] | None = None  # as for an alert that names Resume (#904)
         self.paused: Callable[[], bool] = lambda: True  # whether Klepa still is, for the word that says so
         self.whatsnew: WhatsNew | None = None  # #1148
@@ -126,6 +126,13 @@ class News:
             self.path.unlink(missing_ok=True)
             return False
         key = f"upgrade_news:{at}"
+        if text is not None and named in (NEWS_DONE, NEWS_WITH_RESUME) and self.whatsnew is not None:
+            try:
+                self.whatsnew.since(came_from(self.cfg))
+            except Exception as exc:  # then the news are of this version alone
+                if not self._from_unknown:  # said once, not at every look
+                    self.events.log("upgrade_from_unknown", {"error": type(exc).__name__})
+                self._from_unknown = True
         if text is not None and named == NEWS_DONE and self.whatsnew is not None and not self.paused():
             whatsnew, new = self.whatsnew, None
             try:
@@ -173,6 +180,16 @@ class News:
             except Exception:  # no word of an upgrade may end Core's other loops
                 log.exception("the kept news of an upgrade could not be told")
             await sleep_or_stop(stop, NEWS_SECONDS)
+
+
+def came_from(cfg: Config) -> str:
+    """The version before this one, by the newest copy of the databases that an upgrade made: that holds also where an
+    older version ran the upgrade."""
+    from .upgrade import ASIDE_PREFIX
+
+    named = (path.name.removeprefix(ASIDE_PREFIX).rsplit("-", 1) for path in cfg.data_dir.glob(f"{ASIDE_PREFIX}*-*"))
+    copies = [(stamp, version) for version, stamp in named if version != __version__]  # not one of a later, failed one
+    return max(copies)[1]
 
 
 class UpgradeRunning(Exception):

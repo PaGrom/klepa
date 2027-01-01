@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 
 from . import matters
 from .locale import month_words
@@ -38,21 +38,71 @@ def on_whom(conn: sqlite3.Connection, item: sqlite3.Row, owner: str) -> str | No
     family's the owner. Of several, nobody."""
     if item["nudge"]:
         return matters.bill_person(item, owner)
-    repeats = item["rule"] is not None and Rule.from_json(str(item["rule"])).kind != "once"
-    rows = conn.execute(
-        "SELECT recipients, state FROM reminder WHERE item_id = ? AND state != 'cancelled'", (item["id"],)
-    ).fetchall()
-    if repeats and any(row["state"] == "active" for row in rows):
-        rows = [row for row in rows if row["state"] == "active"]
-    reminded = {person for row in rows for person in json.loads(row["recipients"])}
-    if reminded:
+    if reminded := _reminded(conn, item):
         return reminded.pop() if len(reminded) == 1 else None
     space = str(item["space_id"])
     if space.startswith("personal:"):
         return space.removeprefix("personal:")
     if item["source"] == "person":
         return str(item["created_by"])
-    return owner if repeats and item["kind"] == "due" else None
+    return owner if _repeats(item) and item["kind"] == "due" else None
+
+
+def _repeats(item: sqlite3.Row) -> bool:
+    return item["rule"] is not None and Rule.from_json(str(item["rule"])).kind != "once"
+
+
+def _reminded(conn: sqlite3.Connection, item: sqlite3.Row) -> set[str]:
+    rows = conn.execute(
+        "SELECT recipients, state FROM reminder WHERE item_id = ? AND state != 'cancelled'", (item["id"],)
+    ).fetchall()
+    if _repeats(item) and any(row["state"] == "active" for row in rows):
+        rows = [row for row in rows if row["state"] == "active"]
+    return {person for row in rows for person in json.loads(row["recipients"])}
+
+
+def others_alone(
+    conn: sqlite3.Connection, item: sqlite3.Row, person: str, owner: str, members: Collection[str]
+) -> tuple[str, ...]:
+    """Whom alone the thing reminds, a bill by its morning line, when this person is none of them (#1282). Nobody when
+    it reminds this person too, or no member at all."""
+    reminded = _reminded(conn, item) | ({matters.bill_person(item, owner)} if item["nudge"] else set())
+    return () if person in reminded else tuple(sorted(reminded.intersection(members)))
+
+
+# In what the model reads and writes of a summary no other member is named (#1282): each has a place there, and Core
+# puts the name in as the text goes out.
+_PLACE = re.compile(r"(?<!\w)\{who[1-9]\d*\}(?![\w{]|[-\u2010\u2011]\w)")
+_BEFORE_PLACE = re.compile(r"(\w+)\s+\{who[1-9]")
+_NO_PLACE = re.compile(r"\{\s*who|\bwho\d", re.IGNORECASE)
+
+
+def places(people: Collection[str]) -> dict[str, str]:
+    return {person: f"{{who{n}}}" for n, person in enumerate(sorted(people), 1)}
+
+
+def misplaced(text: str, given: Collection[str], before: Collection[str] = ()) -> bool:
+    """Whether a place is written in another way than it was given, or after a word that gives a name another form
+    (`before`, the language's own): no name could be put there."""
+    if any(found.lower() in before for found in _BEFORE_PLACE.findall(text)):
+        return True
+    return any(found not in given for found in _PLACE.findall(text)) or bool(_NO_PLACE.search(_PLACE.sub("", text)))
+
+
+def put_in(text: str, names: Mapping[str, str]) -> str:
+    """`names`: by their places."""
+    return _PLACE.sub(lambda found: names.get(found[0], found[0]), text)
+
+
+def as_sent(conn: sqlite3.Connection, key: str, text: str) -> str:
+    """A message of Core's as a later turn may read it: of a summary, without the names that Core put in."""
+    kind, _, number = key.partition(":")
+    if kind != "week_summary":
+        return text
+    row = conn.execute("SELECT COALESCE(text, template) FROM week_summary WHERE id = ?", (number,)).fetchone()
+    if row is None or not _PLACE.search(str(row[0])):
+        return text
+    return _PLACE.sub("another member", str(row[0]))
 
 
 def say(

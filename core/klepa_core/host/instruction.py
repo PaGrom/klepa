@@ -133,7 +133,17 @@ Each listed thing has a weight. must: always tell it, with its day when that is 
 has a time also with its time. free: tell it only when it ends, begins or changes, has waited long, was missed several \
 times, or makes a day really full; a habit that a reminder tells anyway belongs in left_out. An errand of one time on \
 its day: tell it, with its day, when it must be planned for or somebody needs it (a purchase, a medicine, something to \
-hand in or fetch); a trifle done in a minute at home belongs in left_out. Never tell the times of a course, nor a \
+hand in or fetch); a trifle done in a minute at home belongs in left_out.
+
+"{{who1}} does this" in a line ("{{who1}} and {{who2}} do this"): other members do it, and this person has nothing to \
+do. Never put it among what they have to do. An errand belongs in left_out; tell it only when it matters to this \
+person too, and a bill always, each with who does it. "only {{who1}} is reminded": most likely that member goes there \
+alone (a haircut, a doctor), so say who; a child's or the whole family's (a dinner, guests, a trip) you tell as the \
+family's, without who is reminded. Core puts the name in the place of {{who1}}: write it exactly so, as the one who \
+does something ("{{who1}} sees to the cake"), never with an ending or after a preposition, and in words that fit a man \
+and a woman alike.
+
+Never tell the times of a course, nor a \
 reminder or when one comes. What is "usually due about" a day is said as a guess.
 
 "Around it" is what you know of this time. It is context, not a list to tell: at most two sentences of it. Name a \

@@ -1,3 +1,3 @@
 """Klepa engine Core."""
 
-__version__ = "0.3.114"
+__version__ = "0.3.115"

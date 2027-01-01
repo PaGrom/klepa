@@ -973,6 +973,13 @@ plan_words = [
 # in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;
 # not: one that is lost turns the fact round; ends: what is written after a number; secret: it is no family fact then
 [own_words]
+# after these a name takes another form, and Core puts it in only as it is configured (#1282)
+before_name = [
+    "u", "kod", "od", "do", "za", "sa", "bez", "o", "na", "po", "pri", "kroz", "iz", "nad", "pred", "pod", "između",
+    "oko", "pored", "umesto", "osim", "posle", "nakon", "protiv", "zbog", "prema", "ka", "uz", "у", "код",
+    "од", "до", "за", "са", "без", "о", "на", "по", "при", "кроз", "из", "над", "пред", "под", "између", "око",
+    "поред", "уместо", "осим", "после", "након", "против", "због", "према", "ка", "уз",
+]
 # what a number is the number of (#1039, #1153), each form by itself: words that also mean something else beside a
 # number ("office 7 pm", "class 7") are left out
 room = [

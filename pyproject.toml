@@ -1,6 +1,6 @@
 [project]
 name = "klepa-engine"
-version = "0.3.114"
+version = "0.3.115"
 description = "Family second-brain engine for agent hosts: a Telegram gatekeeper that stores documents durably and keeps personal spaces private."
 readme = "README.md"
 license = "MIT"
@@ -41,6 +41,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["core/klepa_core"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"CHANGELOG.md" = "klepa_core/CHANGELOG.md"  # what is new after an upgrade is told from it (#1267)
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

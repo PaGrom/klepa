@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 from ..no_longer import left_of
 from ..originals import READABLE
 from ..processing.jobs import job_kind
+from ..whose_summaries import as_sent
 from .served import Item, clean, label
 
 KEEP = 3  # this many of the latest
@@ -192,6 +193,7 @@ class Recent:
                 break
             if str(key).split(":", 1)[0] not in STARTED or not (text := text_of(payload)):
                 continue
+            text = as_sent(self.conn, str(key), text)  # no other member's name (#1282)
             # what was forgotten since, or is kept from them since, is not said again from here (#1142)
             left = left_of(self.conn, person, str(key), text, str(created_at), self.clock())
             if text := _cut(left, FIND_MAX if str(key).startswith("find:") else TEXT_MAX):

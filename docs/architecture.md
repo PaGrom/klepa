@@ -1373,29 +1373,33 @@ flowchart TD
     T -->|no| X[dropped]
 ```
 - **What is new (#1148).** Code: `whatsnew.py`, the unit in `host/reader.py`, `write_news` in `host/tools.py`; tables
-  `news_told` and `news_unit` (schema 72). The author of a change that a family notices writes one English sentence into
-  `core/klepa_core/news/<number of the pull request>.toml`; with `needs = "<module>"` it counts only where somebody has that
-  module. New is what ships and is not in `news_told`; the migration put in all that shipped with it, so a new install
-  begins with nothing new, and a rollback takes the marks back with the database.
-  - Core gives the 12 newest lines, and nothing of the family, to the owner's reader: one turn with `# Klepa's news` and
+  `news_told` and `news_unit` (schema 72). The one source is `CHANGELOG.md` (#1267, `changelog.py`): the wheel carries
+  it, and the release notes open with the same lines. A line may end in `<!-- needs: mail -->`: a module, an entry of
+  Core's own, a switch (`reactions`, `web-search`) or `owner`; `owner or rounds` is a thing that is off until the owner
+  turns it on. It counts only where all it names is there; a name that Klepa does not know, or a remark that she cannot
+  read, keeps the line back. New are the lines of the versions after the newest one in `news_told`. Where that has none,
+  the version the upgrade came from is put in first (it stands in the name of the upgrade's copy of the databases), so an
+  upgrade over several versions tells of all of them, and a new install of none. A rollback takes the marks back with the
+  database.
+  - Core gives 12 lines, the newest first and repairs last, and nothing of the family, to the owner's reader: one turn with `# Klepa's news` and
     the one tool `write_news`. It picks one to three and says them in the family's language, or says that none is worth a
     message. Core refuses ids it did not list, a digit that no told line holds, and whatever Telegram would make a link, a
     mention, a command or a phone number of.
   - There is one message, never a second one. It waits for the words at most 3 minutes from the upgrade's end. At once and
     without them it goes when nothing is new, no reader runs, the usage limit is used up, or the turn failed; so does the
     one that says Klepa is still paused.
-  - With the words, or with "nothing worth it", every line that ships is marked in the message's own transaction. Without
+  - With the words, or with "nothing worth it", the version is marked in the message's own transaction. Without
     them the lines stay new for the next upgrade.
 
 ```mermaid
 flowchart TD
-    K["upgrade_news.json: it is done"] --> L{"lines not in news_told<br/>that this family has?"}
-    L -->|none| P["the plain sentence, at once;<br/>all lines marked"]
+    K["upgrade_news.json: it is done"] --> L{"lines of versions after the last told<br/>that this family has?"}
+    L -->|none| P["the plain sentence, at once;<br/>the version is marked"]
     L -->|"some, but Klepa is paused, no reader runs,<br/>the limit is used up, or it is 3 minutes late"| Q["the plain sentence, at once;<br/>the lines stay new"]
     L -->|some| U["news_unit queued:<br/>the owner's reader, write_news"]
     U -->|"failed, or 3 minutes over"| Q
     U -->|"nothing worth it"| P
-    U -->|written| M["one message: the plain sentence<br/>and Klepa's words; all lines marked"]
+    U -->|written| M["one message: the plain sentence<br/>and Klepa's words; the version is marked"]
 ```
 - **Pruning.** Only the old and the new venv are kept, and the last two copies aside. In the unnamed install's root,
   `PROGRAMS_HOME`, nothing but `venv` and `venv-<d>.<d>.<d>` is touched. Instance names have no dots, so an
@@ -5468,7 +5472,8 @@ flowchart TD
   | `around` | an event that lies over the whole period | no line of its own, only what the time is like (below) |
 
 - **Core's template,** for when no text came: a head, what is `must`, and of what is `free` only what ends in the period and a one-time task, on its day or left over, better told than lost; the days (a week's and a month's first week when the 1st is a Monday by weekday and date, the rest of a month as `dd.mm · <line>`), `14:30 · <event>`, `📄 Due: <due>`, what is left; at most 40 lines and 4,000 characters, cut by whole lines with "…and N more", one thing's line at 600 characters. No habit and no open to-do is in it.
-- **The turn:** the reader issues a queued summary before anything else, on the reader peer of the person's own space, with the summary instruction ("# Klepa week", the family's language) and one tool, `write_week`; Core refuses any other, and `write_week` to anyone else. Its message lists the things by id, weight, kind, day, time, end and times, and what helps to weigh a free one (`every week`, `begins now`, `not done the last 3 times`, `open since` a day), cleaned of Core's and the gateway's marks. The instruction asks for a few warm sentences: the kind of week first, then what matters most, by name, then the short things; never a reminder or when one comes, no course's times, no advice about what nobody knows.
+- **The turn:** the reader issues a queued summary before anything else, on the reader peer of the person's own space, with the summary instruction ("# Klepa week", the family's language) and one tool, `write_week`; Core refuses any other, and `write_week` to anyone else. Its message lists the things by id, weight, kind, day, time, end and times, and what helps to weigh a free one (`every week`, `begins now`, `not done the last 3 times`, `open since` a day), cleaned of Core's and the gateway's marks. A habit begins (`begins now` in a week, `begins on` a day in a month) only when it had no time in the 31 days before its first day: put off by a week it has a later first day too, and is no news (#1280); a course that goes on after the summer is. Core knows it by the thing's own history, never by its words: a reminder of it came or was missed for an earlier day, or an earlier day was marked done. Then a month says only when it is `next on`. A habit with neither a reminder nor such a mark leaves no trace, so put off it still begins. The instruction asks for a few warm sentences: the kind of week first, then what matters most, by name, then the short things; never a reminder or when one comes, no course's times, no advice about what nobody knows.
+- **What another member does** (#1282; `whose_summaries.others_alone`). A thing whose reminders go to other members alone, or a bill whose morning line asks another, is not this person's to do, though they may see it. Its line says `{who1} does this`, and but for a bill its weight is `free`, so that an errand is left out. An appointment keeps its weight and says `only {who1} is reminded`: it may be the whole family's. A thing for both, or one that reminds nobody, has no such note. No other member is named in the message: `{who1}` is a place, the model writes it as it stands, and Core puts the name in as it sends the text. In `week_summary` the text and the template keep the place, and a later turn that is shown the sent summary (what Klepa sent lately, a reply to it) reads "another member". A text that tells such a to-do and has no place in it is asked about once; one with a place written otherwise is refused, and so is one after a preposition where the language then changes the name (`before_name` in a locale's `own_words`). A part that the person themself quotes out of the sent message stays as they quoted it. Core's template leaves another's errands out and puts the name after a bill or an appointment.
 - **"Around it"** (`rounds/around.py`) is the message's second part: what the time is like, as context and not as a list to tell. Core makes it when the turn is made, not when the summary is queued, so what was forgotten in between is not in it; when it fails, the turn goes without it (`week_around_failed`). It has, each part only when there is something:
   - what goes on, **from plans**: the events of weight `around`;
   - what goes on, **from papers**: guests on a ticket whose flights nobody wants to be reminded of are no plan, and still they are there. Core looks at the date facts of the papers under the open things this person may see, and gives those of one paper with a day in the period, or with one before it and one after it at most 60 days apart. Days of two papers are never joined. Not a thing with a marked bill, a date that repeats or was only asked for as a reminder, a day a listed thing tells already, one that was a chore of the period and is done, one whose open plan is kept out of the summaries, or a paper of which somebody else keeps a part. At most five things and four days of each, every text on one line of 160 characters. A dropped plan stays dropped: it is a no to a reminder, not to knowing;
