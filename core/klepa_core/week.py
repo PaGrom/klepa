@@ -725,8 +725,8 @@ class Week:
             + " Of each thing: its id, its weight, its kind, its day, more, and what it is. Kinds: event happens (at "
             "its time when one is given); due must be done or paid by its day; left is still not done from before; "
             "often repeats; open is a to-do with no day. "
-            f"At most {most_chars(month, len(_each_told(items)))} characters.{empty} Write the summary and call klepa__write_week with "
-            "it and every id, in told or in left_out; then answer with the one word: done."
+            f"At most {most_chars(month, len(_each_told(items)))} characters.{empty} Write the summary and call "
+            "klepa__write_week with it and every id, in told or in left_out; then answer with the one word: done."
         )
         around = self._around(str(row["person_id"]), start, last, items, month=month)
         return head + "\n\n" + ("\n".join(lines) if lines else "(nothing)") + around
