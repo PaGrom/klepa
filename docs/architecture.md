@@ -1682,7 +1682,7 @@ flowchart LR
 
 **The adapter link** (`host/adapter.py`, `host/turns.py`). The adapter plugin talks to Core over a Unix socket, 0600 in a 0700 directory:
 - every message is HMAC-SHA256 signed over its exact bytes with `keys/adapter.key` and carries `(boot_id, seq)`. Core's answers are signed too. A message without the right signature changes nothing;
-- `heartbeat`, every 5 seconds, carries the policy the host runs with, the plugin's hash, its registrations, the model and the runtime;
+- `heartbeat`, every 5 seconds, carries the policy the host runs with, the plugin's hash, its registrations, the model and the runtime. While no Core listens on the socket, the plugin tries each second for some two minutes (120 tries), then every 5 seconds again, so a Core that restarts goes through its gate some 2 seconds sooner (#1248). Three more beats come a second apart once Core is back, for one that comes before Core's own look at the gateway does not count. A Core that is there and slow, or refuses, is not asked more often;
 - `dispatch` comes from `before_dispatch`: every message OpenClaw read, before anything else happens to it. Core answers whether it is handled or goes on to a turn. `press` brings a button pressed, and `spooled` a message Core missed;
 - `prompt_built` comes from `before_prompt_build`. Core answers with its instruction, the tools the turn may use (none for the probes) and the text a person reads when the model fails;
 - `turn_start` comes from `before_agent_run`. A turn is registered only when it answers an open message of that person's chat, and only after `before_prompt_build` ran for that run, so the prompt carries Core's instruction. Which message it answers is told under [A person's message](#a-persons-message). A registered turn reaches the model; in HOLD and STOPPED it is blocked with the hold text, and while the usage limit is used up with none (Core tells the person itself, #1164). A message is taken only by a live turn of the same boot: after a crash, the new process's run of the turn takes it (scenario 32);
@@ -2100,7 +2100,7 @@ sequenceDiagram
     C->>C: start: delete the token file, channels.stop<br/>(unconfirmed: stop the gateway quietly)
     L->>L: rm -f channel-bot.token
     L->>G: exec gateway (channel stopped: no token)
-    P->>C: heartbeat (signed, every 5 s)
+    P->>C: heartbeat (signed, every 5 s,<br/>each second while no Core listens, 120 times)
     C->>G: /startupz, hooks
     C->>G: agent RPC on klepa-probe:<random>
     G->>P: before_agent_run
