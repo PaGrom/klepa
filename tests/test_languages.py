@@ -2233,7 +2233,7 @@ def test_an_ordinary_question_leaves_in_any_of_them(text):
 @pytest.mark.parametrize(("code", "bad", "good"), [
     ("ru", "В среду у {who1} стрижка.", "В среду {who1} идёт на стрижку."),
     ("uk", "У середу до {who1} прийдуть гості.", "У середу {who1} йде на стрижку."),
-    ("sr", "U sredu kod {who1} dolaze gosti.", "U sredu {who1} ide na šišanje."),
+    ("sr", "U sredu kod {who1} dolaze gosti.", "U sredu {who1} ide na šišanje, a tortu radi {who1}."),
     ("en", "", "On Wednesday the haircut is for {who1}."),
 ])  # fmt: skip
 def test_no_name_is_put_after_a_word_that_would_change_it(code, bad, good):
