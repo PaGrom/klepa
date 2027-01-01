@@ -94,7 +94,7 @@ class News:
     ) -> None:  # fmt: skip
         self.cfg, self.conn, self.outbox, self.events, self.clock = cfg, conn, outbox, events, clock
         self.path = cfg.data_dir / NEWS_NAME
-        self._unread = False
+        self._unread = self._from_unknown = False
         self.with_resume: Callable[[str, int, str], bool] | None = None  # as for an alert that names Resume (#904)
         self.paused: Callable[[], bool] = lambda: True  # whether Klepa still is, for the word that says so
         self.whatsnew: WhatsNew | None = None  # #1148
@@ -130,7 +130,9 @@ class News:
             try:
                 self.whatsnew.since(came_from(self.cfg))
             except Exception as exc:  # then the news are of this version alone
-                self.events.log("upgrade_from_unknown", {"error": type(exc).__name__})
+                if not self._from_unknown:  # said once, not at every look
+                    self.events.log("upgrade_from_unknown", {"error": type(exc).__name__})
+                self._from_unknown = True
         if text is not None and named == NEWS_DONE and self.whatsnew is not None and not self.paused():
             whatsnew, new = self.whatsnew, None
             try:

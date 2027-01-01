@@ -455,7 +455,19 @@ def test_an_install_begins_with_nothing_told_and_its_first_upgrade_says_from_whe
 
 def test_an_upgrade_that_does_not_say_from_where_is_told_all_the_same(new, core):
     new.conn.execute("DELETE FROM news_told")
-    new.it.turns = False
+    core.events = Seen()
     kept(new)
+    assert not core.tell()  # the words are being written
+    assert not core.tell()
+    assert core.events.names == ["upgrade_from_unknown"]  # once, not at every look
+    new.now[0] = AT + 180
     assert core.tell()
     assert texts(new.conn) == [new.cfg.locale.service_text("upgrade_done", version=__version__)]
+
+
+class Seen:
+    def __init__(self):
+        self.names = []
+
+    def log(self, name, data):
+        self.names.append(name)
