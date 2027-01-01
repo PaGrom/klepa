@@ -146,6 +146,19 @@ def dealt_with(
     )  # fmt: skip
 
 
+def unheard(conn: sqlite3.Connection, person: str, since: float) -> list[sqlite3.Row]:
+    """Open things that a fresh filing added since then and whose notice has not reached the person: what Core set
+    of them they do not know yet (#1230). One that waits for its turn has told them nothing."""
+    return conn.execute(
+        "SELECT * FROM item i WHERE i.state = 'open' AND EXISTS ("
+        "SELECT 1 FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id WHERE e.item_id = i.id "
+        "AND e.kind = 'added' AND f.fresh = 1 AND e.created_at >= ? AND NOT EXISTS ("
+        "SELECT 1 FROM filing_notice n, json_each(n.effects) j WHERE n.person_id = ? AND n.state = 'sent' "
+        f"AND j.value = e.id AND NOT {matters.IN_VAIN})) ORDER BY i.id",
+        (since, person),
+    ).fetchall()
+
+
 def stands(conn: sqlite3.Connection, item: int) -> dict[str, Any]:
     """When the thing is, and whom it reminds when and how often: what a person was told of it (#867, #874). Not the
     day a reminder begins on: its lead and the thing's day say it, and what moved there and back is as it was."""

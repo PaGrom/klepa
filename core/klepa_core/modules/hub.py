@@ -716,6 +716,7 @@ class ModuleHub:
         """A tool of an entry of Core's own: no module is asked. A stranger's words in its answer come last, under the
         heading of outside text, and count as a `query`'s: they are not of an account of the person's."""
         tool, given = f"{entry.id}_{name}", dict[str, Any]()
+        before = self.store.conn.total_changes
 
         def log(outcome: str, size: int = 0) -> None:  # with what the entry lets be kept, never what was asked
             self.store.log(entry.id, person_id, run_id, name, "query", given, outcome, size)
@@ -727,7 +728,8 @@ class ModuleHub:
             if entry is not MAIL_KEEP and self._left(run_id) <= 0:  # it brings nothing to read, and keeps a long one
                 raise ToolRefused(ENOUGH, reason="module share")
             said = await self.builtins[tool](person_id, chat_id, row_id, attempt, checked)
-        except ToolRefused:
+        except ToolRefused as exc:
+            exc.nothing_done = entry.changes and self.store.conn.total_changes == before
             log("refused")
             raise
         given = {key: checked[key] for key in entry.tools[name]["logged"] if key in checked}

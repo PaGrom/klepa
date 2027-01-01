@@ -5321,13 +5321,26 @@ async def test_a_members_day_becomes_a_note_the_search_finds(stand_args, fake_mo
         [note] = live.cfg.host_dir.glob("workspace-m*/memory/*-day.md")
         assert note.read_text().splitlines()[1:] == [f'- {before:%H:%M} "{said}"']
         assert note.stat().st_mode & 0o777 == 0o600
+        # a note of the other member's own, written after the day's: a search that finds it has an index from after both
+        noted(live, OWNER, "- the tiles for the bathroom are paid, GNUSTONE\n")
         found = lambda: [text for text in live.sent() if "FOUND:" in text]  # noqa: E731
-        live.telegram.add_text(MEMBER, "WHERE-IS-IT?", **{"from": who})
-        await wait_until(lambda: len(found()) == 1, timeout=90)
-        assert "ZEBRASTONE" in found()[0]
-        live.telegram.add_text(OWNER, "WHERE-IS-IT?")
-        await wait_until(lambda: len(found()) == 2, timeout=90)
-        assert "ZEBRASTONE" not in found()[1]
+
+        async def asked_until(word, chat, **more):
+            """OpenClaw answers from its last published index while a newer one is being made, and says so (#1276). So
+            the question comes again, as a person's later one would. All the answers."""
+            first, until = len(found()), time.monotonic() + 90
+            while True:
+                count = len(found())
+                live.telegram.add_text(chat, "WHERE-IS-IT?", **more)
+                await wait_until(lambda count=count: len(found()) > count, timeout=90)
+                if word in found()[-1] and "pending updates" not in found()[-1]:
+                    return found()[first:]
+                assert time.monotonic() < until, found()[-1]
+                await asyncio.sleep(1)
+
+        await asked_until("ZEBRASTONE", MEMBER, **{"from": who})
+        others = await asked_until("GNUSTONE", OWNER)
+        assert not [text for text in others if "ZEBRASTONE" in text]
         bodies = [raw.decode("utf-8", "replace") for raw in fake_model.raw[asked:]]
         mornings = [body for body in bodies if "What this member said on" in body]  # their own turns alone
         assert mornings

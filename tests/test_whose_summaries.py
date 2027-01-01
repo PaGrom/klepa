@@ -12,6 +12,7 @@ from klepa_core.host.tools import ToolRefused
 from klepa_core.recurrence import Rule
 from test_filing_turn import fb, fcall, filing_run  # noqa: F401  (fb is a fixture)
 from test_memory_tools import call, mem, module_said, turn  # noqa: F401  (mem is a fixture)
+from test_one_message import WAITS, a_letter, press
 from test_plan_tools import box, rows  # noqa: F401  (box is a fixture)
 from test_tools import NOW, store
 from test_week import make_week
@@ -168,6 +169,52 @@ def test_whom_a_repeating_bill_reminded_once_does_not_count_when_it_reminds_anot
     conn.execute(f"INSERT INTO reminder({columns}, state) SELECT {listed}, ? FROM reminder", (state,))
     says(box, OWNER, "not in Member's", id=f"i{item}", in_summary=False, summaries_of="Member")
     assert told() == ({"owner"} if decides else {"owner", "member"})
+
+
+def test_a_reminder_that_waits_for_the_button_counts_as_set(box, told):  # noqa: F811
+    """#1243: after a letter, one for another member waits for the press, and the thing is not its maker's meanwhile."""
+    a_bill(box, MINE, chat=MEMBER)
+    says(box, MEMBER, "not in mine", **OUT)
+    turn(box, OWNER, "run-1", "what does this letter say?", 900)
+    a_letter(box)
+    answer = call(box, "plan", NEXT | {"remind": [{"for": "Member"}]}, run_id="run-1")
+    assert [one["status"] for one in answer["reminders"]] == [WAITS]
+    assert "summaries" not in answer  # nor is it told what Member chose
+    ident = answer["id"]
+    says(box, OWNER, "nor in Member's", id="i1", in_summary=True, summaries_of="Member")
+    said = says(box, OWNER, "show it to Member", id=ident, in_summary=True, summaries_of="Member")
+    assert ("Member: not changed" in said["say"], said["summaries"]) == (True, {"their_own": "tell it"})
+    for beside, decides in (("true", False), ("false", True)):  # right now, beside the thing: none of its set (#832)
+        box[0].conn.execute("UPDATE pending_reminder SET payload = json_set(payload, '$.beside', json(?))", (beside,))
+        said = says(box, MEMBER, "show it to Owner", id=ident, in_summary=True, summaries_of="Owner")
+        assert ("Owner: not changed" not in said.get("say", "")) is decides
+    press(box)
+    said = says(box, OWNER, "show it to Member", id=ident, in_summary=True, summaries_of="Member")
+    assert "Member: not changed" in said["say"]
+
+
+@pytest.mark.parametrize("over", [False, True])
+def test_one_that_still_comes_again_counts_beside_a_repeating_one(box, told, over):  # noqa: F811
+    """#1243: Member's extra one has come and comes again each hour until its done: the bill is on both meanwhile."""
+    [item] = paper_bills(box, "Pay the internet", maker="member")
+    conn = box[0].conn
+    made = conn.execute("PRAGMA table_info(reminder)").fetchall()
+    columns = ", ".join(row[1] for row in made if row[1] not in ("id", "state", "next_due", "recipients"))
+    extra = conn.execute(
+        f"INSERT INTO reminder({columns}, recipients, state, next_due) SELECT {columns}, '[\"member\"]', 'done', NULL "
+        "FROM reminder"
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO reminder_firing(reminder_id, version, occurrence, due_at, missed, state, created_at, "
+        "item_occurrence, next_repeat_at) VALUES (?, 1, 'x', ?, 0, 'sent', ?, '2027-01-20', ?)",
+        (extra, NOW - 60, NOW - 60, None if over else NOW + 3000),
+    )
+    says(box, OWNER, "not in Member's", id=f"i{item}", in_summary=False, summaries_of="Member")
+    assert told() == ({"owner"} if over else {"owner", "member"})
+    done = "INSERT INTO item_done(item_id, occurrence, done_by, done_at) VALUES (?, '2027-01-20', 'member', 1)"
+    conn.execute(done, (item,))  # its day is done: no more of it comes, whatever its next time says
+    [thing] = conn.execute("SELECT * FROM item").fetchall()
+    assert whose_summaries.on_whom(conn, thing, "owner") == "owner"
 
 
 def test_with_no_reminder_it_is_theirs_who_planned_it(box, told):  # noqa: F811

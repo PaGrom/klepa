@@ -4,6 +4,14 @@ What a family notices in each version of Klepa. Work inside, on tests and on doc
 
 The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To upgrade, see [Upgrading](docs/upgrading.md). Modules, such as the mail, have versions and news of their own.
 
+## [0.3.117] - 2027-01-01
+
+### Fixed
+- When something could not be changed or sent, Klepa says so, and not that it is done.
+- Yesterday's buttons under a daily reminder end when today's message comes.
+- A reminder that was to come once does not come again when you take its "done" back. The thing stays open in your lists.
+- Klepa no longer offers to remind you of something that she has just set a reminder for.
+
 ## [0.3.116] - 2027-01-01
 
 ### Fixed
@@ -443,6 +451,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 - Klepa is installed with one command and set up step by step, and you choose the model. <!-- needs: owner -->
 - She learns a family's own routines from examples.
 
+[0.3.117]: https://github.com/PaGrom/klepa/releases/tag/v0.3.117
 [0.3.116]: https://github.com/PaGrom/klepa/releases/tag/v0.3.116
 [0.3.115]: https://github.com/PaGrom/klepa/releases/tag/v0.3.115
 [0.3.114]: https://github.com/PaGrom/klepa/releases/tag/v0.3.114
