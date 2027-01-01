@@ -363,6 +363,15 @@ def _own(statement: str, quote: str, **more: object) -> Callable[[fakemodel.Requ
     return made
 
 
+def _learned(kind: str, value: str, quote: str) -> Callable[[fakemodel.Request], Answer]:
+    def made(request: fakemodel.Request) -> Answer:
+        if not _steps(request):
+            return fakemodel.Call("klepa__learn_habit", {"kind": kind, "value": value, "quote": quote})
+        return fakemodel.Say(f"All right, {json.loads(request.tool_results[-1])['status']}.")
+
+    return made
+
+
 def _mine(request: fakemodel.Request) -> Answer:
     if not _steps(request):
         return fakemodel.Call("klepa__recall", {"mine": True})
@@ -449,6 +458,10 @@ TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the p
     "it was serviced": _own("the boiler was serviced", "it was serviced"),
     "How much is the rent?": lambda request: _lease(request),
     "to call the bank": _remind("Call the bank", 1, "10:00"),
+    "Don't keep notes": _learned("notes", "off", "Don't keep notes of what I tell you"),
+    "you may keep notes": _learned("notes", "on", "you may keep notes of what I say again"),
+    "the reactions I put": _learned("reactions", "off", "pay no attention to the reactions I put on your messages"),
+    "begin with the birthdays": _learned("summary", "begin with the birthdays", "always begin with the birthdays"),
     "to pick up the photos": _remind("Pick up the photos", 2, "11:00"),
 }
 

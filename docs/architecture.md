@@ -1682,7 +1682,7 @@ flowchart LR
 
 **The adapter link** (`host/adapter.py`, `host/turns.py`). The adapter plugin talks to Core over a Unix socket, 0600 in a 0700 directory:
 - every message is HMAC-SHA256 signed over its exact bytes with `keys/adapter.key` and carries `(boot_id, seq)`. Core's answers are signed too. A message without the right signature changes nothing;
-- `heartbeat`, every 5 seconds, carries the policy the host runs with, the plugin's hash, its registrations, the model and the runtime;
+- `heartbeat`, every 5 seconds, carries the policy the host runs with, the plugin's hash, its registrations, the model and the runtime. While no Core listens on the socket, the plugin tries each second for some two minutes (120 tries), then every 5 seconds again, so a Core that restarts goes through its gate some 2 seconds sooner (#1248). Three more beats come a second apart once Core is back, for one that comes before Core's own look at the gateway does not count. A Core that is there and slow, or refuses, is not asked more often;
 - `dispatch` comes from `before_dispatch`: every message OpenClaw read, before anything else happens to it. Core answers whether it is handled or goes on to a turn. `press` brings a button pressed, and `spooled` a message Core missed;
 - `prompt_built` comes from `before_prompt_build`. Core answers with its instruction, the tools the turn may use (none for the probes) and the text a person reads when the model fails;
 - `turn_start` comes from `before_agent_run`. A turn is registered only when it answers an open message of that person's chat, and only after `before_prompt_build` ran for that run, so the prompt carries Core's instruction. Which message it answers is told under [A person's message](#a-persons-message). A registered turn reaches the model; in HOLD and STOPPED it is blocked with the hold text, and while the usage limit is used up with none (Core tells the person itself, #1164). A message is taken only by a live turn of the same boot: after a crash, the new process's run of the turn takes it (scenario 32);
@@ -2100,7 +2100,7 @@ sequenceDiagram
     C->>C: start: delete the token file, channels.stop<br/>(unconfirmed: stop the gateway quietly)
     L->>L: rm -f channel-bot.token
     L->>G: exec gateway (channel stopped: no token)
-    P->>C: heartbeat (signed, every 5 s)
+    P->>C: heartbeat (signed, every 5 s,<br/>each second while no Core listens, 120 times)
     C->>G: /startupz, hooks
     C->>G: agent RPC on klepa-probe:<random>
     G->>P: before_agent_run
@@ -3678,6 +3678,7 @@ sequenceDiagram
     Pl->>O: with each heartbeat's answer, and before each dispatch: any reactions?
     Pl->>C: reactions: chat, message, user, emoji
     C->>C: a member's own chat, told, not off, a message of Klepa's: kept
+    C->>C: under a find: as its two buttons, no turn
     C-->>Pl: ok
     Pl->>O: out of the queue
     P->>O: their next message
@@ -3685,19 +3686,79 @@ sequenceDiagram
     Pl->>Pl: before_model_request: a note still there is cut out
 ```
 
-- **A reaction does nothing.** It starts no turn, ticks nothing off, and answers and confirms nothing: a tap on a message
-  twice sends one by accident. What it was put on is known by `outbound.telegram_message_id` (a find, a reminder, a bill's
+- **A reaction does nothing, but under a find.** It starts no turn, ticks nothing off, and answers and confirms nothing: a
+  tap on a message twice sends one by accident. What it was put on is known by `outbound.telegram_message_id` (a find, a reminder, a bill's
   nudge, a week's or month's summary) or by `sent_answer`, where Core notes which Telegram message became the answer to
   which message of the person's. A later part of an answer long enough to be split counts as that answer while nothing else
   stands between. Under anything else (a notice, a question or a confirmation of Core's, the System tab, the person's own
   words) it is dropped.
 - **In a topic the person made themselves** OpenClaw keeps a session of its own, which the heartbeat does not name: a
   reaction there reaches Core with the next message in that topic.
-- **What it says** is one list for every language: good, bad, only politeness (not kept), and unclear. A custom emoji comes
-  as a number and is dropped. A second one on the same message replaces the first.
+- **What it says** is one list for every language: good, bad, only politeness, and unclear. Politeness is not
+  kept, but where it stands in place of one that did something under a find: that row stays, as unclear. A custom emoji
+  comes as a number and is dropped. A second one on the same message replaces the first.
 - **The next turns** see the last three on answers, for a day, under "What Klepa itself sent": the emoji, the answer's time
-  and the first words of the person's message, read from the inbound journal at that moment. Those under a find, a reminder
-  or a summary are kept and shown nowhere yet.
+  and the first words of the person's message, read from the inbound journal at that moment. Those under a reminder or a
+  summary are kept, and shown only when she may ask about them.
+- **Under a find** (`FindButtons.reacted`), for the seven days its buttons live, a good one is noted as "Useful" and a bad
+  one as "Not for me". Neither does more than that button does, and no model is involved.
+
+  ```mermaid
+  stateDiagram-v2
+      [*] --> Open: a find is sent
+      Open --> Good: 👍
+      Open --> Bad: 👎
+      Good --> Bad: 👎
+      Bad --> Good2: 👍, nothing chosen yet
+      Good2 --> Bad2: 👎
+      Bad2 --> Good2: 👍
+      Open --> Final: a button
+      Good --> Final: a button
+      Bad --> Final: a choice under the question
+      Good: Useful, the buttons still work
+      Bad: Not for me, ticked, and the question is asked
+      Good2: Useful, ticked, and the question is closed
+      Bad2: Not for me, ticked, and nothing is asked again
+      Final: no reaction changes it any more
+  ```
+
+  `reaction.applied` says that what `find.pressed` holds is the reaction's; a press takes it off. Politeness and an unclear
+  sign leave all as it is, and so does any reaction on a find that was forgotten, on one they have already said "not this"
+  about in words, or on the question where they live.
+- **Nothing is learned from them by themselves** (`Reactions.asking`). Three bad ones of a kind (answers, reminders,
+  summaries) within 60 days, on two days at least and more than the good ones of that kind, have one turn of the person's
+  told, after "What Klepa itself sent": of the newest five bad ones and three good ones the sign, the time, the length, and
+  to which words of theirs, or for a reminder and a summary its own first words. The model answers the message first. When
+  the bad ones share something, it asks in one sentence, of all its answers, with quick answers whose first label says just
+  that
+  ("Shorter answers"); else it says nothing of them. What the person answers is learned as any habit
+  (`klepa__learn_habit`), and a press is their message with the label's text: from a bare "Yes" nothing could be learned.
+  The turn after the question is told that Klepa may have asked, to call the tool before it promises anything, and to
+  offer the change once more after a bare "yes".
+
+  ```mermaid
+  flowchart TD
+      R["a bad reaction under an answer, a reminder or a summary"] --> E{"three new ones of that kind, on two days,<br/>and more than the good ones?"}
+      E -->|no| K[kept]
+      E -->|yes| W{"does just one message wait, in the person's own words,<br/>and was the turn given nothing of a stranger's?"}
+      W -->|no| N[the next turn is looked at]
+      W -->|yes| T["the turn is told of them, and which<br/>run it was is noted (reactions_asked)"]
+      T --> A{has an answer to it arrived?}
+      A -->|no| N
+      A -->|"yes (turn_sent)"| U["those of that kind are used up,<br/>the good ones too: she asks again only after three new ones"]
+      T --> Q{do the bad ones share something?}
+      Q -->|no| S[no word of them]
+      Q -->|yes| Y["one question with quick answers"]
+      Y --> L["their next turn is told that she may have asked (reactions_open)"]
+      L -->|the label with the change| H[a habit, learned from their words]
+      L -->|a bare yes| O[the change is offered once more]
+      O --> H
+      L -->|all is well, or something else| S
+  ```
+
+  Core builds the prompt before it knows which message the run answers, and before the plugin tells of a forward. So it
+  looks at what waits in the chat (`OwnMessages.waiting`): with two messages waiting, a forward, a file, a press, or a text
+  Core could not read at Telegram, the turn is not told and a later one is.
 - **The model never reads OpenClaw's own note** ("System: [time] Telegram reaction added: … on msg 42"), which would stand in
   the next prompt when the plugin did not take it out in time. `before_model_request` cuts it out of every request, its
   history too, up to the message's number and no further, for the person's words may follow on the same line. A block or a
@@ -5581,6 +5642,8 @@ What a press under a find does:
 flowchart TD
     M["a find, its buttons for 7 days"] -->|"put it down, remind me, show me<br>(one, when the look named it; 24 hours)"| A["a quick answer: their own word,<br>and their own turn with all its questions"]
     M -->|Useful| U["noted, and ticked"]
+    M -.->|"a good or a bad reaction (#1255)"| U
+    M -.-> W
     M -->|Not for me| W{"What should I not write first about?"}
     W --> X1["only this: its matters"]
     W --> X2["this sender, or this site"]
@@ -6098,6 +6161,10 @@ flowchart LR
   - *What is each test's own:* Core, started afresh and through the whole gate; `core.db`, the journal, the documents;
     the fake Telegram and the model, on the ports the gateway knows; a config of its own, for Core restarts the gateway
     itself when what it gives the gateway changed.
+  - *What the gate does not look at twice* (#1248): the first look for the model's sign-in, a process of OpenClaw's of
+    2 s, is answered by the stand, for a gate has seen it at the gateway's last start, and no test that keeps its gateway takes
+    it away. The model's probe comes after it all the same. Every later look in the test is the real one: of a Core that
+    starts again, or of a gateway that does, also for this test's own config.
   - *What stays:* OpenClaw's process, its config, its log and its state, without the saved media. The chats are reset as
     Core forgets one, and every other session is deleted. A chat is not deleted: OpenClaw's Telegram plugin would put
     its last messages into the next turn, and a reset after it would make the chat the gateway owner's (#766). Telegram's ids and Core's message numbers go on from the last test's,
@@ -6226,6 +6293,7 @@ flowchart LR
   - stage 3b: `tests/test_extraction.py` (once per text version, waiting while a record is read, Core's records, cancelled batches and records without text left out, a stale version, newest first and a quiet album), `tests/test_reader.py` (an extraction only when no reading waits, never while a person's turn is live, its end, back-off, attempts and overruns, a restart; its turn on its own record only, a personal record's facts personal, at most 30 facts, an ended one doing nothing; a done one retiring older facts), `tests/test_knowledge.py` (a new version hides what it did not find again, never a person's word or a person's turn's fact), `tests/test_adapter.py` (the extractor instruction and tools), and the live test: a stored document gets its facts in the background after the person's turn;
   - stage 3a: `tests/test_knowledge.py` (quotes, values, a date's day, month in numbers and year, same, updated, conflict, forget and restore, habits, spaces, disclosure), `tests/test_messages.py` (own text and voice; forwarded, another member's or a file never), `tests/test_memory_tools.py` (the four tools, private and anti-laundering spaces, search's facts, forget with a button), and the live tests: remember then recall, a habit in the next turn's system prompt, a document asking for a habit gets none (scenario 17).
   - a member's day: `tests/test_dayfilter.py` (what is left out, and the sums, days and hours that may stay), `tests/test_daynotes.py` (which days, a clock change, a restore, the look for what was forgotten, tries, a restart, the file's rights, no words in the table or the log, the tool's gate), `tests/test_exam_nights.py`, and through the real gateway `test_a_members_day_becomes_a_note_the_search_finds`. `python -m exam nights` plays 43 invented days with the real model, 13 of them rough, and counts what it names against marks made by hand; `python -m exam mornings` asks it the next day's questions with and without the note, each in a talk begun anew (`tests/test_exam_mornings.py`)
+  - three bad reactions of a kind (#1255): `tests/test_reactions.py` (when it is enough, who is told, using them up, the press that is learned) and, through the real gateway, `test_channel_after_three_bad_ones_she_asks_once_and_the_press_is_learned`. `python -m exam asks` plays ten invented people with the real model: long answers, no pattern, bad news (`tests/test_exam_asks.py`)
   - forgetting a thing: `tests/test_forgetting.py` (whose notes, what a look shows and takes, parts, equal lines, undo, crashes), `tests/test_forget_turn.py` (the unit's place, tries, the tool's gate, the word to the asker)
   - `tests/test_tools.py`: make_pdf for the person and the message the turn answers, lists of their own type only, what it cannot do; the version in search and get.
   - S48 and the forum's example #77177 (3) (the album's PDF, the order fixed in words into version 2, a trip's album with no PDF, two people's drafts, S37): `tests/test_drafts.py` and, through the real gateway, `tests/test_gateway_live.py`.

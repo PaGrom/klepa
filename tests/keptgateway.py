@@ -210,6 +210,22 @@ def restore_agents(kept: KeptGateway, core_db: Path) -> None:
         conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('host_message', ?)", (kept.tests * 10_000,))
 
 
+def signed_in(monkeypatch: Any) -> None:
+    """Core's first look for the model's sign-in on a kept gateway is answered here (#1248): a gate has seen it at the
+    gateway's last start, no test that keeps its gateway takes it away, and the look is a process of OpenClaw's of 2 s.
+    The model's probe comes right after it all the same. Every later look is the real one: of a Core that starts again,
+    or starts its gateway again."""
+    real, looked = rt.model_token_stored, []
+
+    def stored(*args: Any, **options: Any) -> bool | None:
+        if looked:
+            return real(*args, **options)
+        looked.append(True)
+        return True
+
+    monkeypatch.setattr(rt, "model_token_stored", stored)
+
+
 def in_order(items: list[Any]) -> list[Any]:
     """The live tests that may take a kept gateway first, together: one that starts its own stops the kept one."""
 

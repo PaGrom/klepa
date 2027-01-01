@@ -199,6 +199,16 @@ async def test_new_times_give_no_more_rounds_a_day_than_there_are_times(home):
     assert await home.tick("2026-12-29 11:30") == 1
 
 
+@pytest.mark.parametrize(("why", "given"), [("not started", 1), ("no ending", 0)])
+async def test_a_look_that_never_began_takes_no_look_of_the_day(home, why, given):
+    home.on(since=f"{DAY} 08:00")
+    for hour in ("11:00", "11:30"):
+        home.conn.execute("UPDATE round_pref SET times = ?", (f'["{hour}","18:00"]',))
+        assert await home.tick(f"{DAY} {hour}") == 1
+        home.conn.execute("UPDATE round SET state = 'failed', why = ? WHERE state = 'queued'", (why,))
+    assert await home.tick(f"{DAY} 18:00") == given
+
+
 @pytest.mark.parametrize("broken", [{"times": '["noon"]'}, {"times": "[1]"}, {"times": "x"}, {"days": '["Mo"]'}])
 async def test_times_that_cannot_be_read_stop_nobody_elses_round(home, broken):
     home.on(since=f"{DAY} 08:00", **broken)
