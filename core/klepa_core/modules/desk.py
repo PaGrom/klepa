@@ -85,6 +85,8 @@ class Entry(Protocol):
 
     def is_on(self, person: str) -> bool: ...
 
+    def is_asked(self, person: str) -> bool: ...  # offered, and not answered yet
+
     def turned(self, does: str, person: str) -> str: ...  # done; what the owner is told
 
 
@@ -538,7 +540,10 @@ class ModuleDesk:
         ]
         for one in self._own():
             title = self._say(f"module_{one}_button")
-            parts.append((title, self._say(f"module_does_{one}"), self._on_for(self._have(one))))
+            entry, stands = self.entries.get(one), self._on_for(self._have(one))
+            if entry is not None:  # "off for everyone" alone would read as an offer that was lost (#1296)
+                stands = "\n".join([stands, *(entry.line(who) for who in self.names if entry.is_asked(who))])
+            parts.append((title, self._say(f"module_does_{one}"), stands))
             actions.append((title, f"{OWN_ACTION}{one}"))
         if self.bot.on_search is not None:
             title = self._say("module_web_search_title")

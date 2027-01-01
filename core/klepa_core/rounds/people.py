@@ -77,7 +77,22 @@ class People:
         say, name = self.locale.service_text, self.names[person]
         if (stands := self.standing(person)) == "on":
             return self.locale.count("looks", self.looked(person), person=name)
+        if stands == "offered" and (goes := self._goes_at(person)) is not None:
+            return say("module_rounds_offers", person=name, time=goes)
         return say("module_rounds_offered" if stands == "offered" else "module_own_has_not", person=name)
+
+    def is_asked(self, person: str) -> bool:
+        return self.standing(person) == "offered"
+
+    def _goes_at(self, person: str) -> str | None:
+        """The hour at which the question to them leaves, while it waits for the end of the quiet hours (#1296): the
+        message's own. None once it has left; one that is only tried again is in another state."""
+        row = self.conn.execute(
+            "SELECT o.next_attempt_at FROM button_action b JOIN outbound o ON o.idempotency_key = b.outbound_key "
+            "WHERE b.action = ? AND b.used_at IS NULL AND o.state = 'PENDING' AND o.next_attempt_at > ?",
+            (f"{ROUNDS_ACTION}on:{person}", self.clock()),
+        ).fetchone()
+        return None if row is None else f"{datetime.fromtimestamp(float(row[0]), self.zone):%H:%M}"
 
     def button(self, person: str) -> tuple[str, str]:
         stands = self.standing(person)
@@ -91,6 +106,8 @@ class People:
         (self.give if does == "on" else self.take)(person)
         on, off = "on" if self.is_on(person) else "asks", "taken_back" if was == "offered" else "off"
         how = on if does == "on" else off
+        if how == "asks" and (goes := self._goes_at(person)) is not None:
+            return self.locale.service_text("module_rounds_asks_later", person=self.names[person], time=goes)
         return self.locale.service_text(f"module_rounds_{how}", person=self.names[person])
 
     # ---- the owner's press -------------------------------------------------------------------------------------------

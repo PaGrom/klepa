@@ -868,10 +868,12 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_rounds_card": ("people",),
     "module_rounds_provider": ("provider",),
     "module_rounds_offered": ("person",),
+    "module_rounds_offers": ("person", "time"),  # #1296: it waits for the end of the quiet hours
     "module_rounds_offer_button": ("person",),
     "module_rounds_back_button": ("person",),
     "module_rounds_on": ("person",),
     "module_rounds_asks": ("person",),
+    "module_rounds_asks_later": ("person", "time"),
     "module_rounds_off": ("person",),
     "module_rounds_taken_back": ("person",),
     "module_removed": ("title",),

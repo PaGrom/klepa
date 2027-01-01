@@ -101,6 +101,48 @@ def test_an_offer_waits_for_the_morning_and_one_taken_back_takes_no_press(home):
     assert store.on_since(home.conn, "member") is None
 
 
+def test_the_owner_hears_when_an_offer_made_at_night_goes_out(home):
+    """#1296: the other saw nothing until the morning, and to the owner it looked lost."""
+    home.now[0] = at("2026-12-28 23:30")
+    says = "Done. Nora: it is night now, so Klepa asks in their own chat in the morning, at 08:00."
+    assert home.of.turned("on", "member") == says
+    assert home.of.line("member") == "• Nora: Klepa asks in the morning, at 08:00"
+    assert home.of.button("member") == ("Take it back: Nora", "off")
+    home.conn.execute("UPDATE outbound SET next_attempt_at = ?", (at("2026-12-29 07:15"),))
+    assert home.of.line("member").endswith("at 07:15")  # the message's own time, not one counted again
+    home.now[0] = at("2026-12-29 08:00")
+    assert home.of.line("member") == "• Nora: offered, no answer yet"
+
+
+def test_after_midnight_it_is_the_same_morning(home):
+    home.now[0] = at("2026-12-29 01:30")
+    assert home.of.turned("on", "member").endswith("in the morning, at 08:00.")
+
+
+def test_an_offer_sent_by_day_says_no_time_at_night(home):
+    home.of.turned("on", "member")
+    home.conn.execute("UPDATE outbound SET state = 'CONFIRMED'")
+    home.now[0] = at("2026-12-28 23:30")
+    assert home.of.line("member") == "• Nora: offered, no answer yet"
+    home.conn.execute("UPDATE outbound SET state = 'RETRY_WAIT', next_attempt_at = ?", (home.now[0] + 60,))
+    assert home.of.line("member") == "• Nora: offered, no answer yet"  # tried again in a minute: no morning
+
+
+def test_for_the_owner_it_is_on_at_once_at_night_too(home):
+    home.now[0] = at("2026-12-28 23:30")
+    assert home.of.turned("on", "owner").startswith("Done. Tom: writing first is on.")
+    assert home.of.line("owner") == "• Tom: on, looked 0 times in the last week"
+
+
+def test_a_question_after_a_restore_at_night_has_its_time_too(home):
+    home.of.turned("on", "member")
+    home.press("Turn on", "member")
+    store.after_restore(home.conn, home.now[0])
+    home.now[0] = at("2026-12-28 23:30")
+    home.of.tell_restored()
+    assert home.of.line("member") == "• Nora: Klepa asks in the morning, at 08:00"
+
+
 def test_when_the_owner_turns_it_off_who_had_it_is_told(home):
     home.of.turned("on", "member")
     home.press("Turn on", "member")
