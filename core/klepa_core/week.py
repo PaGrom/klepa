@@ -74,6 +74,7 @@ class WeekItem:
     weight: str = ""
     say_day: date | None = None  # the day its text must have
     note: str = ""  # for the writer, what helps to weigh what is free: begun now, missed, open for long
+    before: bool = False  # an often item that was there before its first day, and is only put off (#1280)
 
     def as_data(self, *, stored: bool = False) -> dict[str, object]:
         """`stored`: in a summary's row, with what only its writing needs."""
@@ -93,6 +94,7 @@ class WeekItem:
             **({"weight": self.weight} if stored and self.weight else {}),
             **({"say_day": self.say_day.isoformat()} if stored and self.say_day is not None else {}),
             **({"note": self.note} if stored and self.note else {}),
+            **({"before": True} if stored and self.before else {}),
         }
 
     @staticmethod
@@ -114,6 +116,7 @@ class WeekItem:
             str(data.get("weight") or ""),
             _iso(data.get("say_day")),
             str(data.get("note") or ""),
+            bool(data.get("before", False)),
         )
 
 
@@ -295,7 +298,7 @@ class Week:
             said = days if (every or first > max(start, today) if month else of_week < 7) else []
             found = [WeekItem(f"f{ident}", "often", days[0], None, text, last, times, _daily(rule), weekdays,
                               every=every, days=tuple(said[:1] if month else said),
-                              weight="free",
+                              weight="free", before=self._there_before(ident, first),
                               note=self._note(row, rule, first, last, start, month=month))] if days else []  # fmt: skip
             return found + self._left(ident, text, rule, first, start, last, todo=bool(row["todo"]) or kind == "due",
                                       left=left and not event and month and not often(rule))  # fmt: skip
@@ -355,7 +358,8 @@ class Week:
     def _note(self, row: sqlite3.Row, rule: Rule, first: date, last: date | None, start: date, *, month: bool) -> str:
         """Of a habit, what may make it worth a word after all, from fields."""
         notes = ["every week"] if not often(rule) and not month else []
-        if first >= start and not month:  # a month's line has the day it begins
+        # a month's line has the day it begins
+        if first >= start and not month and not self._there_before(int(row["id"]), first):
             notes.append("begins now")
         if row["todo"] or row["kind"] == "due":  # nobody marks an event done
             before = self._days(rule, first, start - timedelta(days=LEFT_DAYS), start - timedelta(days=1), last)
@@ -363,6 +367,17 @@ class Week:
             if len(missed) > 1:
                 notes.append(f"not done the last {len(missed)} times")
         return ", ".join(notes)
+
+    def _there_before(self, ident: int, first: date) -> bool:
+        """Whether the thing had a time before what is its first day now: one that a reminder of it came for, or was
+        missed, or that was marked done (#1280). Then it was put off ("not this week") and does not begin."""
+        found = self.conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
+            "WHERE r.item_id = ?1 AND f.item_occurrence < ?2) "
+            "OR EXISTS (SELECT 1 FROM item_done WHERE item_id = ?1 AND occurrence < ?2)",
+            (ident, first.isoformat()),
+        ).fetchone()
+        return bool(found[0])
 
     def _ahead(self, day: date | None) -> date | None:
         """A day already past helps nobody: what was to be done on it is told without it."""
@@ -614,7 +629,7 @@ class Week:
                 else:
                     parts.append("repeats")  # queued by a version that kept no more (#1209)
                 if item.days and month:
-                    parts.append(f"{'next' if item.every else 'begins'} on {_named(item.days[0])}")
+                    parts.append(f"{'next' if item.every or item.before else 'begins'} on {_named(item.days[0])}")
                 elif item.days:
                     parts.append("this week: " + ", ".join(map(_named, item.days)))
                 if item.until is not None:

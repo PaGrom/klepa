@@ -603,6 +603,95 @@ def test_what_has_not_begun_says_in_a_month_when_it_begins(core_db):
     assert "| every week on Monday | begins on Monday 2027-04-12 | at 18:00 |" in told(week, "2027-04-01")[0]
 
 
+def came(conn, made, day, *, state="sent", reminder="active"):
+    """A reminder of the thing had its time for that day."""
+    remind(conn, made, "18:00")
+    [number] = conn.execute("SELECT MAX(id) FROM reminder").fetchone()
+    conn.execute("UPDATE reminder SET state = ? WHERE id = ?", (reminder, number))
+    conn.execute(
+        "INSERT INTO reminder_firing(reminder_id, version, occurrence, due_at, state, created_at, item_occurrence) "
+        "VALUES (?, 1, ?, 1, ?, 1, ?)",
+        (number, day, state, day),
+    )
+
+
+def was_reminded_of(conn, made, day):
+    came(conn, made, day)
+
+
+def was_reminded_of_by_one_taken_off_since(conn, made, day):
+    came(conn, made, day, reminder="cancelled")
+
+
+def had_a_time_the_mac_slept_through(conn, made, day):
+    came(conn, made, day, state="missed")
+
+
+def was_done(conn, made, day):
+    matters.close(conn, made, day, "owner", AT_NINE)
+
+
+BEFORE = [was_reminded_of, was_reminded_of_by_one_taken_off_since, had_a_time_the_mac_slept_through, was_done]
+
+
+@pytest.mark.parametrize("history", BEFORE)
+def test_a_habit_only_put_off_does_not_begin_in_a_month(core_db, history):
+    """#1280: three old habits, each put off by a week, were told as if they began."""
+    week = make_week(core_db, clock=nine("2027-04-01"))
+    made = item(week.conn, "gym", day="2027-03-29", rule={"kind": "weekly", "weekdays": [0]})
+    history(week.conn, made, "2027-03-29")
+    matters.update_item(week.conn, made, AT_NINE, on_date="2027-04-12")
+    [line] = told(week, "2027-04-01")
+    assert line.startswith(f"- f{made} | free | often | every week on Monday | next on Monday 2027-04-12 | ")
+    assert "begin" not in line
+
+
+@pytest.mark.parametrize("history", BEFORE)
+def test_a_habit_only_put_off_does_not_begin_in_a_week(wk, history):
+    weekly = item(wk.conn, "swimming", day="2027-01-06", rule=WEEKLY, at="17:00")
+    often = item(wk.conn, "gym", day="2027-01-04", rule={"kind": "weekly", "weekdays": [0, 2, 4]})
+    history(wk.conn, weekly, "2027-01-06")
+    history(wk.conn, often, "2027-01-08")
+    matters.update_item(wk.conn, weekly, AT_NINE, on_date="2027-01-13")
+    matters.update_item(wk.conn, often, AT_NINE, on_date="2027-01-13")
+    found = lines_of(wk)
+    assert found["swimming"] == "free | event | Wednesday 2027-01-13 | 17:00 | every week"
+    assert "| this week: Wednesday 2027-01-13, Friday 2027-01-15" in found["gym"]
+    assert "begin" not in found["gym"]
+
+
+def test_a_new_habit_begins_though_another_was_there_before_and_its_own_first_day_is_marked(core_db):
+    week = make_week(core_db, clock=nine("2027-04-01"))
+    monday = {"kind": "weekly", "weekdays": [0]}
+    old = item(week.conn, "gym", day="2027-03-29", rule=monday)
+    new = item(week.conn, "choir", day="2027-04-12", rule=monday)
+    came(week.conn, old, "2027-03-29")
+    came(week.conn, new, "2027-04-12")
+    was_done(week.conn, old, "2027-03-29")
+    was_done(week.conn, item(week.conn, "pills", day="2027-04-10", rule={"kind": "daily"}), "2027-04-10")
+    found = lines_of(week, "2027-04-01")
+    assert "| begins on Monday 2027-04-12" in found["choir"]
+    assert "| begins on Sunday 2027-04-11" in found["pills"]
+
+
+def test_a_habit_put_off_that_ends_in_the_month_still_says_its_end(core_db):
+    week = make_week(core_db, clock=nine("2027-04-01"))
+    made = item(week.conn, "gym", day="2027-04-12", rule={"kind": "weekly", "weekdays": [0]}, end="2027-04-26")
+    came(week.conn, made, "2027-03-29")
+    assert lines_of(week, "2027-04-01")["gym"].startswith(
+        "free | often | every week on Monday | next on Monday 2027-04-12 | until Monday 2027-04-26"
+    )
+
+
+def test_what_the_chat_asks_for_still_has_the_day_a_habit_goes_on(core_db):
+    week = make_week(core_db, clock=nine("2027-04-01"))
+    made = item(week.conn, "gym", day="2027-04-12", rule={"kind": "weekly", "weekdays": [0]})
+    came(week.conn, made, "2027-03-29")
+    [only] = week.items("owner", date(2027, 4, 1), date(2027, 4, 30), left=True, month=True)
+    assert only.as_data()["days"] == ["2027-04-12"]
+    assert "before" not in only.as_data()
+
+
 def test_a_month_sent_late_does_not_say_that_what_has_begun_begins(core_db):
     week = make_week(core_db, clock=nine("2027-04-03"))
     made = item(week.conn, "pills", day="2027-04-02", rule={"kind": "daily"})
