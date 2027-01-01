@@ -184,6 +184,8 @@ def _daily(rule: Rule) -> bool:
 def _of_others(thing: WeekItem, others: tuple[str, ...]) -> WeekItem:
     """What another member has to do may be left out of this person's summary, but for a bill. An appointment stays as
     it is: it may be the family's though one of them is reminded (#1282)."""
+    if thing.awaited:  # nobody has anything to do yet (#1285)
+        return thing
     if thing.bill or thing.kind in ("event", "often"):
         return replace(thing, others=others)
     return replace(thing, others=others, weight="free", say_day=None)
@@ -626,7 +628,7 @@ class Week:
                     ),
                     self.template(  # what must be told, what ends, and an errand, which only the writer can weigh
                         [
-                            item if item.awaited else self._with_whose(item, whos)
+                            self._with_whose(item, whos)
                             for item in items
                             if item.weight == "must"
                             or (
@@ -812,7 +814,7 @@ class Week:
         whos = _whos(items)
         if nobodys := [
             item.id for item in items
-            if item.others and item.kind not in ("event", "often") and item.id in told and not item.awaited
+            if item.others and item.kind not in ("event", "often") and item.id in told
             and f"whose {item.id}" not in asked and not any(whos[who] in text for who in item.others)
         ]:  # fmt: skip
             asked.update(f"whose {one}" for one in nobodys)

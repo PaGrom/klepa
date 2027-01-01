@@ -273,6 +273,14 @@ def test_the_week_says_it_too(core_db):
     assert "its bill has not come yet; the one before is paid" in lines_of(week, "2027-04-12")["internet"]
 
 
+def test_who_pays_it_is_not_said_before_it_is_here(wk):
+    """A bill of the household is the owner's to pay, and the other member reads of it too."""
+    _, _, new = bill(wk.conn, "internet")
+    _, _, here = bill(wk.conn, "nursery", this="filing")
+    found = {one.id: one.others for one in wk.items("member", FIRST, LAST, left=True, month=True)}
+    assert found == {f"p{new}": (), f"p{here}": ("owner",)}
+
+
 def test_it_is_kept_with_the_summary(wk):
     _, _, new = bill(wk.conn, "internet")
     found = month(wk)[f"p{new}"]
