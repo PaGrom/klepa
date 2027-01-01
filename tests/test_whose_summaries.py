@@ -211,6 +211,10 @@ def test_one_that_still_comes_again_counts_beside_a_repeating_one(box, told, ove
     )
     says(box, OWNER, "not in Member's", id=f"i{item}", in_summary=False, summaries_of="Member")
     assert told() == ({"owner"} if over else {"owner", "member"})
+    done = "INSERT INTO item_done(item_id, occurrence, done_by, done_at) VALUES (?, '2027-01-20', 'member', 1)"
+    conn.execute(done, (item,))  # its day is done: no more of it comes, whatever its next time says
+    [thing] = conn.execute("SELECT * FROM item").fetchall()
+    assert whose_summaries.on_whom(conn, thing, "owner") == "owner"
 
 
 def test_with_no_reminder_it_is_theirs_who_planned_it(box, told):  # noqa: F811

@@ -530,19 +530,23 @@ SAID_SET_ALREADY = (
     "ask about something else, offer your answers once more"
 )
 UNHEARD_SECONDS = 86400.0  # a notice that has not gone in a day holds up no question
-RUNS_KEPT = 200
+NAMED_KEPT = 200
 
 
-def set_already(box: ToolBox, caller: Caller, named: dict[str, set[int]]) -> list[dict[str, Any]]:
-    """The reminders a filing has just set for this person and they do not know of. Each thing once in a run
-    (`named`): the buttons may be for another question, which Core cannot tell."""
+def set_already(
+    box: ToolBox, caller: Caller, named: dict[tuple[str, int], tuple[str, str]]
+) -> list[dict[str, Any]]:  # fmt: skip
+    """The reminders a filing has just set for this person and they do not know of. Each thing holds up one offer of
+    theirs (`named`), for the buttons may be for another question, which Core cannot tell; and once more when that run
+    is tried again, for the new attempt may not have read the answer."""
     if box.reminders is None:
         return []
-    before, found = named.setdefault(caller.run_id, set()), list[dict[str, Any]]()
-    while len(named) > RUNS_KEPT:
-        named.pop(next(iter(named)))
+    found = list[dict[str, Any]]()
     for item in unheard(box.conn, caller.person_id, box.clock() - UNHEARD_SECONDS):
-        if int(item["id"]) in before or not matters.item_visible(box.conn, caller.person_id, item):
+        run, attempt = named.get((caller.person_id, int(item["id"])), ("", ""))
+        if (run and (run != caller.run_id or attempt == caller.attempt)) or not matters.item_visible(
+            box.conn, caller.person_id, item
+        ):
             continue
         theirs = [
             box.reminders.to_come(row)
@@ -550,9 +554,11 @@ def set_already(box: ToolBox, caller: Caller, named: dict[str, set[int]]) -> lis
             if caller.person_id in json.loads(row["recipients"])
         ]
         if ahead := [moment for moment in theirs if moment is not None]:
-            before.add(int(item["id"]))
+            named[(caller.person_id, int(item["id"]))] = (caller.run_id, caller.attempt)
             found.append({"id": f"i{item['id']}", "text": clean(_told_text(box, caller, item)),
                           "next": box.reminders.moment(min(ahead))})  # fmt: skip
+    while len(named) > NAMED_KEPT:
+        named.pop(next(iter(named)))
     return found
 
 

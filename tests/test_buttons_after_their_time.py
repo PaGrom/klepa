@@ -7,6 +7,7 @@ from datetime import date, time
 import pytest
 
 from helpers import MEMBER, OWNER
+from klepa_core import matters
 from klepa_core.host.answers import QuickAnswers
 from klepa_core.host.asked import marked
 from klepa_core.recurrence import Rule
@@ -71,6 +72,19 @@ def test_a_press_before_it_keeps_its_mark(daily):
     clock_at(clock, 2027, 1, 16, 10, 0, 1)
     reminders.fire_due()
     assert edits(conn) == marked
+
+
+def test_a_time_missed_in_between_leaves_none_of_them_live(daily):
+    """The Mac was off at the second time: that one was never sent, and has no buttons to end."""
+    reminders, conn, clock = daily
+    conn.execute("UPDATE reminder SET rule = ?", (Rule("weekly", weekdays=(4,)).to_json(),))
+    conn.execute("UPDATE reminder SET next_due = next_due + 6 * 86400")
+    clock_at(clock, 2027, 1, 25, 9, 0, 0)
+    reminders.fire_due()
+    assert rows(conn, "SELECT state FROM reminder_firing ORDER BY id") == [("sent",), ("missed",)]
+    clock_at(clock, 2027, 1, 29, 10, 0, 1)
+    reminders.fire_due()
+    assert reminders.marked(button(conn, "reminder:1:owner", LATER), "owner") is False
 
 
 def test_another_reminder_of_the_thing_leaves_them(daily):
@@ -175,6 +189,31 @@ def test_a_question_about_something_else_goes_when_it_is_offered_again(filed):
 def test_the_offer_goes_out_when_nothing_is_ahead_that_they_have_not_heard_of(filed, change):
     assert filed[0].conn.execute(change).rowcount
     assert call(filed, "offer_answers", OFFER)["status"] == "offered"
+
+
+def test_it_holds_up_one_question_and_not_those_of_the_next_turns(filed):
+    call(filed, "offer_answers", OFFER)
+    turn(filed, OWNER, "run-2", "soup or pasta?", 11)
+    assert call(filed, "offer_answers", {"answers": ["Soup", "Pasta"]}, run_id="run-2")["status"] == "offered"
+
+
+def test_a_run_that_is_tried_again_is_told_again(filed):
+    """OpenClaw runs a turn again under its id, perhaps without what the first attempt read."""
+    call(filed, "offer_answers", OFFER)
+    filed[0].conn.execute("UPDATE host_run SET prompt_built_at = prompt_built_at + 5 WHERE run_id = 'run-1'")
+    assert call(filed, "offer_answers", OFFER)["status"] == "not offered"
+
+
+def test_a_turn_whose_answer_never_came_told_them_nothing(filed):
+    conn = filed[0].conn
+    conn.execute("UPDATE host_run SET succeeded = 0 WHERE run_id = 'fil-1'")
+    conn.execute(
+        "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at, sent_at) "
+        "SELECT 'owner', 'fresh', json_array(id), ? || 'owner:' || id || ':fil-1', 'sent', 1, 1 "
+        "FROM filing_effect WHERE kind = 'added'",
+        (matters.IN_CHAT,),
+    )
+    assert call(filed, "offer_answers", OFFER)["status"] == "not offered"
 
 
 def test_a_notice_that_still_waits_for_its_turn_has_told_nobody(filed):
