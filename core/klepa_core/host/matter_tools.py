@@ -488,7 +488,7 @@ def item_view(box: ToolBox, caller: Caller, item: sqlite3.Row) -> dict[str, Any]
             {"row": f"p{r['id']}", "expected" if int(r["id"]) in guessed else "due_on": r["due_on"],
              "label": r["label"], "state": r["state"]}
             | ({"bill": "not come yet"}
-               if r["state"] == "open" and periods.awaited(box.conn, r, reminders.zone) else {})
+               if r["state"] == "open" and _to_come(box.conn, r, reminders) else {})
             for r in rows
         ]  # fmt: skip
         for doubt in payments.doubts(box.conn, [int(r["id"]) for r in rows]):  # #851
@@ -645,6 +645,13 @@ def _matters(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if said := _of_bills(items):
         answer["say"] = said
     return answer
+
+
+def _to_come(conn: sqlite3.Connection, period: sqlite3.Row, reminders: Reminders) -> bool:
+    """#1285: its bill has not come, and its day is not over: after it it is to pay like any other, for the bill may
+    have been lost."""
+    early = str(period["due_on"]) >= reminders.zone_now().date().isoformat()
+    return early and periods.awaited(conn, period, reminders.zone)
 
 
 def _of_bills(views: Iterable[Mapping[str, Any]]) -> str:
@@ -3764,7 +3771,7 @@ def _paid_before(box: ToolBox, caller: Caller, item: sqlite3.Row, oldest: sqlite
     ahead = box.conn.execute("SELECT * FROM due_period WHERE id = ?", (oldest["id"],)).fetchone()
     key = "expected" if periods.expected(box.conn, ahead) else "due_on"
     following = {"row": f"p{oldest['id']}", key: str(oldest["due_on"])}
-    if periods.awaited(box.conn, ahead, reminders.zone):
+    if _to_come(box.conn, ahead, reminders):
         following["bill"] = "not come yet"
     return answer | {"next": following, "say": ". ".join(filter(None, [SAID_PAID_BEFORE, _of_bills([following])]))}
 
