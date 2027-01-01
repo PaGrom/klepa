@@ -3389,6 +3389,24 @@ sequenceDiagram
     end
 ```
 
+#### A refused call is not done (#1251)
+
+Code: `ToolBox.call` and `_not_done` in `klepa_core/host/tools.py`, `_tool_call` and `_run_over` in
+`klepa_core/host/adapter.py`. Core refused a call, and the model told the person that it was done: twice in one day, in two
+features. So the answer of a refused call ends with one sentence, put there in one place for all: this call changed and
+sent nothing, never say that it did; and if it was so already, tell them that.
+
+- **Only for what changes or sends something** (`CHANGES`). A new tool must be put on one side; a test holds the list. A
+  module's tool says itself what came of its call; of Core's own entries behind `module` the hub finds it out for those
+  that change something (`Builtin.changes`: how Klepa writes first, a file kept out of the mail).
+- **Never where a part was saved.** Core compares how many rows its connection has touched before and after the call. A
+  refusal after a part was saved (the days of a thing moved, its reminders not) tells what was saved, and has no such
+  sentence. What was written and rolled back counts as touched, so a few refusals go without it. Nor has a refusal
+  from before the call was accepted: "made already" may mean that the first one went through.
+- **Counted.** When a person's turn ends well and its last change was refused (not one behind `module`), the event log has `ended_on_refusal` with
+  the tool's name and nothing of the talk. Many of these are right, for Klepa asked or said no; the number only shows
+  where to look.
+
 #### Quick answers on a sent answer (1b-8, #350)
 
 Code: `QuickAnswers.attach` in `klepa_core/host/answers.py`, `AdapterServer._turn_sent`, `Replay.press` in

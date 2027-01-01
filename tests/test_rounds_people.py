@@ -295,7 +295,7 @@ async def test_not_the_weather_holds_with_a_weather_module_and_with_none(has, mo
 
 
 async def test_a_source_that_is_not_there_is_no_promise(has):
-    assert "do not say it was" in await refused(has, "without", "the moon")
+    assert "you look at: web_search" in await refused(has, "without", "the moon")
 
 
 async def test_a_turn_that_read_a_strangers_words_changes_nothing(has):
@@ -350,3 +350,7 @@ async def test_the_tool_is_theirs_alone_who_were_given_it(has):
     row = has.conn.execute("SELECT id FROM host_message WHERE message_id = ?", (number,)).fetchone()[0]
     said = await hub.call("owner", "run", "rounds_mine", '{"does": "show"}', chat_id=OWNER, row_id=row)
     assert "Writing first: on" in said.text
+    for args in ('{"does": "without", "value": "the moon"}', '{"does": "fly"}'):  # #1251: and the model is told so
+        with pytest.raises(ToolRefused) as raised:
+            await hub.call("owner", "run", "rounds_mine", args, chat_id=OWNER, row_id=row)
+        assert raised.value.nothing_done

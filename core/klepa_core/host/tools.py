@@ -11,6 +11,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import hmac
+import inspect
 import json
 import re
 import sqlite3
@@ -141,6 +142,14 @@ ONCE_PER_MESSAGE = frozenset(
         "drop",
     }
 )
+# What a turn may tell somebody of as done or sent. Refused, Klepa still said that it was (#1251); so the adapter puts
+# NOT_DONE under each refusal of these that left nothing. A module's tool says itself what came of its call; for the
+# entries of Core's own behind `module` the hub finds it out (`Builtin.changes`).
+CHANGES = ONCE_PER_MESSAGE | {"ask_payment", "cut_pdf", "week_summary", "workflows"}
+NOT_DONE = (
+    "This call changed and sent nothing: never say that it did. If it says above that it was so already, say that"
+)
+UNDONE_KEEP = 200  # runs whose last change was refused, until their end
 SAVE_BYTES = 12 * 1024  # one part of a page's text, inside the 16 KiB a call may carry (review 1's I3)
 ANSWER_MAX = 900_000  # a picture's answer, JSON with base64, under the MCP shim's 1 MiB (mcp.ts MAX_ANSWER_BYTES)
 
@@ -168,6 +177,8 @@ class Outside:
 class ToolRefused(Exception):
     """A call Core does not run. Its text goes back to the model and never carries a record's content; its reason,
     which Core's event log keeps, never carries what the model wrote either."""
+
+    nothing_done = False  # #1251: it was to change something, and no row of Core's was touched
 
     def __init__(self, text: str, reason: str | None = None) -> None:
         super().__init__(text)
@@ -346,6 +357,7 @@ class ToolBox:
         self.finds: Forgotten | None = None  # #638: what she wrote first, which can be forgotten too
         self.steps: Steps | None = None  # #638: the rounds' small steps
         self.tools = {tool.name: tool for tool in TOOLS}
+        self._undone: dict[str, str] = {}  # #1251: run -> its last change, when that one was refused
 
     @property
     def zone(self) -> tzinfo:
@@ -364,12 +376,42 @@ class ToolBox:
         params = dict(arguments)
         klepa = params.pop("_klepa", None)
         caller = self._authorize(name, klepa, params)
-        try:
+        if name not in CHANGES:
             return self._called(tool, name, caller, params)
-        except ToolRefused:
+        before = self.conn.total_changes
+        try:
+            result = self._called(tool, name, caller, params)
+        except ToolRefused as exc:
+            self._not_done(name, caller, exc, before)
             if name == "forget":
                 self._refused_wish(caller, params)
             raise
+        if inspect.isawaitable(result):
+            return self._waited(name, caller, result, before)
+        self._undone.pop(caller.run_id, None)
+        return result
+
+    async def _waited(self, name: str, caller: Caller, result: Awaitable[Any], before: int) -> Any:
+        try:
+            found = await result
+        except ToolRefused as exc:
+            self._not_done(name, caller, exc, before)
+            raise
+        self._undone.pop(caller.run_id, None)
+        return found
+
+    def _not_done(self, name: str, caller: Caller, exc: ToolRefused, before: int) -> None:
+        """#1251: whether the refused call left nothing, by the rows this connection has touched: a part may have been
+        saved before the refusal, which then says so itself. One rolled back counts as touched: nothing is said."""
+        exc.nothing_done = self.conn.total_changes == before
+        self._undone.pop(caller.run_id, None)
+        self._undone[caller.run_id] = name
+        while len(self._undone) > UNDONE_KEEP:
+            self._undone.pop(next(iter(self._undone)))
+
+    def ended_undone(self, run_id: str) -> str | None:
+        """The tool of a run's last change, when it was refused and nothing was done after it; told once."""
+        return self._undone.pop(run_id, None)
 
     def _refused_wish(self, caller: Caller, params: dict[str, Any]) -> None:
         """#1031: what the person asked to forget and Core did not take: their note of the day must not hold it
