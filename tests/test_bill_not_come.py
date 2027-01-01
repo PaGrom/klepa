@@ -320,5 +320,11 @@ def test_paid_said_again_names_the_next_one_as_one_to_come(scene, by_person):  #
     assert answer["say"].endswith(AWAITED)
 
 
+def test_the_chat_is_told_to_keep_them_out_of_what_is_to_pay():
+    """Seen with the real model: seven payments with a day each, and below that five of them had not come."""
+    assert "list only the others with their days" in AWAITED
+    assert "in one sentence and without their days" in AWAITED
+
+
 def test_the_instruction_speaks_of_it():
     assert '"its bill has not come yet"' in week_instruction("en")

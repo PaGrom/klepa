@@ -49,9 +49,12 @@ EXPECTED = (
     'expected is a day worked out from the repeat: no paper or person gave it. Say it as usual or likely ("usually '
     'due at the end of January"), never as due or scheduled for that day'
 )
+# #1285: asked what is to pay, the model listed such bills with a day each, and said below that they had not come
 AWAITED = (
-    'bill "not come yet": the bill of that period is not here, and the one before had one. Say so in passing ("the '
-    'usual one has not come yet"), never as a debt or as something not paid'
+    'bill "not come yet": the bill of that period is not here, and the one before had one, so nothing is to pay for it '
+    "yet. Asked what is to pay, count and list only the others with their days; then say of all such bills together, "
+    'in one sentence and without their days, that they have not come yet ("the internet and water bills have not come '
+    'yet"). Never call one a debt or not paid; its day only when they ask for it, as the usual one'
 )
 _DONE = "done"
 # A mark's brackets and the ones that look like them: no text may hold any of them.
