@@ -1791,8 +1791,9 @@ def _v71(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (71)")
 
 
-# #1148: what is new after an upgrade: the lines this install is done with, by the number of their pull request, and
-# the unit of the owner's reader that tells of the others, one for each upgrade (`kept_at`: when it ended)
+# #1148: what is new after an upgrade: the versions whose news this install is done with (before #1267 the numbers of
+# pull requests), and the unit of the owner's reader that tells of the others, one for each upgrade (`kept_at`: when it
+# ended)
 SCHEMA_V72: tuple[str, ...] = (
     "CREATE TABLE news_told (name TEXT PRIMARY KEY, at REAL NOT NULL)",
     """CREATE TABLE news_unit (
@@ -1810,11 +1811,6 @@ SCHEMA_V72: tuple[str, ...] = (
         started_at REAL,
         ended_at REAL,
         error TEXT)""",
-    *(  # an install begins with nothing new: what ships with this very version is told to nobody
-        f"INSERT INTO news_told(name, at) VALUES ('{path.stem}', unixepoch('now'))"
-        for path in sorted((Path(__file__).parent / "news").glob("*.toml"))
-        if path.stem.isdecimal()
-    ),
 )
 
 

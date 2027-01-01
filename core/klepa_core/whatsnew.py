@@ -1,7 +1,7 @@
-"""#1148: what is new in Klepa after an upgrade, in her own words. The author of a change writes one English sentence
-into `news/<number of the pull request>.toml`; the owner's reader makes one to three of them into the family's
-language, and the message that the upgrade is done brings them (upgrade_job.News). It waits three minutes at most, and
-goes without them then: an upgrade never waits on the model, nor fails by it."""
+"""#1148: what is new in Klepa after an upgrade, in her own words. The authors write it into CHANGELOG.md (#1267,
+changelog.py); the owner's reader makes one to three of its lines into the family's language, and the message that the
+upgrade is done brings them (upgrade_job.News). It waits three minutes at most, and goes without them then: an upgrade
+never waits on the model, nor fails by it."""
 
 from __future__ import annotations
 
@@ -9,23 +9,25 @@ import json
 import re
 import sqlite3
 import time
-import tomllib
 import unicodedata
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
+from . import changelog
+from .changelog import LINE_CHARS, Line
+from .config import Config
 from .events import EventLog
+from .releases import newer, parse_version
 
 if TYPE_CHECKING:
     from .modules.store import ModuleStore
 
-FOLDER = Path(__file__).parent / "news"
 WAIT_SECONDS = 180.0  # from the upgrade's end to the message, whatever the model does
 SHOWN = 12  # lines the model chooses from
 TOLD = 3
 TEXT_CHARS = 500
-LINE_CHARS = (10, 200)
+REPAIRS = ("Fixed", "Security")
 # what Telegram would make a link, a mention, a command or a phone number of
 _LEADS = re.compile(
     r"\S*://\S*|\S+@\S+|\bwww\.\S*|\w[\w-]*\.[^\W\d_]{2,}\S*|\+?\d[\d ()./-]{7,}\d|\$[A-Z]+|[/\\@#<>|]", re.IGNORECASE
@@ -33,41 +35,31 @@ _LEADS = re.compile(
 _DIGITS = re.compile(r"\d+")
 
 
-class Line(NamedTuple):
-    name: str  # the number of the pull request
-    text: str
-    needs: str | None  # a module that somebody must have
-
-
 class NewsRefused(Exception):
     """The turn must write it anew: the message says why."""
 
 
-def read(path: Path) -> Line:
-    told = tomllib.loads(path.read_text(encoding="utf-8"))
-    needs = told.get("needs")
-    return Line(path.stem, str(told["text"]), None if needs is None else str(needs))
-
-
-def check(path: Path) -> Line:
-    """What the authors keep to; the tests hold every file that ships to it."""
-    line = read(path)
+def check(line: Line) -> Line:
+    """What the authors keep to; the tests hold every line of CHANGELOG.md to it."""
     least, most = LINE_CHARS
     if not line.text.isascii() or not line.text.isprintable() or not line.text.endswith("."):
-        raise ValueError(f"news {line.name}: one line of plain English, with a full stop")
+        raise ValueError(f"news of {line.version}: one line of plain English, with a full stop: {line.text}")
     if not least <= len(line.text) <= most:
-        raise ValueError(f"news {line.name}: {least} to {most} characters")
+        raise ValueError(f"news of {line.version}: {least} to {most} characters: {line.text}")
     if (found := leads_away(line.text)) is not None:
-        raise ValueError(f"news {line.name}: no link, command or number of an issue: {found}")
+        raise ValueError(f"news of {line.version}: no link, command or number of an issue: {found}")
     return line
 
 
-def names(folder: Path = FOLDER) -> list[str]:
-    return [path.stem for path in folder.glob("*.toml") if path.stem.isdecimal()]
-
-
-def is_on(store: ModuleStore, module_id: str) -> bool:
-    return bool(store.people(module_id) or store.builtin_people(module_id))
+def is_on(store: ModuleStore, cfg: Config, need: str) -> bool:
+    """Somebody here has what a line needs. Of a name nobody knows: no, for the thing may be off."""
+    if need == changelog.OWNER:
+        return True  # these news are the owner's
+    if need == changelog.REACTIONS:
+        return cfg.host is not None and cfg.host.reactions
+    if need == changelog.WEB_SEARCH:
+        return bool(cfg.searchers)
+    return bool(store.people(need) or store.builtin_people(need))
 
 
 def leads_away(text: str) -> str | None:
@@ -81,28 +73,47 @@ class WhatsNew:
         conn: sqlite3.Connection,
         events: EventLog,
         owner: str,
-        on: Callable[[str], bool] = lambda module: False,
+        on: Callable[[str], bool] = lambda need: False,
         *,
-        folder: Path = FOLDER,
+        path: Path | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.conn, self.events, self.owner, self.on = conn, events, owner, on
-        self.folder, self.clock = folder, clock
+        self.path, self.clock = path, clock
         self.turns = False  # a reader writes them
         self.limited: Callable[[], bool] = lambda: False  # the account's usage limit is used up
 
-    def fresh(self) -> list[Line]:
-        """What was not told here and concerns this family, the newest first."""
-        told = {str(row[0]) for row in self.conn.execute("SELECT name FROM news_told")}
-        found = []
-        for name in sorted(set(names(self.folder)) - told, key=int, reverse=True):
+    def _told(self) -> str | None:
+        """The newest version whose news this install is done with. The rows of before #1267 are numbers of pull
+        requests, and say nothing."""
+        known = []
+        for (name,) in self.conn.execute("SELECT name FROM news_told"):
             try:
-                line = read(self.folder / f"{name}.toml")
-            except (OSError, ValueError, KeyError):  # one broken line costs the others nothing
+                parse_version(str(name))
+            except ValueError:
                 continue
-            if line.needs is None or self.on(line.needs):
-                found.append(line)
-        return found[:SHOWN]
+            known.append(str(name))
+        return max(known, key=parse_version, default=None)
+
+    def _mark(self, version: str) -> None:
+        self.conn.execute("INSERT OR IGNORE INTO news_told(name, at) VALUES (?, ?)", (version, self.clock()))
+
+    def since(self, previous: str) -> None:
+        """The upgrade came from `previous`: of an install that never told any, all after that is new."""
+        if self._told() is None:
+            parse_version(previous)
+            self._mark(previous)
+
+    def fresh(self) -> list[Line]:
+        """What was not told here and concerns this family: a repair after all else, and the newest first."""
+        lines = changelog.read(self.path)
+        told = self._told()
+        if told is None:  # nobody knows what it came from: its own version alone
+            found = [line for line in lines if line.version == lines[0].version]
+        else:
+            found = [line for line in lines if newer(line.version, told)]
+        found = [line for line in found if all(self.on(need) for need in line.needs)]
+        return sorted(found, key=lambda line: line.kind in REPAIRS)[:SHOWN]
 
     # ---- the message that waits for it -------------------------------------------------------------------------------
     def words(self, at: float) -> str | None:
@@ -136,10 +147,8 @@ class WhatsNew:
         row = self.conn.execute("SELECT state FROM news_unit WHERE kept_at = ?", (at,)).fetchone()
         if self.fresh() and (row is None or row["state"] not in ("written", "nothing")):
             return
-        self.conn.executemany(
-            "INSERT OR IGNORE INTO news_told(name, at) VALUES (?, ?)",
-            [(name, self.clock()) for name in names(self.folder)],
-        )
+        for line in changelog.read(self.path)[:1]:
+            self._mark(line.version)
 
     # ---- the turn ----------------------------------------------------------------------------------------------------
     def _lines(self, unit: int) -> dict[str, str]:

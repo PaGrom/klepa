@@ -126,6 +126,11 @@ class News:
             self.path.unlink(missing_ok=True)
             return False
         key = f"upgrade_news:{at}"
+        if text is not None and named in (NEWS_DONE, NEWS_WITH_RESUME) and self.whatsnew is not None:
+            try:
+                self.whatsnew.since(str(news["values"]["previous"]))
+            except (KeyError, ValueError, sqlite3.Error):  # then the news are of this version alone
+                self.events.log("upgrade_from_unknown", {})
         if text is not None and named == NEWS_DONE and self.whatsnew is not None and not self.paused():
             whatsnew, new = self.whatsnew, None
             try:

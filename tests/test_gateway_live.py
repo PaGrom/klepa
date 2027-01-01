@@ -4061,9 +4061,9 @@ async def test_channel_after_an_upgrade_one_message_says_what_is_new(stand_args,
 
     from klepa_core import __version__, upgrade_job, whatsnew
 
-    (tmp_path / "news").mkdir()
-    (tmp_path / "news" / "9999.toml").write_text('text = "A photo of a paper is put to its older one."\n')
-    monkeypatch.setattr("klepa_core.app.WhatsNew", partial(whatsnew.WhatsNew, folder=tmp_path / "news"))
+    log = f"## [{__version__}] - 2026-01-01\n\n### Added\n- A photo of a paper is put to its older one.\n"
+    (tmp_path / "CHANGELOG.md").write_text(log)
+    monkeypatch.setattr("klepa_core.app.WhatsNew", partial(whatsnew.WhatsNew, path=tmp_path / "CHANGELOG.md"))
     seen = []
 
     def script(request):
@@ -4077,7 +4077,7 @@ async def test_channel_after_an_upgrade_one_message_says_what_is_new(stand_args,
     fake_model.script = script
     async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
-        upgrade_job.keep_news(live.cfg, "upgrade_done", {"version": __version__}, time.time())
+        upgrade_job.keep_news(live.cfg, "upgrade_done", {"version": __version__, "previous": "0.0.1"}, time.time())
 
         def told():
             texts = [each["params"].get("text", "") for each in live.alerts.sent]
@@ -4089,7 +4089,7 @@ async def test_channel_after_an_upgrade_one_message_says_what_is_new(stand_args,
         assert seen
         assert all("# Klepa's news" in system for system in seen)
         assert "NEWS:" not in live.sent()
-        assert query(live.cfg, "SELECT name FROM news_told WHERE name = '9999'")
+        assert query(live.cfg, f"SELECT name FROM news_told WHERE name = '{__version__}'")
 
 
 async def test_channel_an_imported_group_becomes_its_pdf_by_a_job(stand_args, fake_model, tmp_path):

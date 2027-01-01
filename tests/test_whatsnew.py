@@ -2,6 +2,7 @@
 the unit of the owner's reader, and the one message that waits three minutes for it."""
 
 import asyncio
+import dataclasses
 import json
 import os
 from types import SimpleNamespace
@@ -9,41 +10,44 @@ from types import SimpleNamespace
 import pytest
 
 from helpers import OWNER, reader_of
-from klepa_core import __version__, db, upgrade_job, whatsnew
+from klepa_core import __version__, upgrade_job, whatsnew
 from klepa_core.app import acquire_lock
+from klepa_core.changelog import Line
+from klepa_core.config import HostConfig
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.tools import ToolRefused
-from klepa_core.modules.builtin import BUILTINS
-from klepa_core.modules.desk import SHIPPED
 from klepa_core.modules.store import ModuleStore
 from klepa_core.upgrade import LOCK_NAME
-from klepa_core.whatsnew import Line, NewsRefused, WhatsNew
+from klepa_core.whatsnew import NewsRefused, WhatsNew
 from test_pictures import photo
 from test_reader import box, worker  # noqa: F401  (fixtures)
 from test_tools import NOW, issue, signed
 
 PHOTO = "A photo of a paper that belongs to an older one is put to it."
 MAIL = "Mail from 3 mailboxes is read together."
+OLD = "What was told long ago stays told."
+NEWEST, OLDER, BASE = __version__, "0.3.12", "0.3.7"
 AT = NOW - 10
 
 
-def lines(folder, **texts):
-    folder.mkdir(exist_ok=True)
-    for name, (text, needs) in texts.items():
-        more = f'needs = "{needs}"\n' if needs else ""
-        (folder / f"{name.removeprefix('n')}.toml").write_text(f"text = {json.dumps(text)}\n{more}")
+def log_of(*parts):
+    """A changelog, the newest first: version, kind, text, what it needs."""
+    rows = [f"## [{v}] - 2026-01-01\n\n### {kind}\n- {text}" + (f" <!-- needs: {n} -->" if n else "")
+            for v, kind, text, n in parts]  # fmt: skip
+    return "# Changelog\n\n" + "\n\n".join(rows) + "\n"
 
 
 @pytest.fixture
 def new(core_db, tmp_path):
     cfg, conn, _ = core_db
-    folder = tmp_path / "news"
-    lines(folder, n7=(PHOTO, None), n12=(MAIL, "mail"))
+    path = tmp_path / "CHANGELOG.md"
+    path.write_text(log_of((NEWEST, "Added", MAIL, "mail"), (OLDER, "Added", PHOTO, None), (BASE, "Added", OLD, None)))
     now = [NOW]
-    made = WhatsNew(conn, EventLog(conn), "owner", lambda module: module == "mail", folder=folder, clock=lambda: now[0])
+    made = WhatsNew(conn, EventLog(conn), "owner", lambda module: module == "mail", path=path, clock=lambda: now[0])
     made.turns = True
-    return SimpleNamespace(it=made, conn=conn, folder=folder, now=now, cfg=cfg)
+    made.since(BASE)
+    return SimpleNamespace(it=made, conn=conn, path=path, now=now, cfg=cfg)
 
 
 def told(conn):
@@ -62,45 +66,44 @@ def running(new):
 
 
 # ---- what the authors write ------------------------------------------------------------------------------------------
-def test_every_line_that_ships_is_one_plain_english_sentence():
-    files = sorted(whatsnew.FOLDER.iterdir())
-    assert files
-    for path in files:
-        assert path.suffix == ".toml", path
-        assert path.stem.isdecimal(), path
-        line = whatsnew.check(path)
-        assert line.needs is None or line.needs in {*(folder.name for folder in SHIPPED.iterdir()), *BUILTINS}, path
-
-
 @pytest.mark.parametrize(
     "text",
-    ["Short.", "x" * 200 + ".", "The caf\u00e9 is kept.", "See example.com for all of it.", "Send /week to her.",
+    ["Short.", "x" * 250 + ".", "The caf\u00e9 is kept.", "See example.com for all of it.", "Send /week to her.",
      "The bill is read (#1148) at last.",
      "Call 555 010 00 00 for it.", "No stop at the end of it", "Two\nlines stand here."],
 )  # fmt: skip
-def test_a_line_that_breaks_the_rules_is_refused(tmp_path, text):
-    lines(tmp_path, n1=(text, None))
+def test_a_line_that_breaks_the_rules_is_refused(text):
     with pytest.raises(ValueError, match="news"):
-        whatsnew.check(tmp_path / "1.toml")
-
-
-def test_a_line_that_cannot_be_read_costs_the_others_nothing(new):
-    (new.folder / "9.toml").write_text("text = ")
-    assert [line.name for line in new.it.fresh()] == ["12", "7"]
+        whatsnew.check(Line("0.3.1", "2026-01-01", "Added", text, frozenset()))
 
 
 # ---- what is new here ------------------------------------------------------------------------------------------------
 def test_new_is_what_was_not_told_and_what_the_family_has(new):
-    assert new.it.fresh() == [Line("12", MAIL, "mail"), Line("7", PHOTO, None)]  # the newest first
-    new.it.on = lambda module: False
-    assert [line.name for line in new.it.fresh()] == ["7"]
-    new.conn.execute("INSERT INTO news_told(name, at) VALUES ('7', 1)")
+    assert [line.text for line in new.it.fresh()] == [MAIL, PHOTO]  # the newest first
+    new.it.on = lambda need: False
+    assert [line.text for line in new.it.fresh()] == [PHOTO]
+    new.conn.execute("INSERT INTO news_told(name, at) VALUES (?, 1)", (OLDER,))
     assert new.it.fresh() == []
 
 
+def test_a_repair_comes_after_all_else(new):
+    new.path.write_text(log_of((NEWEST, "Fixed", MAIL, None), (OLDER, "Changed", PHOTO, None)))
+    assert [line.text for line in new.it.fresh()] == [PHOTO, MAIL]
+
+
+def test_an_upgrade_over_several_versions_tells_of_all_of_them(new):
+    """Also on an install whose marks are the numbers of pull requests, as before #1267."""
+    new.conn.execute("UPDATE news_told SET name = '1249'")
+    assert [line.text for line in new.it.fresh()] == [MAIL]  # from where, nobody knows: this version alone
+    new.it.since("0.3.11")
+    assert [line.text for line in new.it.fresh()] == [MAIL, PHOTO]
+    new.it.since(OLDER)  # the news of the last upgrade never went: they are still new
+    assert [line.text for line in new.it.fresh()] == [MAIL, PHOTO]
+
+
 def test_no_more_than_the_twelve_newest_are_shown(new):
-    lines(new.folder, **{f"n{n}": (PHOTO, None) for n in range(100, 120)})
-    assert [line.name for line in new.it.fresh()] == [str(n) for n in range(119, 107, -1)]
+    new.path.write_text(log_of(*((f"0.3.{n}", "Added", f"Line {n} is here.", None) for n in range(50, 20, -1))))
+    assert [line.version for line in new.it.fresh()] == [f"0.3.{n}" for n in range(50, 38, -1)]
 
 
 # ---- the unit --------------------------------------------------------------------------------------------------------
@@ -167,7 +170,7 @@ def test_it_is_waited_for_three_minutes_and_then_no_turn_is_spent_on_it(new):
     new.now[0] = AT + 180
     assert new.it.words(AT) == ""
     assert state(new.conn) == "failed"
-    assert told(new.conn).isdisjoint({"7", "12"})
+    assert told(new.conn) == {BASE}
 
 
 @pytest.mark.parametrize("ended", ["failed", "cancelled"])
@@ -198,8 +201,8 @@ def core(new):
     return made
 
 
-def kept(new, key="upgrade_done", at=AT, version=__version__):
-    upgrade_job.keep_news(new.cfg, key, {"version": version}, at)
+def kept(new, key="upgrade_done", at=AT, version=__version__, previous=BASE):
+    upgrade_job.keep_news(new.cfg, key, {"version": version, "previous": previous}, at)
 
 
 def texts(conn):
@@ -215,7 +218,7 @@ def test_one_message_brings_the_word_and_the_news(new, core):
     assert core.tell()
     done = new.cfg.locale.service_text("upgrade_done", version=__version__)
     assert texts(new.conn) == [f"{done}\n\nPhotos find their paper."]
-    assert {"7", "12"} <= told(new.conn)
+    assert NEWEST in told(new.conn)
     assert not core.tell()
 
 
@@ -240,7 +243,7 @@ def test_nothing_worth_telling_is_never_offered_again(new, core):
     new.it.write(1, "", [])
     assert core.tell()
     assert texts(new.conn) == [new.cfg.locale.service_text("upgrade_done", version=__version__)]
-    assert {"7", "12"} <= told(new.conn)
+    assert NEWEST in told(new.conn)
 
 
 def test_without_words_in_time_the_plain_one_goes_and_the_lines_stay_new(new, core):
@@ -253,11 +256,11 @@ def test_without_words_in_time_the_plain_one_goes_and_the_lines_stay_new(new, co
 
 
 def test_news_the_family_has_not_got_are_done_with(new, core):
-    (new.folder / "7.toml").unlink()
-    new.it.on = lambda module: False
+    new.path.write_text(log_of((NEWEST, "Added", MAIL, "mail"), (BASE, "Added", OLD, None)))
+    new.it.on = lambda need: False
     kept(new)
     assert core.tell()
-    assert "12" in told(new.conn)
+    assert NEWEST in told(new.conn)
     assert state(new.conn) is None
 
 
@@ -422,16 +425,30 @@ def test_the_instruction_of_the_news():
 
 
 # ---- which modules are on --------------------------------------------------------------------------------------------
-def test_a_module_is_on_when_somebody_has_it(core_db, tmp_path):
-    _, conn, _ = core_db
+def test_what_a_line_needs_is_on_when_somebody_has_it(core_db, tmp_path):
+    cfg, conn, _ = core_db
     store = ModuleStore(conn, tmp_path / "modules", tmp_path / "keys")
-    assert not whatsnew.is_on(store, "mail")
+    assert whatsnew.is_on(store, cfg, "owner")
+    assert not any(whatsnew.is_on(store, cfg, need) for need in ("mail", "links", "reactions", "web-search", "odd"))
     store.give_builtin("links", "owner")
-    assert whatsnew.is_on(store, "links")
+    assert whatsnew.is_on(store, cfg, "links")
+    assert whatsnew.is_on(store, dataclasses.replace(cfg, searchers=("owner",)), "web-search")
+    host = HostConfig(1, (), tmp_path / "socket")
+    assert not whatsnew.is_on(store, dataclasses.replace(cfg, host=host), "reactions")
+    assert whatsnew.is_on(store, dataclasses.replace(cfg, host=dataclasses.replace(host, reactions=True)), "reactions")
 
 
-def test_the_migration_marks_what_ships(tmp_path):
-    """So an install, new or old, starts with nothing new."""
-    conn = db.connect(tmp_path / "core.db")
-    db.migrate(conn)
-    assert told(conn) == {path.stem for path in whatsnew.FOLDER.glob("*.toml")}
+def test_an_install_begins_with_nothing_told_and_its_first_upgrade_says_from_where(new, core):
+    new.conn.execute("DELETE FROM news_told")
+    core.paused = lambda: True
+    kept(new, previous="0.3.11")
+    assert core.tell()
+    assert told(new.conn) == {"0.3.11"}  # also when the news did not go with this one
+
+
+def test_an_upgrade_that_does_not_say_from_where_is_told_all_the_same(new, core):
+    new.conn.execute("DELETE FROM news_told")
+    new.it.turns = False
+    kept(new, previous="odd")
+    assert core.tell()
+    assert texts(new.conn) == [new.cfg.locale.service_text("upgrade_done", version=__version__)]

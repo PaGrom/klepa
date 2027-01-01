@@ -42,6 +42,9 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["core/klepa_core"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"CHANGELOG.md" = "klepa_core/CHANGELOG.md"  # what is new after an upgrade is told from it (#1267)
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

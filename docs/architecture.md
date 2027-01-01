@@ -1373,29 +1373,31 @@ flowchart TD
     T -->|no| X[dropped]
 ```
 - **What is new (#1148).** Code: `whatsnew.py`, the unit in `host/reader.py`, `write_news` in `host/tools.py`; tables
-  `news_told` and `news_unit` (schema 72). The author of a change that a family notices writes one English sentence into
-  `core/klepa_core/news/<number of the pull request>.toml`; with `needs = "<module>"` it counts only where somebody has that
-  module. New is what ships and is not in `news_told`; the migration put in all that shipped with it, so a new install
-  begins with nothing new, and a rollback takes the marks back with the database.
-  - Core gives the 12 newest lines, and nothing of the family, to the owner's reader: one turn with `# Klepa's news` and
+  `news_told` and `news_unit` (schema 72). The one source is `CHANGELOG.md` (#1267, `changelog.py`): the wheel carries
+  it, and the release notes open with the same lines. A line may end in `<!-- needs: mail -->`: a module, an entry of
+  Core's own, a switch (`reactions`, `web-search`) or `owner`. It counts only where all it names is there; a name that
+  Klepa does not know, or a remark that she cannot read, keeps the line back. New are the lines of the versions after the
+  newest one in `news_told`. Where that has none, the version the upgrade came from is put in first, so an upgrade over
+  several versions tells of all of them, and a new install of none. A rollback takes the marks back with the database.
+  - Core gives 12 lines, the newest first and repairs last, and nothing of the family, to the owner's reader: one turn with `# Klepa's news` and
     the one tool `write_news`. It picks one to three and says them in the family's language, or says that none is worth a
     message. Core refuses ids it did not list, a digit that no told line holds, and whatever Telegram would make a link, a
     mention, a command or a phone number of.
   - There is one message, never a second one. It waits for the words at most 3 minutes from the upgrade's end. At once and
     without them it goes when nothing is new, no reader runs, the usage limit is used up, or the turn failed; so does the
     one that says Klepa is still paused.
-  - With the words, or with "nothing worth it", every line that ships is marked in the message's own transaction. Without
+  - With the words, or with "nothing worth it", the version is marked in the message's own transaction. Without
     them the lines stay new for the next upgrade.
 
 ```mermaid
 flowchart TD
-    K["upgrade_news.json: it is done"] --> L{"lines not in news_told<br/>that this family has?"}
-    L -->|none| P["the plain sentence, at once;<br/>all lines marked"]
+    K["upgrade_news.json: it is done"] --> L{"lines of versions after the last told<br/>that this family has?"}
+    L -->|none| P["the plain sentence, at once;<br/>the version is marked"]
     L -->|"some, but Klepa is paused, no reader runs,<br/>the limit is used up, or it is 3 minutes late"| Q["the plain sentence, at once;<br/>the lines stay new"]
     L -->|some| U["news_unit queued:<br/>the owner's reader, write_news"]
     U -->|"failed, or 3 minutes over"| Q
     U -->|"nothing worth it"| P
-    U -->|written| M["one message: the plain sentence<br/>and Klepa's words; all lines marked"]
+    U -->|written| M["one message: the plain sentence<br/>and Klepa's words; the version is marked"]
 ```
 - **Pruning.** Only the old and the new venv are kept, and the last two copies aside. In the unnamed install's root,
   `PROGRAMS_HOME`, nothing but `venv` and `venv-<d>.<d>.<d>` is touched. Instance names have no dots, so an
