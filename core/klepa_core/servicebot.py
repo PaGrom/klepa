@@ -11,7 +11,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from . import __version__, releases, statuscard
+from . import __version__, releases, statuscard, upgrade_job
 from .aio import sleep_or_stop, until_stopped
 from .buttons import button_id, callback_data, used_lately
 from .config import Config, ConfigError
@@ -47,6 +47,9 @@ MODULE_PAGE = "page:"  # after MODULES_ACTION: a page of a module's log, shown i
 MODULE_DETAILS = "more"  # the one choice that decides nothing: its button stays, also after another was pressed
 MODULES_ACTION = "modules:"  # the list (#1144); with an id that module's details, with +<id> its install card
 Rows = list[list[tuple[str, str]]]  # of buttons: label, action
+CHECK_ACTION = "check_updates"  # the owner's own look for a newer release (#1293)
+ASKED_LOOK_SECONDS = 20.0  # an asked look waits no longer for GitHub: somebody waits for the answer
+SAME_ASK_SECONDS = 10.0  # a press so soon after an answer is the same question
 _LABEL_CHARS = 64
 STARTING_HELD_SECONDS = 60.0  # the "upgrading" line waits for the job to start, launchctl's own tries included
 DEAD_EVERY = 24 * 3600.0  # a dead service bot is told by the family bot, once a day per reason (#228)
@@ -188,6 +191,10 @@ class ServiceBot:
         self.on_model_chosen: Callable[[str], None] | None = None
         # A newer release (the installer design, section 6): offered once, and the owner's press starts the upgrade.
         self.on_upgrade: Callable[[str], None] | None = None
+        self.latest: Callable[[], Release | None] = releases.latest  # what the owner's own look asks (#1293)
+        self.asking: asyncio.Task[None] | None = None  # that look, while it is under way
+        self._asked_at = float("-inf")  # when the last one was answered
+        self._started_at = float("-inf")  # when an upgrade was started: its job needs seconds to take its lock
         # A module's card (#635): the desk takes the press and gives back what to tell the owner.
         self.on_module: Callable[[str], Awaitable[tuple[str, Rows]]] | None = None
         # The list of the modules, with a button for each one's details (#1144).
@@ -390,22 +397,25 @@ class ServiceBot:
         if self._card(chat_id) == card:  # nobody put another one meanwhile
             self._put_card(chat_id, text)
 
-    def _standing_button(self) -> tuple[str, str] | None:
-        """Beside the status at any time: the modules, with the links among them (#1112, #1144)."""
+    def _standing_buttons(self) -> list[tuple[str, str]]:
+        """Under the status at any time, each in a row of its own: the modules, with the links among them (#1112,
+        #1144), and the look for a newer release (#1293)."""
         if self.on_restore_done is not None:
-            return None
+            return []
+        say, standing = self.cfg.locale.service_text, []
         if self.on_modules is not None:
-            return self.cfg.locale.service_text("module_list_button"), MODULES_ACTION
-        if self.on_own is not None:
-            return self.cfg.locale.service_text("module_links_button"), f"{OWN_ACTION}links"
-        return None
+            standing.append((say("module_list_button"), MODULES_ACTION))
+        elif self.on_own is not None:
+            standing.append((say("module_links_button"), f"{OWN_ACTION}links"))
+        if self.on_upgrade is not None:
+            standing.append((say("check_updates_button"), CHECK_ACTION))
+        return standing
 
     def _lacks_button(self, key: str) -> bool:
         """The card was written by a Klepa that had no such button yet, or another one."""
-        if (standing := self._standing_button()) is None:
-            return False
-        asked = "SELECT 1 FROM button_action WHERE outbound_key = ? AND action = ?"
-        return self.conn.execute(asked, (key, standing[1])).fetchone() is None
+        rows = self.conn.execute("SELECT action FROM button_action WHERE outbound_key = ?", (key,))
+        has = {str(row["action"]) for row in rows}
+        return any(action not in has for _, action in self._standing_buttons())
 
     async def card_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -449,8 +459,7 @@ class ServiceBot:
         if rows is None:
             say = self.cfg.locale.service_text
             rows = [[(say(f"{action}_button"), action) for action in self._actions()]]
-            if (standing := self._standing_button()) is not None:
-                rows.append([standing])
+            rows += [[standing] for standing in self._standing_buttons()]
         buttons = [[(secrets.token_hex(16), label, action) for label, action in row] for row in rows]  # 128 bits each
         keyboard = [
             [{"text": label, "callback_data": callback_data(action_id)} for action_id, label, _ in row]
@@ -559,12 +568,15 @@ class ServiceBot:
             f"model_switching:{action_id}", chat_id, self.cfg.locale.service_text("model_switching", model=model)
         )
 
-    def offer_release(self, release: Release) -> bool:
-        """A release newer than this Core, offered once per version with «upgrade» and «not now». True when queued."""
+    def offer_release(self, release: Release, asked: str | None = None) -> bool:
+        """A release newer than this Core, offered once per version with «upgrade» and «not now». `asked`: the key of
+        the answer to the owner who asked, offered as often as they ask; the daily look then leaves that version out.
+        True when queued."""
         if not newer(release.version, self.version):
             return False
         offered = f"release_offer:{release.version}"
-        if self.conn.execute("SELECT 1 FROM alert_state WHERE class=?", (offered,)).fetchone() is not None:
+        known = self.conn.execute("SELECT 1 FROM alert_state WHERE class=?", (offered,)).fetchone() is not None
+        if known and asked is None:
             return False
         chat_id = owner_service_chat(self.conn, self.cfg)
         if chat_id is None:
@@ -576,10 +588,10 @@ class ServiceBot:
             (locale.service_text("upgrade_later_button"), _LATER_ACTION + release.version),
         ]
         queued = self._send_with_buttons(
-            offered, chat_id, text, rows=[row], alert=offered, ttl=RELEASE_BUTTON_TTL_SECONDS
+            asked or offered, chat_id, text, rows=[row], alert=offered, ttl=RELEASE_BUTTON_TTL_SECONDS
         )
         if queued:
-            self.events.log("release_offered", {"version": release.version})
+            self.events.log("release_offered", {"version": release.version, "asked": asked is not None})
         return queued
 
     async def check_releases(self, day: str, *, latest: Callable[[], Release | None] = releases.latest) -> None:
@@ -591,6 +603,44 @@ class ServiceBot:
             return
         if release is not None:
             self.offer_release(release)
+
+    def _ask_for_updates(self, key: str, chat_id: int) -> None:
+        """The owner's press (#1293): a look at GitHub now, beside the other presses, which do not wait for it. A press
+        while it is under way, or right after its answer, is the same question."""
+        under_way = self.asking is not None and not self.asking.done()
+        if under_way or 0 <= self.clock() - self._asked_at < SAME_ASK_SECONDS or self.queued(key):
+            return
+        self.asking = asyncio.create_task(self._tell_updates(key, chat_id))
+
+    async def _tell_updates(self, key: str, chat_id: int) -> None:
+        say = self.cfg.locale.service_text
+        try:
+            text = say("upgrade_running")
+            if not self._upgrading():
+                try:
+                    release = await asyncio.wait_for(asyncio.to_thread(self.latest), ASKED_LOOK_SECONDS)
+                except Exception as exc:  # the network, GitHub, its answer
+                    self.events.log("release_check_failed", {"error": type(exc).__name__, "asked": True})
+                    daily = self.cfg.release_check_at is not None
+                    text = say("updates_unknown" if daily else "updates_unknown_no_daily")
+                else:
+                    if not self._upgrading():  # the owner may have pressed an older offer meanwhile
+                        if release is not None and newer(release.version, self.version):
+                            self.offer_release(release, asked=key)
+                            return
+                        text = say("updates_none", version=self.version)
+            self.outbox.enqueue_text(key, chat_id, text)
+        except Exception as exc:
+            self.events.log("updates_not_told", {"error": type(exc).__name__})
+        finally:
+            self._asked_at = self.clock()
+
+    def _just_started(self) -> bool:
+        """An upgrade was started a moment ago: its job may not hold the lock yet, and a second start would end it."""
+        return 0 <= self.clock() - self._started_at < STARTING_HELD_SECONDS
+
+    def _upgrading(self) -> bool:
+        return self._just_started() or upgrade_job.running(self.cfg)
 
     async def _answer_release(self, action: str, action_id: str, outbound_key: str, chat_id: int) -> None:
         """One answer per offer: its other button is spent with it, and an upgrade spends every offer, so no second
@@ -623,6 +673,9 @@ class ServiceBot:
             text = locale.service_text("upgrade_current", version=self.version)
             self.outbox.enqueue_text(f"upgrade_current:{action_id}", chat_id, text)
             return
+        if self._just_started():  # by an offer that was spent, before this one was made
+            self.outbox.enqueue_text(f"upgrade_running:{action_id}", chat_id, locale.service_text("upgrade_running"))
+            return
         # in the database before the job can stop Core, which withdraws it unsent; held until the job has started (#189)
         starting = f"{STARTING_KEY}{action_id}"
         text = locale.service_text("upgrade_starting", version=version)
@@ -630,12 +683,15 @@ class ServiceBot:
         try:
             if self.on_upgrade is None:
                 raise ConfigError("nothing starts the upgrade")
+            self._started_at = self.clock()
             await asyncio.to_thread(self.on_upgrade, version)  # launchctl may take seconds
         except UpgradeRunning:
+            self._started_at = float("-inf")  # its lock says it from now on
             self.outbox.withdraw(starting)
             self.outbox.enqueue_text(f"upgrade_running:{action_id}", chat_id, locale.service_text("upgrade_running"))
             return
         except Exception as exc:  # the press is answered whatever went wrong
+            self._started_at = float("-inf")
             self.outbox.withdraw(starting)
             self.events.log("upgrade_not_started", {"error": type(exc).__name__})
             text = locale.service_text("upgrade_not_started", version=version)
@@ -787,6 +843,7 @@ class ServiceBot:
                 stays = action.startswith(MODULE_ACTION) and action.endswith(f":{MODULE_DETAILS}")
                 stays = stays or (action.startswith(OWN_ACTION) and action.count(":") == 1)
                 stays = stays or action.startswith(MODULES_ACTION) or action == f"{SEARCH_ACTION}card"
+                stays = stays or action == CHECK_ACTION
                 expired = float(row["expires_at"]) <= self.clock()
                 # one press per message: its other buttons are spent with it, and all of them go grey (#183), but for
                 # a module's details, which decide nothing (#1144)
@@ -804,10 +861,13 @@ class ServiceBot:
             self._rejected(sender)
         nobody = action.startswith(OWN_ACTION) and self.on_own is None  # Core reads no links now
         nobody = nobody or (action.startswith(MODULES_ACTION) and self.on_modules is None)
+        nobody = nobody or (action == CHECK_ACTION and self.on_upgrade is None)
         if on_card and (nobody or not valid):  # the card never keeps a dead button, it shows the status
             valid, action = True, "status"
         if valid and action.startswith((_UPGRADE_ACTION, _LATER_ACTION)):
             await self._answer_release(action, action_id, outbound_key, int(chat["id"]))
+        elif valid and action == CHECK_ACTION:
+            self._ask_for_updates(f"updates:{callback['id']}", int(chat["id"]))
         elif valid and action.startswith(_MODEL_ACTION):
             self._pick_model(action_id, outbound_key, int(chat["id"]), action.removeprefix(_MODEL_ACTION))
         elif valid and action.startswith(SET_ASIDE_ACTION):

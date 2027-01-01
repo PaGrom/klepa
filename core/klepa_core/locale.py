@@ -585,6 +585,10 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "model_gone_unlisted": ("model", "klepa", "config"),
     "model_switching": ("model",),
     "model_switch_failed": ("model", "klepa", "config"),
+    "check_updates_button": (),  # #1293: the owner's own look, and what it found
+    "updates_none": ("version",),
+    "updates_unknown": (),
+    "updates_unknown_no_daily": (),  # with schedule.release_check_at off
     "release_offer": ("version", "url"),
     "service_bot_refused": ("path", "klepa", "config"),  # #228: these four go through the family bot
     "service_bot_taken": (),
