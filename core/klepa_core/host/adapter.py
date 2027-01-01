@@ -983,7 +983,7 @@ class AdapterServer:
             self._closed(run_id, "replied")  # also one the gateway sent after its restart: its report may have died
             asked = self.turns.asked(run_id)
             sent = as_id(message.get("message_id"))
-            if asked is not None and self.reactions is not None:
+            if asked is not None and self.reactions is not None:  # before this answer's own buttons are noted (#1255)
                 in_parts = message.get("in_parts") is True
                 self.reactions.answered(*asked, sent, message.get("length"), run=run_id, in_parts=in_parts)
             if asked is not None and self.answered_by is not None:  # 1b-8 (#350): the quick answers, on its last part
