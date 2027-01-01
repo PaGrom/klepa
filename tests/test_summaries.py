@@ -674,6 +674,16 @@ def test_a_new_habit_begins_though_another_was_there_before_and_its_own_first_da
     assert "| begins on Sunday 2027-04-11" in found["pills"]
 
 
+@pytest.mark.parametrize("history", [was_reminded_of, was_done])
+@pytest.mark.parametrize(("last", "word"), [("2027-03-12", "next"), ("2027-03-11", "begins")])
+def test_what_stood_still_for_over_a_month_begins_anew(core_db, history, last, word):
+    """A course after the summer is news again."""
+    week = make_week(core_db, clock=nine("2027-04-01"))
+    made = item(week.conn, "choir", day="2027-04-12", rule={"kind": "weekly", "weekdays": [0]})
+    history(week.conn, made, last)
+    assert f"| {word} on Monday 2027-04-12" in lines_of(week, "2027-04-01")["choir"]
+
+
 def test_a_habit_put_off_that_ends_in_the_month_still_says_its_end(core_db):
     week = make_week(core_db, clock=nine("2027-04-01"))
     made = item(week.conn, "gym", day="2027-04-12", rule={"kind": "weekly", "weekdays": [0]}, end="2027-04-26")

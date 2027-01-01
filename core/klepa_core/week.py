@@ -45,6 +45,7 @@ MONTH_LATE_DAYS = 3  # a month missed on the 1st is still sent up to the 3rd (R2
 LINES = 40  # a summary's template, cut by whole lines (R2.7)
 LINE_CHARS = 600  # one thing's own line: a longer one would leave no room for the others
 FEW_DAYS = 3  # asked what is on this week, a repeat on no more days of it stands on each of them (the owner, #1209)
+PUT_OFF_DAYS = 31  # a habit that stood still for longer begins anew: a course after the summer (#1280)
 LEFT_DAYS = 14  # a to-do not done is left over this long (§5.3; a bill's unpaid periods have no cut, R2.6)
 # the notes of an errand with a day, on it and after it: a trifle or not, the writer weighs it (#1209)
 ONE_TIME = ("one time, on its day", "one time, not done on its day")
@@ -369,13 +370,14 @@ class Week:
         return ", ".join(notes)
 
     def _there_before(self, ident: int, first: date) -> bool:
-        """Whether the thing had a time before what is its first day now: one that a reminder of it came for, or was
-        missed, or that was marked done (#1280). Then it was put off ("not this week") and does not begin."""
+        """Whether the thing had a time in the month before what is its first day now: one that a reminder of it came
+        for, or was missed, or that was marked done (#1280). Then it was put off ("not this week") and does not begin.
+        A habit that never had a reminder nor a mark leaves no trace of that."""
         found = self.conn.execute(
             "SELECT EXISTS (SELECT 1 FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
-            "WHERE r.item_id = ?1 AND f.item_occurrence < ?2) "
-            "OR EXISTS (SELECT 1 FROM item_done WHERE item_id = ?1 AND occurrence < ?2)",
-            (ident, first.isoformat()),
+            "WHERE r.item_id = ?1 AND f.item_occurrence >= ?3 AND f.item_occurrence < ?2) "
+            "OR EXISTS (SELECT 1 FROM item_done WHERE item_id = ?1 AND occurrence >= ?3 AND occurrence < ?2)",
+            (ident, first.isoformat(), (first - timedelta(days=PUT_OFF_DAYS)).isoformat()),
         ).fetchone()
         return bool(found[0])
 
