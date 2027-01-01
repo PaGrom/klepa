@@ -114,12 +114,13 @@ class WhatsNew:
         owner: str,
         on: Callable[[str], bool] = lambda need: False,
         *,
+        locale: Locale,
         path: Path | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.conn, self.events, self.owner, self.on = conn, events, owner, on
         self.path, self.clock = path, clock
-        self.locale: Locale | None = None  # the family's, for the names that the chat shows
+        self.locale = locale  # the family's, for the names that the chat shows
         self.turns = False  # a reader writes them
         self.limited: Callable[[], bool] = lambda: False  # the account's usage limit is used up
 
@@ -196,7 +197,7 @@ class WhatsNew:
 
     def turn_text(self, unit: int) -> str:
         names: Mapping[str, tuple[str, bool]] = {}
-        if self.locale is not None and self.locale.code != "en":
+        if self.locale.code != "en":
             try:
                 names = names_in(self.locale)
             except Exception as exc:  # the news go all the same

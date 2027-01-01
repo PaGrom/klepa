@@ -47,7 +47,15 @@ def new(core_db, tmp_path):
     path = tmp_path / "CHANGELOG.md"
     path.write_text(log_of((NEWEST, "Added", MAIL, "mail"), (OLDER, "Added", PHOTO, None), (BASE, "Added", OLD, None)))
     now = [NOW]
-    made = WhatsNew(conn, EventLog(conn), "owner", lambda module: module == "mail", path=path, clock=lambda: now[0])
+    made = WhatsNew(
+        conn,
+        EventLog(conn),
+        "owner",
+        lambda module: module == "mail",
+        locale=load_locale("en"),
+        path=path,
+        clock=lambda: now[0],
+    )
     made.turns = True
     made.since(BASE)
     return SimpleNamespace(it=made, conn=conn, path=path, now=now, cfg=cfg)
@@ -182,6 +190,7 @@ def test_names_that_cannot_be_found_cost_the_news_nothing(new, monkeypatch):
     monkeypatch.setattr(whatsnew, "names_in", lambda locale: 1 / 0)
     new.it.locale = load_locale("ru")
     assert f"n1: {MAIL}" in new.it.turn_text(running(new))
+    assert new.conn.execute("SELECT count(*) FROM event_log WHERE kind = 'news_names_failed'").fetchone()[0] == 1
 
 
 def test_what_is_written_is_told(new):
@@ -489,6 +498,7 @@ def test_the_instruction_of_the_news():
     assert "Russian" in text
     assert "klepa__write_news" in text
     assert "informal singular" in text
+    assert "keep it, never translate" in text
     assert "a man or a woman" in text  # the informal past tense of ru, uk and sr shows it
     assert text.isascii()
     assert len(text) <= MAX_CHARS
