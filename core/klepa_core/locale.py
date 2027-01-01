@@ -960,6 +960,7 @@ OWN_WORDS = (
     "after_gift",
     "was",
     "were",
+    "before_name",
 )  # #1034: the lists of a locale's own_words
 PLURAL_RULES: dict[str, tuple[tuple[str, ...], Callable[[int], str]]] = {
     "one-other": (("one", "other"), _one_other),

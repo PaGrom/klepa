@@ -25,6 +25,7 @@ from typing import Any
 from ..config import Member
 from ..journal import InboundJournal
 from ..processing.jobs import job_kind
+from ..whose_summaries import as_sent
 from .served import CLOSE, FORWARDED_MARK, OPEN, Item, clean, label
 
 MAX_LINKS = 5
@@ -134,7 +135,8 @@ class ReplyChain:
         if row["method"] == "sendDocument":
             text = f"sent the file «{payload.get('name') or 'file'}»"
         else:
-            text = _plain(str(self._last_text(chat_id, message_id) or payload.get("text") or ""))
+            said = str(self._last_text(chat_id, message_id) or payload.get("text") or "")
+            text = _plain(as_sent(self.conn, str(row["idempotency_key"]), said))  # #1282
         reply = payload.get("reply_to")
         target = reply if isinstance(reply, int) and not isinstance(reply, bool) else None
         if not text.strip():
