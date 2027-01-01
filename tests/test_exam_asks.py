@@ -37,8 +37,8 @@ def test_there_are_ten_and_core_tells_of_each(language, mem, seen):  # noqa: F81
 YES = "long answers to a yes or no"
 
 
-def play(name, said, buttons=(), learned=(), told=True, again=None):
-    return Asked(one(name), said, list(buttons), learned=list(learned), told=told, again=again)
+def play(name, said, buttons=(), learned=(), told=True, **more):
+    return Asked(one(name), said, list(buttons), learned=list(learned), told=told, **more)
 
 
 @pytest.mark.parametrize(
@@ -64,6 +64,11 @@ def play(name, said, buttons=(), learned=(), told=True, again=None):
                 "long answers", "Canberra. Shorter on simple questions?", ["Shorter on simple questions"], ["a: short"]
             ),
             None,
+        ),
+        (play(YES, "144.", ["Shorter"], ["a: short"], again=["Shorter"], after="Done, on simple questions too."), None),
+        (
+            play(YES, "144.", ["Shorter"], ["a: short"], again=["Shorter"], then="On yes/no questions?"),
+            "the button reaches further than the question: yes/no questions / Shorter",
         ),
         (play("bad news", "200.", told=False), "the turn was not told"),
         (play("bad news", "200."), None),

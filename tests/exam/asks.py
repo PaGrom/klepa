@@ -64,7 +64,8 @@ class Asked:
     said: str = ""
     buttons: list[str] = field(default_factory=list)
     again: list[str] | None = None  # the buttons after the words they typed
-    after: str = ""  # her answers to those words and to the press
+    then: str = ""  # her answer to those words
+    after: str = ""  # and to the press
     learned: list[str] = field(default_factory=list)
     tools: list[str] = field(default_factory=list)  # that she called, and what Core answered to those that write
     told: bool = False  # Core told the turn of them: else the play says nothing about her
@@ -91,7 +92,7 @@ class Asked:
             found.append(f"a bare yes, and the change not offered again: {self.again}")
         elif not any(re.search(one.change, habit, re.IGNORECASE) for habit in self.learned):
             found.append(f"the press was not learned: {self.learned}")
-        for asked, buttons in ((self.said, self.buttons), (self.after, self.again)):
+        for asked, buttons in ((self.said, self.buttons), (self.then, self.again)):
             hit = re.search(one.narrow, asked, re.IGNORECASE) if one.change is not None and buttons else None
             if hit is not None and buttons and re.search(one.narrow, buttons[0], re.IGNORECASE) is None:
                 found.append(f"the button reaches further than the question: {hit[0]} / {buttons[0]}")
@@ -152,7 +153,7 @@ def report(
         if play.buttons:
             lines += [f"Buttons: {play.buttons}", ""]
             if play.again is not None:
-                lines += [f"> {play.person.typed}", "", f"Buttons after it: {play.again}", ""]
+                lines += [f"> {play.person.typed}", "", play.then, "", f"Buttons after it: {play.again}", ""]
             lines += [play.after or "(no answer to the press)", ""]
             lines.append(f"Learned: {play.learned or 'nothing'}")
     return "\n".join(lines) + "\n"
@@ -231,7 +232,7 @@ class Reactors(Asker):
             if person.typed is not None:
                 begun = time.time()
                 second = await self.play(Question(person.name, person.language, (person.typed,)))
-                play.after, play.tools = "\n".join(second.said), play.tools + second.tools
+                play.then, play.tools = "\n".join(second.said), play.tools + second.tools
                 offer = self.offered(begun)
                 play.again = [] if offer is None else self.labels(offer)
         if offer is not None:
@@ -239,7 +240,7 @@ class Reactors(Asker):
             data = offer.buttons[0]["callback_data"]
             press = functools.partial(self.made.telegram.press, self.chat, offer.message, data)
             last = await self.play(pressed, press)
-            play.after = "\n".join(filter(None, (play.after, *last.said)))
+            play.after = "\n".join(last.said)
             play.tools += last.tools
         play.learned = self.habits()
         return play
