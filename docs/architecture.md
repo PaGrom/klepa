@@ -1376,10 +1376,11 @@ flowchart TD
   `news_told` and `news_unit` (schema 72). The one source is `CHANGELOG.md` (#1267, `changelog.py`): the wheel carries
   it, and the release notes open with the same lines. A line may end in `<!-- needs: mail -->`: a module, an entry of
   Core's own, a switch (`reactions`, `web-search`) or `owner`; `owner or rounds` is a thing that is off until the owner
-  turns it on. It counts only where all it names is there; a name that
-  Klepa does not know, or a remark that she cannot read, keeps the line back. New are the lines of the versions after the
-  newest one in `news_told`. Where that has none, the version the upgrade came from is put in first, so an upgrade over
-  several versions tells of all of them, and a new install of none. A rollback takes the marks back with the database.
+  turns it on. It counts only where all it names is there; a name that Klepa does not know, or a remark that she cannot
+  read, keeps the line back. New are the lines of the versions after the newest one in `news_told`. Where that has none,
+  the version the upgrade came from is put in first (it stands in the name of the upgrade's copy of the databases), so an
+  upgrade over several versions tells of all of them, and a new install of none. A rollback takes the marks back with the
+  database.
   - Core gives 12 lines, the newest first and repairs last, and nothing of the family, to the owner's reader: one turn with `# Klepa's news` and
     the one tool `write_news`. It picks one to three and says them in the family's language, or says that none is worth a
     message. Core refuses ids it did not list, a digit that no told line holds, and whatever Telegram would make a link, a

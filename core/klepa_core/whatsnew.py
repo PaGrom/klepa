@@ -14,7 +14,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import changelog
+from . import __version__, changelog
 from .changelog import LINE_CHARS, Line
 from .config import Config
 from .events import EventLog
@@ -59,6 +59,8 @@ def is_on(store: ModuleStore, cfg: Config, need: str) -> bool:
         return cfg.host is not None and cfg.host.reactions
     if need == changelog.WEB_SEARCH:
         return bool(cfg.searchers)
+    if need == "rounds":  # given is not on: a member may have declined
+        return store.conn.execute("SELECT 1 FROM round_pref WHERE on_since IS NOT NULL").fetchone() is not None
     return bool(store.people(need) or store.builtin_people(need))
 
 
@@ -109,7 +111,7 @@ class WhatsNew:
         lines = changelog.read(self.path)
         told = self._told()
         if told is None:  # nobody knows what it came from: its own version alone
-            found = [line for line in lines if line.version == lines[0].version]
+            found = [line for line in lines if line.version == __version__]
         else:
             found = [line for line in lines if newer(line.version, told)]
         found = [line for line in found if line.is_for(self.on)]
@@ -147,8 +149,7 @@ class WhatsNew:
         row = self.conn.execute("SELECT state FROM news_unit WHERE kept_at = ?", (at,)).fetchone()
         if self.fresh() and (row is None or row["state"] not in ("written", "nothing")):
             return
-        for line in changelog.read(self.path)[:1]:
-            self._mark(line.version)
+        self._mark(__version__)
 
     # ---- the turn ----------------------------------------------------------------------------------------------------
     def _lines(self, unit: int) -> dict[str, str]:

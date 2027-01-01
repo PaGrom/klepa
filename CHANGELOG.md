@@ -7,7 +7,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.114] - 2027-01-01
 
 ### Added
-- While Klepa is set to see reactions, still off by default: a reaction under something she wrote first does what its buttons do. After three bad ones of a kind she asks once whether to change something, and learns only from your answer.
+- While Klepa is set to see reactions, still off by default: a reaction under something she wrote first does what its buttons do. After three bad ones of a kind she asks once whether to change something, and learns only from your answer. <!-- needs: reactions, rounds -->
 
 ### Fixed
 - After a restart Klepa is back a little sooner.
@@ -16,7 +16,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.113] - 2026-12-31
 
 ### Added
-- Klepa can see the reactions under her messages. Off by default while it is tried out. <!-- needs: reactions -->
+- Klepa can see the reactions under her messages. Off by default while it is tried out. <!-- needs: owner or reactions -->
 
 ### Fixed
 - A message that came just when Klepa was too busy to begin on it is saved and answered, once.
@@ -32,7 +32,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 
 ### Added
 - Web search is set up in the service chat: the key, and who may search. <!-- needs: owner -->
-- After an upgrade Klepa says in her own words what is new.
+- After an upgrade Klepa says in her own words what is new. <!-- needs: owner -->
 - A family bill can be left out of one member's summaries. It stays the family's, and that member gets it back by asking.
 
 ### Changed
@@ -378,13 +378,13 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.37] to [0.3.42] - 2026-12-17
 
 ### Added
-- Moving from an earlier Klepa to a new install.
+- Moving from an earlier Klepa to a new install. <!-- needs: owner -->
 - Klepa tells the owner of files she could not read and messages that did not arrive. <!-- needs: owner -->
 
 ## [0.3.21] to [0.3.36] - 2026-12-15 and 2026-12-16
 
 ### Added
-- A preview of a new way of talking to Telegram, off by default.
+- A preview of a new way of talking to Telegram, off by default. <!-- needs: owner -->
 
 ## [0.3.15] to [0.3.20] - 2026-12-14
 
@@ -398,7 +398,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 
 ### Added
 - Tabs in the family bot's chats.
-- One bot can do for both the family and the service messages.
+- One bot can do for both the family and the service messages. <!-- needs: owner -->
 
 ### Fixed
 - A press of a button no longer waits behind downloads.
@@ -427,7 +427,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.2.0] - 2026-12-09
 
 ### Added
-- Klepa is installed with one command and set up step by step, and you choose the model.
+- Klepa is installed with one command and set up step by step, and you choose the model. <!-- needs: owner -->
 - She learns a family's own routines from examples.
 
 [0.3.114]: https://github.com/PaGrom/klepa/releases/tag/v0.3.114

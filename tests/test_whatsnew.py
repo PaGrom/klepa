@@ -201,8 +201,8 @@ def core(new):
     return made
 
 
-def kept(new, key="upgrade_done", at=AT, version=__version__, previous=BASE):
-    upgrade_job.keep_news(new.cfg, key, {"version": version, "previous": previous}, at)
+def kept(new, key="upgrade_done", at=AT, version=__version__):
+    upgrade_job.keep_news(new.cfg, key, {"version": version}, at)
 
 
 def texts(conn):
@@ -431,6 +431,11 @@ def test_what_a_line_needs_is_on_when_somebody_has_it(core_db, tmp_path):
     assert whatsnew.is_on(store, cfg, "owner")
     assert not any(whatsnew.is_on(store, cfg, need) for need in ("mail", "links", "reactions", "web-search", "odd"))
     store.give_builtin("links", "owner")
+    store.give_builtin("rounds", "owner")  # offered, and declined
+    conn.execute("INSERT INTO round_pref(person_id, given_at) VALUES ('owner', 1)")
+    assert not whatsnew.is_on(store, cfg, "rounds")
+    conn.execute("UPDATE round_pref SET on_since = 2")
+    assert whatsnew.is_on(store, cfg, "rounds")
     assert whatsnew.is_on(store, cfg, "links")
     assert whatsnew.is_on(store, dataclasses.replace(cfg, searchers=("owner",)), "web-search")
     host = HostConfig(1, (), tmp_path / "socket")
@@ -440,8 +445,10 @@ def test_what_a_line_needs_is_on_when_somebody_has_it(core_db, tmp_path):
 
 def test_an_install_begins_with_nothing_told_and_its_first_upgrade_says_from_where(new, core):
     new.conn.execute("DELETE FROM news_told")
+    for copy in ("0.3.9-20270102T000000Z", "0.3.11-20270103T000000Z", f"{__version__}-20270104T000000Z"):
+        (new.cfg.data_dir / f"before-upgrade-{copy}").mkdir()
     core.paused = lambda: True
-    kept(new, previous="0.3.11")
+    kept(new)
     assert core.tell()
     assert told(new.conn) == {"0.3.11"}  # also when the news did not go with this one
 
@@ -449,6 +456,6 @@ def test_an_install_begins_with_nothing_told_and_its_first_upgrade_says_from_whe
 def test_an_upgrade_that_does_not_say_from_where_is_told_all_the_same(new, core):
     new.conn.execute("DELETE FROM news_told")
     new.it.turns = False
-    kept(new, previous="odd")
+    kept(new)
     assert core.tell()
     assert texts(new.conn) == [new.cfg.locale.service_text("upgrade_done", version=__version__)]

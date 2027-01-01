@@ -128,9 +128,9 @@ class News:
         key = f"upgrade_news:{at}"
         if text is not None and named in (NEWS_DONE, NEWS_WITH_RESUME) and self.whatsnew is not None:
             try:
-                self.whatsnew.since(str(news["values"]["previous"]))
-            except (KeyError, ValueError, sqlite3.Error):  # then the news are of this version alone
-                self.events.log("upgrade_from_unknown", {})
+                self.whatsnew.since(came_from(self.cfg))
+            except Exception as exc:  # then the news are of this version alone
+                self.events.log("upgrade_from_unknown", {"error": type(exc).__name__})
         if text is not None and named == NEWS_DONE and self.whatsnew is not None and not self.paused():
             whatsnew, new = self.whatsnew, None
             try:
@@ -178,6 +178,16 @@ class News:
             except Exception:  # no word of an upgrade may end Core's other loops
                 log.exception("the kept news of an upgrade could not be told")
             await sleep_or_stop(stop, NEWS_SECONDS)
+
+
+def came_from(cfg: Config) -> str:
+    """The version before this one, by the newest copy of the databases that an upgrade made: that holds also where an
+    older version ran the upgrade."""
+    from .upgrade import ASIDE_PREFIX
+
+    named = (path.name.removeprefix(ASIDE_PREFIX).rsplit("-", 1) for path in cfg.data_dir.glob(f"{ASIDE_PREFIX}*-*"))
+    copies = [(stamp, version) for version, stamp in named if version != __version__]  # not one of a later, failed one
+    return max(copies)[1]
 
 
 class UpgradeRunning(Exception):

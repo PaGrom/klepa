@@ -388,6 +388,13 @@ def test_a_removal_that_fails_never_undoes_the_upgrade(runtimes, monkeypatch):
     assert (news(w)["key"], news(w)["values"]) == ("upgrade_done", {"version": NEW})
 
 
+def test_core_finds_the_version_an_upgrade_came_from(world):
+    """#1267: what is new is counted from there; the word of the upgrade itself does not say it."""
+    w = world()
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert upgrade_job.came_from(w.cfg) == OLD
+
+
 def test_a_log_that_cannot_be_written_never_undoes_the_upgrade(runtimes, monkeypatch):
     """The review of #115: the line about a failed removal failed too, and a finished upgrade was rolled back."""
     w = runtimes()

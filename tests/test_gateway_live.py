@@ -4077,7 +4077,7 @@ async def test_channel_after_an_upgrade_one_message_says_what_is_new(stand_args,
     fake_model.script = script
     async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
-        upgrade_job.keep_news(live.cfg, "upgrade_done", {"version": __version__, "previous": "0.0.1"}, time.time())
+        upgrade_job.keep_news(live.cfg, "upgrade_done", {"version": __version__}, time.time())
 
         def told():
             texts = [each["params"].get("text", "") for each in live.alerts.sent]

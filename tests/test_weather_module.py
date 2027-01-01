@@ -168,3 +168,4 @@ def test_the_wheel_holds_the_shipped_modules(tmp_path):
     names = set(zipfile.ZipFile(wheel).namelist())
     wanted = {f"klepa_core/modules/shipped/weather/{one}" for one in FILES}
     assert wanted <= names
+    assert "klepa_core/CHANGELOG.md" in names  # what is new after an upgrade is told from it (#1267)
