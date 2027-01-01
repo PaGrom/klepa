@@ -1032,8 +1032,8 @@ flowchart TD
 - **No old text over a new one.** A newer text takes back the edits of the card that still wait. One that was on its way
   just then and comes back to be tried again is dropped by the outbox, which sends no edit of a message once a newer one
   is queued.
-- **Its buttons.** Status, and Pause, or Resume while the host is paused or Core stopped it. Below them Links, whose card says who has them (#1112). Each id is one-time,
-  128-bit, and bound to the chat, the message and a lifetime of a week. Every text brings fresh ones. A press edits the
+- **Its buttons.** Status, and Pause, or Resume while the host is paused or Core stopped it. Below them, each in a row of its own, Modules (#1144) and Check for updates
+  ([the look when the owner asks](#upgrade), #1293), which their own press does not spend. Each id is 128-bit, one-time but for these two, and bound to the chat, the message and a lifetime of a week. Every text brings fresh ones. A press edits the
   card in place. An expired, spent or voided button on the card only refreshes it, so a card that stood for more than a
   week still works. Under any other message a press answers with a message below, and the card is edited too, as with
   `/status` in words; before there is a card, that answer becomes it. The reply to any other word in the service chat
@@ -1284,6 +1284,13 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
   stay valid for 14 days. That the offer was made is kept in `alert_state` as `release_offer:<version>`, so «Not
   now» waits for the next version. The offer names the version and links the release's page. The release's notes are
   not quoted: they are English and say how to install by hand (#223).
+- **The look when the owner asks (#1293).** «Check for updates» stands under the status, wherever Core can start an
+  upgrade, so not in the HOLD of a restore. A press reads GitHub's latest release at once, beside the other presses,
+  for 20 seconds at most, and always gets one answer: the same offer, also for a version that was offered before or put
+  off; that nothing newer is out, with the installed version; that GitHub could not be asked; or that an upgrade is
+  running. Presses while the look is under way, or within ten seconds of its answer, are the same question. The button
+  installs nothing. What it offers is marked in `alert_state` like a daily offer, so the daily look does not offer that
+  version again, and the button can, as often as it is pressed.
 - **The press.** «Upgrade» writes and loads a one-shot launchd agent, `klepa[.<name>].upgrade`. It runs `klepa_core
   upgrade --config C --to X --report` from Core's own python, and its output goes to `logs/upgrade.out.log`. Its plist
   is in `data_dir/launchd/`, never in LaunchAgents: launchd would run it again at every login, a failed upgrade too.
@@ -1293,11 +1300,12 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
   held until the job has started; a job that does not start withdraws it. If it is still unsent when the upgrade has
   stopped Core, or is about to tell an outcome, the upgrade withdraws it (`withdraw_starting`). That is before the
   copy aside, so a rollback does not bring it back.
-- **One at a time.** A press while `upgrade.lock` is held starts nothing and says an upgrade is running. A press on
-  one offer spends the buttons of every other offer. `service uninstall` boots out the upgrade agent first.
+- **One at a time.** A press while `upgrade.lock` is held starts nothing and says an upgrade is running. So does one in
+  the minute after an upgrade was started, when its job may not hold the lock yet; and «Check for updates» says so then
+  instead of a new offer. A press on one offer spends the buttons of every other offer. `service uninstall` boots out the upgrade agent first.
 - **Pressed late.** A press for a version that is installed already starts nothing. A press after 14 days only gets
-  "button expired". A version offered once is not offered again, even after a rollback: the Mac command (upgrading.md:
-  Upgrading) is the way then, or the next release.
+  "button expired". The daily look offers a version once, even after a rollback: «Check for updates» or the Mac command
+  (upgrading.md: Upgrading) is the way then, or the next release.
 
 At the Mac, that Klepa's own `klepa upgrade (--config C | --instance NAME) [--to X]` does the same. It moves an installed Klepa to
 a newer release (the installer design, section 6).
@@ -1434,8 +1442,14 @@ sequenceDiagram
     participant L as launchd
     participant C as Core (new venv)
     participant O as owner (service bot)
-    S->>GH: daily: releases/latest
-    S->>O: «Klepa X is out» [Upgrade] [Not now]
+    alt once a day
+        S->>GH: releases/latest
+        S->>O: «Klepa X is out» [Upgrade] [Not now], once per version
+    else the owner asks
+        O->>S: Check for updates
+        S->>GH: releases/latest, at once
+        S->>O: the same offer, or: nothing newer, GitHub not reached, an upgrade is running
+    end
     O->>S: Upgrade
     S->>S: queue «upgrading…», held
     S->>L: load klepa.upgrade (one-shot job)
