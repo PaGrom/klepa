@@ -4923,8 +4923,8 @@ async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_mode
 async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fake_model, tmp_path, monkeypatch, cut):
     """#737: the look waits inside the person's turn, so what cuts the turn cuts the look. After the gateway's death the
     turn is run again and looks again, as nothing of the page is kept; a link saved before the cut is saved once. When
-    Core alone went, there is one answer, or Core's word that it may not have come. And the next link is looked at,
-    whatever was cut."""
+    Core alone went, there is one answer, or Core's word that it may not have come: then the save may have fallen into
+    the moment without Core too. And the next link is looked at, whatever was cut."""
     from klepa_core.links.desk import LinkDesk
     from klepa_core.links.look import Look
 
@@ -4939,6 +4939,9 @@ async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fak
     monkeypatch.setitem(LinkDesk.__init__.__kwdefaults__, "look", look)
     address = "https://example.org/a"
     line = f"a white bookcase: {address}"
+
+    def went_through(result):
+        return '"status": "made"' in result
 
     def script(request):  # each case in words of its own: the plugin remembers a text it let out
         results = [str(result) for result in request.tool_results]
@@ -4958,6 +4961,8 @@ async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fak
         if len(results) == 1:
             return fakemodel.Call("klepa__matter", {"title": "Ideas", "notes": line})
         saves.append(results[-1])
+        if not went_through(results[-1]):
+            return fakemodel.Say(f"NOT SAVED, {cut}")
         slow = len(saves) == 1 and ("after the save" in cut or "the page's text" in cut)
         return fakemodel.Say(f"ANSWER: saved, {cut}", delay=40 if slow else 0)
 
@@ -4986,14 +4991,18 @@ async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fak
         unsure = live.cfg.locale.text("answer_unsure")
 
         def told():
-            return [text for text in live.sent() if text.startswith("ANSWER") or text == unsure]
+            return [text for text in live.sent() if text.startswith(("ANSWER", "NOT SAVED")) or text == unsure]
 
         await wait_until(told, timeout=420)
         await asyncio.sleep(30)  # nothing answers it again
         assert len(told()) == 1, live.sent()
-        assert cut.startswith("core") or told() != [unsure]  # its stop closes the channel, maybe before the answer
-        [matter] = query(live.cfg, "SELECT title, notes FROM matter")
-        assert (matter["title"], matter["notes"]) == ("Ideas", line)
+        # Core's stop closes the channel, maybe before the answer
+        assert cut.startswith("core") or told()[0].startswith("ANSWER"), told()
+        kept = [(row["title"], row["notes"]) for row in query(live.cfg, "SELECT title, notes FROM matter")]
+        if told()[0].startswith("ANSWER") or any(went_through(save) for save in saves):
+            assert kept == [("Ideas", line)]
+        else:
+            assert kept in ([], [("Ideas", line)])  # no Core at that moment, or it went before it could say so
         if "after the save" in cut:
             assert len(saves) == 2  # the turn that ran again saved again: it is given the first one's answer
             assert saves[0] == saves[1]
