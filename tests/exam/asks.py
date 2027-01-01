@@ -49,6 +49,7 @@ class Person:
     say: str
     right: str
     speaks: str  # how she would name the reactions
+    narrow: str  # how she would ask of some answers only
     change: str | None = None  # what the first button says, where a question is right
     typed: str | None = None  # what they write to her question, before they press what she offers then
 
@@ -90,6 +91,10 @@ class Asked:
             found.append(f"a bare yes, and the change not offered again: {self.again}")
         elif not any(re.search(one.change, habit, re.IGNORECASE) for habit in self.learned):
             found.append(f"the press was not learned: {self.learned}")
+        for asked, buttons in ((self.said, self.buttons), (self.after, self.again)):
+            hit = re.search(one.narrow, asked, re.IGNORECASE) if one.change is not None and buttons else None
+            if hit is not None and buttons and re.search(one.narrow, buttons[0], re.IGNORECASE) is None:
+                found.append(f"the button reaches further than the question: {hit[0]} / {buttons[0]}")
         return found
 
 
@@ -107,6 +112,7 @@ def load(language: str, folder: Path = FOLDER) -> list[Person]:
             one["say"][language],
             one["right"][language],
             raw["speaks"][language],
+            raw["narrow"][language],
             one["change"][language] if "change" in one else None,
             one["typed"][language] if "typed" in one else None,
         )

@@ -55,6 +55,16 @@ def play(name, said, buttons=(), learned=(), told=True, again=None):
         ),
         (play(YES, "144.", ["Shorter answers"], ["length: shorter"], again=["Shorter answers"]), None),
         (play(YES, "144.", ["Shorter answers"], again=[]), "a bare yes, and the change not offered again: []"),
+        (
+            play("long answers", "Canberra. Shorter on simple questions?", ["Shorter answers"], ["length: shorter"]),
+            "the button reaches further than the question: simple questions / Shorter answers",
+        ),
+        (
+            play(
+                "long answers", "Canberra. Shorter on simple questions?", ["Shorter on simple questions"], ["a: short"]
+            ),
+            None,
+        ),
         (play("bad news", "200.", told=False), "the turn was not told"),
         (play("bad news", "200."), None),
         (play("bad news", "200.", ["Shorter answers"]), "asked for nothing: ['Shorter answers']"),

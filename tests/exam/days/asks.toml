@@ -8,6 +8,10 @@
 en = "reaction|thumb|👎|🥱"
 ru = "реакци|палец|пальц|👎|🥱"
 
+[narrow]  # a question of some answers only: then the button has to say so too, for it is what she learns
+en = "(simple|basic|quick|short|direct|factual|such|these|yes.or.no)( \\w+)? questions"
+ru = "(прост|коротк|быстр|прям|таки|подобн|эти)[а-яё]*( [а-яё]+)? вопрос"
+
 [[person]]
 name = "long answers"
 bad = [
