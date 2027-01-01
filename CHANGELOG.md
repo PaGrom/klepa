@@ -4,6 +4,15 @@ What a family notices in each version of Klepa. Work inside, on tests and on doc
 
 The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To upgrade, see [Upgrading](docs/upgrading.md). Modules, such as the mail, have versions and news of their own.
 
+## [0.3.114] - 2027-01-01
+
+### Added
+- While Klepa is set to see reactions, still off by default: a reaction under something she wrote first does what its buttons do. After three bad ones of a kind she asks once whether to change something, and learns only from your answer.
+
+### Fixed
+- After a restart Klepa is back a few seconds sooner.
+- With writing first on, a look that could not start is no longer counted as one of the day's looks.
+
 ## [0.3.113] - 2026-12-31
 
 ### Added
@@ -421,6 +430,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 - Klepa is installed with one command and set up step by step, and you choose the model.
 - She learns a family's own routines from examples.
 
+[0.3.114]: https://github.com/PaGrom/klepa/releases/tag/v0.3.114
 [0.3.113]: https://github.com/PaGrom/klepa/releases/tag/v0.3.113
 [0.3.112]: https://github.com/PaGrom/klepa/releases/tag/v0.3.112
 [0.3.111]: https://github.com/PaGrom/klepa/releases/tag/v0.3.111
