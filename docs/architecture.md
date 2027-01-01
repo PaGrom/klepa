@@ -3729,10 +3729,10 @@ sequenceDiagram
   summaries) within 60 days, on two days at least and more than the good ones of that kind, have one turn of the person's
   told, after "What Klepa itself sent": of the newest five bad ones and three good ones the sign, the time, the length, and
   to which words of theirs, or for a reminder and a summary its own first words. The model answers the message first. When
-  the bad ones share something, it asks in one sentence, with quick answers whose first label says the change itself
+  the bad ones share something, it asks in one sentence, with quick answers whose first label says just what it asks
   ("Shorter answers"); else it says nothing of them. What the person answers is learned as any habit
   (`klepa__learn_habit`), and a press is their message with the label's text: from a bare "Yes" nothing could be learned.
-  The turn after her question is told that she asked, and to call the tool before she promises anything.
+  The turn after the question is told that it may have asked, and to call the tool before she promises anything.
 
   ```mermaid
   flowchart TD
