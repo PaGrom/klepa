@@ -4,6 +4,14 @@ What a family notices in each version of Klepa. Work inside, on tests and on doc
 
 The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To upgrade, see [Upgrading](docs/upgrading.md). Modules, such as the mail, have versions and news of their own.
 
+## [0.3.115] - 2027-01-01
+
+### Changed
+- In a summary Klepa says when something is another member's to do, and leaves their small errands out.
+
+### Fixed
+- A habit that you put off for a while is no longer told in the summaries as a new one.
+
 ## [0.3.114] - 2027-01-01
 
 ### Added
@@ -430,6 +438,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 - Klepa is installed with one command and set up step by step, and you choose the model. <!-- needs: owner -->
 - She learns a family's own routines from examples.
 
+[0.3.115]: https://github.com/PaGrom/klepa/releases/tag/v0.3.115
 [0.3.114]: https://github.com/PaGrom/klepa/releases/tag/v0.3.114
 [0.3.113]: https://github.com/PaGrom/klepa/releases/tag/v0.3.113
 [0.3.112]: https://github.com/PaGrom/klepa/releases/tag/v0.3.112
