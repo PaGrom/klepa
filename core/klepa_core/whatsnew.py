@@ -112,7 +112,7 @@ class WhatsNew:
             found = [line for line in lines if line.version == lines[0].version]
         else:
             found = [line for line in lines if newer(line.version, told)]
-        found = [line for line in found if all(self.on(need) for need in line.needs)]
+        found = [line for line in found if line.is_for(self.on)]
         return sorted(found, key=lambda line: line.kind in REPAIRS)[:SHOWN]
 
     # ---- the message that waits for it -------------------------------------------------------------------------------

@@ -83,6 +83,7 @@ TOLD = """# Changelog
 - One for all.
 - For who has both. <!-- needs: mail, web-search -->
 - Cannot be read. <!-- needs mail -->
+- Off until you turn it on. <!-- needs: owner or rounds -->
 
 ### Fixed
 - An old fault.
@@ -97,9 +98,22 @@ TOLD = """# Changelog
 
 def test_klepa_reads_the_lines_with_their_version_day_and_whom_they_are_for():
     assert changelog.parse(TOLD) == [
-        changelog.Line("0.4.3", "2026-02-02", "Added", "One for all.", frozenset()),
-        changelog.Line("0.4.3", "2026-02-02", "Added", "For who has both.", frozenset({"mail", "web-search"})),
-        changelog.Line("0.4.3", "2026-02-02", "Fixed", "An old fault.", frozenset()),
+        changelog.Line("0.4.3", "2026-02-02", "Added", "One for all.", ()),
+        changelog.Line("0.4.3", "2026-02-02", "Added", "For who has both.", ({"mail"}, {"web-search"})),
+        changelog.Line("0.4.3", "2026-02-02", "Added", "Off until you turn it on.", ({"owner", "rounds"},)),
+        changelog.Line("0.4.3", "2026-02-02", "Fixed", "An old fault.", ()),
+    ]
+
+
+def test_a_line_is_for_who_has_all_it_needs():
+    _, both, offer, old = changelog.parse(TOLD)
+    assert old.is_for(lambda name: False)
+    assert not both.is_for(lambda name: name == "mail")
+    assert both.is_for(lambda name: name in {"mail", "web-search"})
+    assert [offer.is_for(lambda name, has=has: name == has) for has in ("owner", "rounds", "mail")] == [
+        True,
+        True,
+        False,
     ]
 
 
@@ -110,7 +124,7 @@ def test_every_line_can_be_told_and_names_only_what_klepa_knows():
     known = {*changelog.NEEDS, *BUILTINS, *(folder.name for folder in SHIPPED.iterdir())}
     for line in lines:
         whatsnew.check(line)
-        assert line.needs <= known, line
+        assert frozenset().union(*line.needs) <= known, line
         assert line.kind in {"Added", "Changed", "Fixed", "Security"}, line
 
 

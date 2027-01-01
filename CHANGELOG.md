@@ -45,7 +45,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.110] - 2026-12-30
 
 ### Added
-- Writing first: twice a day Klepa looks whether there is something you need to know, and writes only when there is. It is off until you turn it on, and each member decides alone.
+- Writing first: twice a day Klepa looks whether there is something you need to know, and writes only when there is. It is off until you turn it on, and each member decides alone. <!-- needs: owner or rounds -->
 - A reminder can come just once, and Klepa says how often one comes.
 
 ## [0.3.109] - 2026-12-29
@@ -138,7 +138,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.99] - 2026-12-26
 
 ### Added
-- Links: Klepa looks at the page you send and says what is on it. Off until it is given to a member.
+- Links: Klepa looks at the page you send and says what is on it. Off until it is given to a member. <!-- needs: owner or links -->
 
 ### Fixed
 - A forgotten fact does not come back when its paper is read again.
@@ -253,7 +253,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.84] - 2026-12-24
 
 ### Added
-- The mail, as a module: each person links their own mailbox in the chat, and Klepa finds and reads letters there. Off until the owner adds it.
+- The mail, as a module: each person links their own mailbox in the chat, and Klepa finds and reads letters there. Off until the owner adds it. <!-- needs: owner or mail -->
 
 ### Fixed
 - "Now, and once more at 20:00" is one thing.
@@ -295,7 +295,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.79] - 2026-12-23
 
 ### Added
-- Modules, with the weather as the first one. Off until the owner turns it on.
+- Modules, with the weather as the first one. Off until the owner turns it on. <!-- needs: owner or weather -->
 
 ### Changed
 - After a pause of more than a day old messages are not answered, and their senders are told once.
@@ -332,7 +332,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 ## [0.3.71] to [0.3.75] - 2026-12-22
 
 ### Added
-- Web search, for the people the owner names.
+- Web search, for the people the owner names. <!-- needs: owner or web-search -->
 
 ### Changed
 - What you name is removed at once.

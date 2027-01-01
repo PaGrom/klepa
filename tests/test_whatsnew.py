@@ -74,7 +74,7 @@ def running(new):
 )  # fmt: skip
 def test_a_line_that_breaks_the_rules_is_refused(text):
     with pytest.raises(ValueError, match="news"):
-        whatsnew.check(Line("0.3.1", "2026-01-01", "Added", text, frozenset()))
+        whatsnew.check(Line("0.3.1", "2026-01-01", "Added", text, ()))
 
 
 # ---- what is new here ------------------------------------------------------------------------------------------------

@@ -1375,7 +1375,8 @@ flowchart TD
 - **What is new (#1148).** Code: `whatsnew.py`, the unit in `host/reader.py`, `write_news` in `host/tools.py`; tables
   `news_told` and `news_unit` (schema 72). The one source is `CHANGELOG.md` (#1267, `changelog.py`): the wheel carries
   it, and the release notes open with the same lines. A line may end in `<!-- needs: mail -->`: a module, an entry of
-  Core's own, a switch (`reactions`, `web-search`) or `owner`. It counts only where all it names is there; a name that
+  Core's own, a switch (`reactions`, `web-search`) or `owner`; `owner or rounds` is a thing that is off until the owner
+  turns it on. It counts only where all it names is there; a name that
   Klepa does not know, or a remark that she cannot read, keeps the line back. New are the lines of the versions after the
   newest one in `news_told`. Where that has none, the version the upgrade came from is put in first, so an upgrade over
   several versions tells of all of them, and a new install of none. A rollback takes the marks back with the database.
