@@ -26,7 +26,7 @@ from ..links.sent import ENTRY
 from ..locale import common_words
 from ..modules import bills, whose
 from ..not_told import NOT_TOLD
-from ..notices import IN_CHAT_KINDS, MOVED, TOLD, added_by, dealt_with, moved, moving, not_as_told, stands
+from ..notices import IN_CHAT_KINDS, MOVED, TOLD, added_by, dealt_with, moved, moving, not_as_told, stands, unheard
 from ..nudges import LEAD_DAYS
 from ..originals import stems
 from ..recurrence import (
@@ -517,10 +517,50 @@ def _whose_summaries(box: ToolBox, caller: Caller, item: sqlite3.Row) -> dict[st
         view["in_summary"] = False
         if (by := whose_summaries.kept_out_by(conn, ident, caller.person_id)) is not None:
             view["kept_out_by"] = _reminders(box).names([by])[0]
-    if whose_summaries.on_whom(conn, item, _owner(box)) == caller.person_id:
+    if _decides(box, caller, item):
         out = [who for who in _others_who_see(box, caller, item) if not whose_summaries.told_to(conn, ident, who)]
         view |= {"not_in_summaries_of": _reminders(box).names(out)} if out else {}
     return view
+
+
+# #1230: two turns side by side, and she asked "Remind you the day before?" of what the other had just set
+SAID_SET_ALREADY = (
+    "No buttons yet. A paper that was just filed has set these reminders, and the person has not heard of it. If your "
+    "question offers to remind them of one, do not ask it: say that you will remind them, and when (`next`). If you "
+    "ask about something else, offer your answers once more"
+)
+UNHEARD_SECONDS = 86400.0  # a notice that has not gone in a day holds up no question
+RUNS_KEPT = 200
+
+
+def set_already(box: ToolBox, caller: Caller, named: dict[str, set[int]]) -> list[dict[str, Any]]:
+    """The reminders a filing has just set for this person and they do not know of. Each thing once in a run
+    (`named`): the buttons may be for another question, which Core cannot tell."""
+    if box.reminders is None:
+        return []
+    before, found = named.setdefault(caller.run_id, set()), list[dict[str, Any]]()
+    while len(named) > RUNS_KEPT:
+        named.pop(next(iter(named)))
+    for item in unheard(box.conn, caller.person_id, box.clock() - UNHEARD_SECONDS):
+        if int(item["id"]) in before or not matters.item_visible(box.conn, caller.person_id, item):
+            continue
+        theirs = [
+            box.reminders.to_come(row)
+            for row in box.reminders.on_item(int(item["id"]), ("active",))
+            if caller.person_id in json.loads(row["recipients"])
+        ]
+        if ahead := [moment for moment in theirs if moment is not None]:
+            before.add(int(item["id"]))
+            found.append({"id": f"i{item['id']}", "text": clean(_told_text(box, caller, item)),
+                          "next": box.reminders.moment(min(ahead))})  # fmt: skip
+    return found
+
+
+def _decides(box: ToolBox, caller: Caller, item: sqlite3.Row) -> bool:
+    """Whether the thing is on the caller, who then says it for the others' summaries too (#1241)."""
+    asked = [one for one in _reminders(box).waiting(int(item["id"])) if not one.get("beside")]
+    waiting = {str(person) for one in asked for person in one["recipients"]}
+    return whose_summaries.on_whom(box.conn, item, _owner(box), waiting) == caller.person_id
 
 
 def _others_who_see(box: ToolBox, caller: Caller, item: sqlite3.Row) -> list[str]:
@@ -536,7 +576,7 @@ def _say_whose_summaries(box: ToolBox, caller: Caller, item: int, params: dict[s
         return {}
     whose, told = _whose(params), bool(params["in_summary"])
     row = box.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
-    decides = made or whose_summaries.on_whom(box.conn, row, _owner(box)) == caller.person_id
+    decides = made or _decides(box, caller, row)
     meant = _summaries_meant(box, caller, params)
     left = whose_summaries.say(
         box.conn, item, caller.person_id, meant, told, box.clock(),
@@ -565,7 +605,7 @@ def _still_told_beside(
     ).fetchall():
         if not matters.item_visible(box.conn, caller.person_id, other):
             continue
-        decides = whose_summaries.on_whom(box.conn, other, _owner(box)) == caller.person_id
+        decides = _decides(box, caller, other)
         tell = [
             who for who in people
             if (decides or who == caller.person_id) and not whose_summaries.told_to(box.conn, int(item["id"]), who)
@@ -604,7 +644,7 @@ def _told_now(box: ToolBox, caller: Caller, item: sqlite3.Row, decides: bool) ->
 def _kept_as_before(box: ToolBox, caller: Caller, item: int) -> dict[str, Any]:
     """A new thing of a person's that took over the choice of the one before it: they hear who is left out."""
     row = box.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
-    now = _told_now(box, caller, row, whose_summaries.on_whom(box.conn, row, _owner(box)) == caller.person_id)
+    now = _told_now(box, caller, row, _decides(box, caller, row))
     said = now["summaries"]
     return now | {"say": LEFT_OUT_TOO} if said.get("leave_it_out") or said.get("their_own") == "leave it out" else {}
 

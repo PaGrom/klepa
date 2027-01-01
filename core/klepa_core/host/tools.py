@@ -2237,6 +2237,8 @@ def _offer_answers(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if not params["answers"]:
         box.answers.take_back(caller.chat_id, caller.message_id, caller.run_id)
         return {"status": "taken back"}
+    if there := matter_tools.set_already(box, caller, box.answers.named):
+        return {"status": "not offered", "set_already": there, "say": matter_tools.SAID_SET_ALREADY}
     try:
         box.answers.offer(caller.chat_id, caller.message_id, params["answers"], caller.run_id)
     except ValueError as exc:

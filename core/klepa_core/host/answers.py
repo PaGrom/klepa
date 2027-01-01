@@ -67,6 +67,7 @@ class QuickAnswers:
         self.queue = queue  # a press reaches the model as the person's message
         self.clock = clock
         self._offered: dict[tuple[int, int], tuple[float, list[str], str]] = {}
+        self.named: dict[str, set[int]] = {}  # by run: what its offer was held back for once (#1230)
         self._cores: dict[tuple[int, int], tuple[float, list[str], str]] = {}  # and what Core itself offers there
         # the last message OpenClaw sent into a chat after this one (ingress.read_last_sent); None: it is the last
         self.sent_after: Callable[[int, int], int | None] = lambda chat, message: None
