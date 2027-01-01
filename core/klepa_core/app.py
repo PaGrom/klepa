@@ -1356,6 +1356,8 @@ def _rounds(
     look.against = clock.against  # before one that could not start is tried again
     look.sending = Sending(conn, outbox, cfg.locale, own.members, zone, cfg.quiet_hours, look.still,
                            look.town, tools.knowledge, events)  # fmt: skip
+    if tools.reactions is not None:  # #1255
+        tools.reactions.on_find = look.sending.buttons.reacted
     steps = Steps(picking, words, look)
     reader.steps = tools.steps = steps
     tools.tools |= {tool.name: tool for tool in ROUND_TOOLS}

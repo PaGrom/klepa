@@ -39,6 +39,7 @@ OWED = (
 
 
 ROUNDS = '\n[reader]\nday_notes = ["first", "second"]\n'  # what the looks need of the config
+WATCHED = "reactions = true\n" + ROUNDS  # the stand's config ends in [host]
 
 
 def due_now(conn: sqlite3.Connection, now: datetime) -> bool:
@@ -74,6 +75,9 @@ class Player:
     async def play(self) -> Played:
         if self.dialogue.rounds:
             await self._writes_first()
+        if self.dialogue.watched:
+            await self._until("SELECT 1 FROM outbound WHERE idempotency_key LIKE 'reactions_told:first:%' "
+                              "AND state = 'CONFIRMED'")  # fmt: skip
         begun = self._now()
         for number, step in enumerate(self.dialogue.steps):
             if number and step.after is None:

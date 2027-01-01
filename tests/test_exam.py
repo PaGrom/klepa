@@ -58,6 +58,7 @@ def database():
         "CREATE TABLE due_period (due_on TEXT, state TEXT);"
         "CREATE TABLE matter (title TEXT, notes TEXT, state TEXT, space_id TEXT);"
         "CREATE TABLE fact (space_id TEXT, statement TEXT, field_value TEXT, status TEXT, superseded_by INTEGER);"
+        "CREATE TABLE habit (person_id TEXT, kind TEXT, value TEXT, status TEXT, superseded_by INTEGER);"
     )
     return conn
 
@@ -100,6 +101,7 @@ def test_placeholders_count_from_the_moment_the_words_are_sent():
         '[[step]]\ntext = "hello"\n[[check]]\nkind = "says"\nafter = 1',
         '[[step]]\ntext = "hello"\n[[check]]\nkind = "messages"\nafter = 2',
         '[[step]]\ntext = "hello"',
+        '[[step]]\ntext = "hello"\n[[check]]\nkind = "allowed"\nwhat = "music"\nways = []',
         '[[step]]\ntext = "hello"\nhasten = true\n[[check]]\nkind = "fired"\ncount = 0',
         '[[step]]\ntext = "x"\n[[step]]\nafter = 3\nwait = "filed"\ntext = "x"\n[[check]]\nkind = "fired"\ncount = 0',
         '[[step]]\ntext = "hello"\n[[check]]\nkind = "says"\nafter = 1\nany = ["x"]\nto = "third"',
@@ -320,6 +322,21 @@ def test_a_message_that_says_the_day_twice_is_found_and_two_messages_are_not():
     twice = shown(110.0, "Moved: 'Dentist 8 May' is now on 8 May at 15:00.")
     assert not check(wanted, played(twice), database()).ok
     assert check(wanted, played(shown(110.0, "It is on 8 May."), shown(120.0, "Moved to 8 May.")), database()).ok
+
+
+def test_what_they_wish_and_what_they_turned_off_is_read():
+    conn, chat = database(), played(shown(150.0))
+    conn.executemany("INSERT INTO habit VALUES (?, ?, ?, ?, ?)", [
+        ("first", "summary", "begin with birthdays", "active", None),
+        ("first", "summary", "no weather", "hidden", None), ("second", "tone", "dry", "active", None),
+    ])  # fmt: skip
+    assert check({"kind": "habit", "habit": "summary", "count": 1}, chat, conn).ok
+    assert check({"kind": "habit", "habit": "summary", "text": ["weather"], "count": 0}, chat, conn).ok
+    assert check({"kind": "habit", "habit": "tone", "count": 0}, chat, conn).ok
+    conn.executemany("INSERT INTO event_log(kind) VALUES (?)", [("day_notes_refused",), ("day_notes_allowed",)])
+    assert check({"kind": "allowed", "what": "notes", "ways": ["off", "on"]}, chat, conn).ok
+    assert not check({"kind": "allowed", "what": "notes", "ways": ["off"]}, chat, conn).ok
+    assert check({"kind": "allowed", "what": "reactions", "ways": []}, chat, conn).ok
 
 
 def test_who_got_it_whether_it_asked_and_in_which_order():

@@ -3678,6 +3678,7 @@ sequenceDiagram
     Pl->>O: with each heartbeat's answer, and before each dispatch: any reactions?
     Pl->>C: reactions: chat, message, user, emoji
     C->>C: a member's own chat, told, not off, a message of Klepa's: kept
+    C->>C: under a find: as its two buttons, no turn
     C-->>Pl: ok
     Pl->>O: out of the queue
     P->>O: their next message
@@ -3685,19 +3686,45 @@ sequenceDiagram
     Pl->>Pl: before_model_request: a note still there is cut out
 ```
 
-- **A reaction does nothing.** It starts no turn, ticks nothing off, and answers and confirms nothing: a tap on a message
-  twice sends one by accident. What it was put on is known by `outbound.telegram_message_id` (a find, a reminder, a bill's
+- **A reaction does nothing, but under a find.** It starts no turn, ticks nothing off, and answers and confirms nothing: a
+  tap on a message twice sends one by accident. What it was put on is known by `outbound.telegram_message_id` (a find, a reminder, a bill's
   nudge, a week's or month's summary) or by `sent_answer`, where Core notes which Telegram message became the answer to
   which message of the person's. A later part of an answer long enough to be split counts as that answer while nothing else
   stands between. Under anything else (a notice, a question or a confirmation of Core's, the System tab, the person's own
   words) it is dropped.
 - **In a topic the person made themselves** OpenClaw keeps a session of its own, which the heartbeat does not name: a
   reaction there reaches Core with the next message in that topic.
-- **What it says** is one list for every language: good, bad, only politeness (not kept), and unclear. A custom emoji comes
-  as a number and is dropped. A second one on the same message replaces the first.
+- **What it says** is one list for every language: good, bad, only politeness, and unclear. Politeness is not
+  kept, but where it stands in place of one that did something under a find: that row stays, as unclear. A custom emoji
+  comes as a number and is dropped. A second one on the same message replaces the first.
 - **The next turns** see the last three on answers, for a day, under "What Klepa itself sent": the emoji, the answer's time
-  and the first words of the person's message, read from the inbound journal at that moment. Those under a find, a reminder
-  or a summary are kept and shown nowhere yet.
+  and the first words of the person's message, read from the inbound journal at that moment. Those under a reminder or a
+  summary are kept and shown nowhere yet.
+- **Under a find** (`FindButtons.reacted`), for the seven days its buttons live, a good one is noted as "Useful" and a bad
+  one as "Not for me". Neither does more than that button does, and no model is involved.
+
+  ```mermaid
+  stateDiagram-v2
+      [*] --> Open: a find is sent
+      Open --> Good: 👍
+      Open --> Bad: 👎
+      Good --> Bad: 👎
+      Bad --> Good2: 👍, nothing chosen yet
+      Good2 --> Bad2: 👎
+      Bad2 --> Good2: 👍
+      Open --> Final: a button
+      Good --> Final: a button
+      Bad --> Final: a choice under the question
+      Good: Useful, the buttons still work
+      Bad: Not for me, ticked, and the question is asked
+      Good2: Useful, ticked, and the question is closed
+      Bad2: Not for me, ticked, and nothing is asked again
+      Final: no reaction changes it any more
+  ```
+
+  `reaction.applied` says that what `find.pressed` holds is the reaction's; a press takes it off. Politeness and an unclear
+  sign leave all as it is, and so does any reaction on a find that was forgotten, on one they have already said "not this"
+  about in words, or on the question where they live.
 - **The model never reads OpenClaw's own note** ("System: [time] Telegram reaction added: … on msg 42"), which would stand in
   the next prompt when the plugin did not take it out in time. `before_model_request` cuts it out of every request, its
   history too, up to the message's number and no further, for the person's words may follow on the same line. A block or a
@@ -5581,6 +5608,8 @@ What a press under a find does:
 flowchart TD
     M["a find, its buttons for 7 days"] -->|"put it down, remind me, show me<br>(one, when the look named it; 24 hours)"| A["a quick answer: their own word,<br>and their own turn with all its questions"]
     M -->|Useful| U["noted, and ticked"]
+    M -.->|"a good or a bad reaction (#1255)"| U
+    M -.-> W
     M -->|Not for me| W{"What should I not write first about?"}
     W --> X1["only this: its matters"]
     W --> X2["this sender, or this site"]
