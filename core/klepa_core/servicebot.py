@@ -193,6 +193,7 @@ class ServiceBot:
         self.on_upgrade: Callable[[str], None] | None = None
         self.latest: Callable[[], Release | None] = releases.latest  # what the owner's own look asks (#1293)
         self.asking: asyncio.Task[None] | None = None  # that look, while it is under way
+        self.mono: Callable[[], float] = time.monotonic  # for these two: a clock set back opens no gap
         self._asked_at = float("-inf")  # when the last one was answered
         self._started_at = float("-inf")  # when an upgrade was started: its job needs seconds to take its lock
         # A module's card (#635): the desk takes the press and gives back what to tell the owner.
@@ -608,7 +609,7 @@ class ServiceBot:
         """The owner's press (#1293): a look at GitHub now, beside the other presses, which do not wait for it. A press
         while it is under way, or right after its answer, is the same question."""
         under_way = self.asking is not None and not self.asking.done()
-        if under_way or 0 <= self.clock() - self._asked_at < SAME_ASK_SECONDS or self.queued(key):
+        if under_way or self.mono() - self._asked_at < SAME_ASK_SECONDS or self.queued(key):
             return
         self.asking = asyncio.create_task(self._tell_updates(key, chat_id))
 
@@ -633,11 +634,11 @@ class ServiceBot:
         except Exception as exc:
             self.events.log("updates_not_told", {"error": type(exc).__name__})
         finally:
-            self._asked_at = self.clock()
+            self._asked_at = self.mono()
 
     def _just_started(self) -> bool:
         """An upgrade was started a moment ago: its job may not hold the lock yet, and a second start would end it."""
-        return 0 <= self.clock() - self._started_at < STARTING_HELD_SECONDS
+        return self.mono() - self._started_at < STARTING_HELD_SECONDS
 
     def _upgrading(self) -> bool:
         return self._just_started() or upgrade_job.running(self.cfg)
@@ -683,7 +684,7 @@ class ServiceBot:
         try:
             if self.on_upgrade is None:
                 raise ConfigError("nothing starts the upgrade")
-            self._started_at = self.clock()
+            self._started_at = self.mono()
             await asyncio.to_thread(self.on_upgrade, version)  # launchctl may take seconds
         except UpgradeRunning:
             self._started_at = float("-inf")  # its lock says it from now on
@@ -861,7 +862,8 @@ class ServiceBot:
             self._rejected(sender)
         nobody = action.startswith(OWN_ACTION) and self.on_own is None  # Core reads no links now
         nobody = nobody or (action.startswith(MODULES_ACTION) and self.on_modules is None)
-        nobody = nobody or (action == CHECK_ACTION and self.on_upgrade is None)
+        if action == CHECK_ACTION and self.on_upgrade is None:  # an older message's, pressed in the HOLD of a restore
+            valid = False
         if on_card and (nobody or not valid):  # the card never keeps a dead button, it shows the status
             valid, action = True, "status"
         if valid and action.startswith((_UPGRADE_ACTION, _LATER_ACTION)):

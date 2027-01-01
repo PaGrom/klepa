@@ -39,6 +39,7 @@ class Chat:
         self.stand.again()
         self.bot.on_upgrade = self.started.append
         self.bot.latest = self.latest
+        self.bot.mono = lambda: self.stand.now
 
     def latest(self):
         self.looks += 1
@@ -184,6 +185,7 @@ async def test_a_press_that_comes_twice_from_telegram_is_answered_once(chat):
         await chat.answered()
         chat.again()
     assert chat.texts()[1:] == [offer(chat)]
+    assert chat.looks == 1
 
 
 async def test_a_running_upgrade_is_said_and_nothing_is_looked_for(chat):
@@ -300,6 +302,30 @@ async def test_in_the_hold_of_a_restore_there_is_no_such_button(chat):
     await chat.bot.send_status("s1")
     await chat.stand.outbox.send_due()
     assert chat.labels(chat.tg.sent[-1]["params"]) == [["Status", chat.say("restore_done_button")]]
+
+
+@pytest.mark.parametrize("channel", [False, True])
+async def test_an_older_button_pressed_in_the_hold_no_longer_works(chat, channel):
+    chat.tg.add_text(OWNER, "hello")
+    await chat.stand.deliver()
+    older = chat.tg.sent[-1]
+    chat.bot.on_restore_done, chat.bot.on_upgrade, chat.bot.channel = (lambda: None), None, channel
+    await chat.press(older, CHECK)
+    assert chat.looks == 0
+    expired = chat.say("button_expired")
+    assert (chat.texts()[-1] if channel else chat.tg.answered[-1]["text"]) == expired
+
+
+async def test_a_clock_set_back_after_the_press_starts_no_second_job(chat):
+    mono = [1000.0]
+    chat.bot.mono = lambda: mono[0]
+    await chat.press(chat.tg.sent[0], CHECK)
+    await chat.press(chat.tg.sent[-1], chat.say("upgrade_button"))
+    chat.stand.now -= 3600
+    mono[0] += SAME_ASK_SECONDS + 1
+    await chat.press(chat.tg.sent[0], CHECK)
+    assert chat.texts()[-1] != offer(chat)
+    assert chat.texts().count(offer(chat)) == 1
 
 
 async def test_the_pinned_card_of_an_older_klepa_gets_the_button_by_itself(stand):  # noqa: F811
