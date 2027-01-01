@@ -166,6 +166,7 @@ def test_a_question_about_something_else_goes_when_it_is_offered_again(filed):
         "UPDATE reminder SET recipients = '[\"member\"]'",
         "UPDATE item SET state = 'cancelled'",
         "UPDATE filing SET fresh = 0",
+        "UPDATE filing_effect SET kind = 'changed', change = '{}' WHERE kind = 'added'",  # it was there before
         "UPDATE filing_effect SET created_at = created_at - 90000",
         "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at, sent_at) "
         "SELECT 'owner', 'fresh', json_array(id), 'filing:1', 'sent', 1, 1 FROM filing_effect WHERE kind = 'added'",

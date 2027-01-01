@@ -184,6 +184,11 @@ def test_a_reminder_that_waits_for_the_button_counts_as_set(box, told):  # noqa:
     says(box, OWNER, "nor in Member's", id="i1", in_summary=True, summaries_of="Member")
     said = says(box, OWNER, "show it to Member", id=ident, in_summary=True, summaries_of="Member")
     assert ("Member: not changed" in said["say"], said["summaries"]) == (True, {"their_own": "tell it"})
+    beside = "UPDATE pending_reminder SET payload = json_set(payload, '$.beside', json(?))"
+    box[0].conn.execute(beside, ("true",))  # one for right now, beside the thing, is none of its set (#832)
+    said = says(box, OWNER, "show it to Member", id=ident, in_summary=True, summaries_of="Member")
+    assert "not changed" not in said.get("say", "")
+    box[0].conn.execute(beside, ("false",))
     press(box)
     said = says(box, OWNER, "show it to Member", id=ident, in_summary=True, summaries_of="Member")
     assert "Member: not changed" in said["say"]
