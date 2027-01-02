@@ -296,6 +296,18 @@ def test_the_old_price_stays_and_the_lower_one_stood_near_before(own, kept):
     assert compare("price", place, seen, now, 236.55).kind == "same"  # judged once
 
 
+@pytest.mark.parametrize("before", [("199 €", "249 €", "Buy"), ("249 €", "199 €", "Buy")])
+def test_the_lower_price_is_put_as_near_as_the_same_one_stood_already(before):
+    place, seen = place_of(page("Chair", *before, own=None), [before.index("249 €") + 1], "price"), marks(before)
+    seen |= marks(["Chair"])
+    assert compare("price", place, seen, page("Chair", *before, own=None), 236.55).kind == "same"
+    at = before.index("249 €") + 1
+    now = page("Chair", *before[:at], "199 €", *before[at:], own=None)
+    found = compare("price", place, seen, now, 236.55)
+    assert (found.kind, at + 1 in found.new) == ("ask", True)
+    assert compare("price", after(found, now, [at], "price"), seen, now, 236.55).kind == "same"
+
+
 def test_both_give_the_lower_price_as_near_as_another_thing_did():
     lines = ("Chair", "249 €", "199 €", "Footstool", "Buy")  # the footstool's stands right under it
     place, seen = place_of(page(*lines), [1], "price"), marks(lines)

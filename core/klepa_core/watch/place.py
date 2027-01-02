@@ -11,17 +11,20 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
+from itertools import zip_longest
 from typing import Literal
 
 from ..links.choose import names_a_day
 from ..links.price import Own
 from ..payments import written_numbers
 
+Away = tuple[int, ...]  # how far the lines that say the same are, the nearest first
 What = Literal["price", "stock", "words"]
 Nothing = Literal["no price", "no stock"]  # why a page gives a watch nothing to hold on to
 NEAR = 5  # lines before and after a line of the place
 MOST_LINES = 3
 JUDGED = 50  # surroundings that are remembered
+FAR = 1_000_000
 TICKS = 3  # a line of the same words with so many other numbers, all judged, is a clock or a counter
 MOST_TICKS = 200
 _NUMBER = re.compile(r"\d(?:[\d.,'\u2019\u00a0\u202f ]*\d)?")
@@ -47,15 +50,15 @@ class Spot:
 class Place:
     """`spots`: none when the page says nothing of it yet. `own`: the data's price, only when the line gives it too; of
     a stock, the data's word alone. `near`: the marks of what stood near at the last look, further than beside; `stood`:
-    of all that ever did, which was judged or meant nothing, with how many lines away it was at the nearest. `judged`:
-    the surroundings a run has said "not yet" of.
+    of all that ever did, which was judged or meant nothing, with how many lines away each was at the nearest.
+    `judged`: the surroundings a run has said "not yet" of.
     `ticks`: by a line's words without its numbers, how many such lines were judged. `rest`: the mark of the whole page
     but for the place's own lines."""
 
     spots: tuple[Spot, ...] = ()
     own: Own | None = None
     near: frozenset[str] = field(default=frozenset(), repr=False)
-    stood: Mapping[str, int] = field(default_factory=dict, repr=False)
+    stood: Mapping[str, Away] = field(default_factory=dict, repr=False)
     judged: tuple[str, ...] = field(default=(), repr=False)
     ticks: tuple[tuple[str, int], ...] = field(default=(), repr=False)
     rest: str = field(default="", repr=False)
@@ -85,7 +88,7 @@ class Place:
             tuple(Spot(line, tuple((step, one) for step, one in beside)) for line, beside in said["spots"]),
             None if said["own"] is None else Own(*said["own"]),
             frozenset(said["near"]),
-            dict(said["stood"]),
+            {one: tuple(aways) for one, aways in said["stood"].items()},
             tuple(said["judged"]),
             tuple((form, times) for form, times in said["ticks"]),
             said["rest"],
@@ -164,7 +167,7 @@ def after(found: Found, page: Page, named: Sequence[int], what: What, shown: Seq
             ticks[form] = ticks.pop(form, 0) + 1
     was = replace(
         found.place,
-        stood=_nearest(found.place.stood, ((marked[at], away) for at, away in region.items())),
+        stood=_nearest(found.place.stood, _aways(marked, region)),
         judged=(*found.place.judged, found.digest)[-JUDGED:],
         ticks=tuple(ticks.items())[-MOST_TICKS:],
     )
@@ -198,14 +201,12 @@ def compare(what: What, place: Place, seen: AbstractSet[str], page: Page, below:
     told = _told(place, page, below)
     unseen = [at for at, one in enumerate(marked) if one not in seen and told[at] == one]
     low = _low(what, place, below)
+    nearer = _nearer(place.stood, _aways(marked, region))
     came = [
         at
         for at in there
         if marked[at] in seen - own_marks
-        and (
-            marked[at] not in place.stood
-            or (_gives_low(page.lines[at], what, below) and region[at] < place.stood[marked[at]])
-        )
+        and (marked[at] not in place.stood or (marked[at] in nearer and _gives_low(page.lines[at], what, below)))
         and told[at] == marked[at]
         and (lost or low or (what == "price" and sums(page.lines[at])))
     ]
@@ -257,11 +258,25 @@ def _both(held: Own, page: Page, there: Iterable[int], below: float | None) -> b
     return any(own.price in numbers(page.lines[at]) for at in there)
 
 
-def _nearest(stood: Mapping[str, int], more: Iterable[tuple[str, int]]) -> dict[str, int]:
-    now = dict(stood)
-    for one, away in more:
-        now[one] = min(away, now.get(one, away))
-    return now
+def _nearer(stood: Mapping[str, Away], more: Mapping[str, Away]) -> set[str]:
+    """Of the lines that stood there: those of which one is nearer now than ever, or one more is there."""
+    return {
+        one
+        for one, now in more.items()
+        if one in stood and any(a < b for a, b in zip_longest(now, stood[one], fillvalue=FAR))
+    }
+
+
+def _nearest(stood: Mapping[str, Away], more: Mapping[str, Away]) -> dict[str, Away]:
+    both = {one: zip_longest(stood.get(one, ()), more.get(one, ()), fillvalue=FAR) for one in {**stood, **more}}
+    return {one: tuple(min(pair) for pair in pairs) for one, pairs in both.items()}
+
+
+def _aways(marked: Sequence[str], lines: Mapping[int, int]) -> dict[str, Away]:
+    found: dict[str, list[int]] = {}
+    for at, away in sorted(lines.items(), key=lambda each: each[1]):
+        found.setdefault(marked[at], []).append(away)
+    return {one: tuple(aways) for one, aways in found.items()}
 
 
 def _by_data(
@@ -376,19 +391,28 @@ def _place(
     firsts = list({marked[one]: one for one in reversed(at)}.values())[::-1][:MOST_LINES]
     own_marks = {marked[one] for one in firsts}
 
-    def around(one: int, steps: int) -> list[tuple[int, str]]:
-        numbers = range(max(0, one - steps), min(len(marked), one + steps + 1))
+    def around(one: int) -> list[tuple[int, str]]:
+        numbers = range(max(0, one - NEAR), min(len(marked), one + NEAR + 1))
         return [(number - one, marked[number]) for number in numbers if marked[number] not in own_marks]
 
     spots = []
     for one in firsts:
-        beside = around(one, NEAR)
+        beside = around(one)
         once = [each for each in beside if marked.count(each[1]) == 1]
         spots.append(Spot(page.lines[one], tuple(once or beside)))
-    near = [(each, abs(step)) for one in firsts for step, each in around(one, 2 * NEAR)]
+    near = {
+        at: min(abs(at - one) for one in firsts)
+        for at, its in enumerate(marked)
+        if its not in own_marks and any(abs(at - one) <= 2 * NEAR for one in firsts)
+    }
     was = was or Place()
     place = Place(
-        tuple(spots), own, frozenset(one for one, _ in near), _nearest(was.stood, near), was.judged, was.ticks
+        tuple(spots),
+        own,
+        frozenset(marked[at] for at in near),
+        _nearest(was.stood, _aways(marked, near)),
+        was.judged,
+        was.ticks,
     )
     told = _told(place, page, below)
     return replace(place, rest=mark(" ".join(told[one] for one, its in enumerate(marked) if its not in own_marks)))
