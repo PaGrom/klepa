@@ -1,6 +1,7 @@
 """The test helpers' own guarantees."""
 
 import itertools
+import sys
 import types
 
 import helpers
@@ -53,7 +54,8 @@ def test_a_block_with_a_taken_port_is_skipped(monkeypatch):
 
     from helpers import GATEWAY_PORTS, free_gateway_port
 
-    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw4")
+    # a worker whose blocks no live run on a Mac has; Linux hands out ports from 32768 on, so there one below them
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw1" if sys.platform == "linux" else "gw4")
     monkeypatch.setattr("random.shuffle", lambda blocks: None)
     first = free_gateway_port()
     with socket.socket() as taken:
