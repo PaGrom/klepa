@@ -5113,10 +5113,11 @@ async def test_channel_a_persons_link_goes_before_a_watched_page(stand_args, fak
             assert f"Tool {tool} not found" in told[0], told[0][-2000:]
         assert query(live.cfg, "SELECT state FROM item WHERE id = 1")[0]["state"] == "open"
         for request in judging:
-            assert "tell me when it is cheaper" in request.human
+            shown = json.dumps(request.messages, ensure_ascii=False)
+            assert "They asked: tell me when it is cheaper" in shown
             for person in live.cfg.members:
-                assert person.name not in request.system + request.human
-                assert str(person.telegram_id) not in request.system + request.human
+                assert person.name not in shown
+                assert str(person.telegram_id) not in shown
         again()
         await wait_until(lambda: row()["state"] == "so", timeout=30)
         assert (row()["tell"], row()["runs"]) == ("so", 1)
