@@ -28,7 +28,7 @@ from .whatsnew import TOLD, WAIT_SECONDS, WhatsNew, check
 log = logging.getLogger(__name__)
 LOOK_EVERY = 5.0
 POLL_SECONDS = 0.5
-SLOW_SECONDS = 4.0  # after them who pressed hears that she is looking
+SLOW_SECONDS = 8.0  # after them who pressed hears that she is looking; the words mostly take six
 ASKED_SECONDS = 60.0  # and after these the card goes without words: somebody waits for it
 
 

@@ -1304,7 +1304,7 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
     upgrade runs. What waits is in memory alone: after a restart the next look finds it again,
     and `WhatsNew.begin` ends a unit that the last run had queued.
   - Who pressed «Check for updates» gets the same card at any hour, and it takes the place of a daily one that
-    waits, which comes after all when theirs could not be sent. After four seconds without the words Klepa says that she
+    waits, which comes after all when theirs could not be sent. After eight seconds without the words Klepa says that she
     is looking, after a minute the card goes without them, and once an upgrade runs nobody waits for it. Words that came
     once serve every later card of that version until Core stops.
   - A card that told the news, or that there are none, leaves `offered:<version>` in `news_told`, and «Upgrade» under it
