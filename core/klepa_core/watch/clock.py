@@ -24,7 +24,7 @@ from ..links.look import Look, look
 from ..links.reader import Accept
 from ..recurrence import in_quiet_hours, place, quiet_end
 from .judge import question, wrong
-from .place import Found, Page, Place, compare, mark, place_of
+from .place import Found, Page, Place, after, compare, mark
 from .say import Saying
 
 log = logging.getLogger(__name__)
@@ -38,7 +38,6 @@ RUNS, PERSON_RUNS = 2, 6  # a day
 MOST_USED = 85.0  # percent of the plan's five hours
 UNREAD_SECONDS, UNREAD_LOOKS = 3 * 86400.0, 6
 SEEN_DAYS = 30
-NOTHING = Place((), frozenset(), None)
 
 
 def next_slot(after: float, watch: int, quiet: tuple[time_of_day, time_of_day], zone: ZoneInfo) -> float:
@@ -158,9 +157,9 @@ class Watching:
             return "over"
         if seen.ending == "gone":
             return self._gone(row)
-        if seen.ending != "ok" or seen.site != row["host"]:  # an address may change hands
+        if seen.ending != "ok" or not seen.text or seen.site != row["host"]:  # an address may change hands
             return self._unread(row)
-        page = Page(tuple(seen.text.split("\n")) if seen.text else (), seen.own)
+        page = Page(tuple(seen.text.split("\n")), seen.own)
         digest = mark("\n".join(page.lines))
         wall = json.loads(row["wall"] or "null")
         if wall is not None and wall[0] == digest:  # the same again is judged once
@@ -169,8 +168,8 @@ class Watching:
         known: dict[str, str] = json.loads(row["seen"])
         found = compare(row["what"], place, known.keys(), page, row["below"])
         known = self._still_there(known, page)
-        if row["so"] is not None:
-            return self._second(row, found, page, known)
+        if row["so"] is not None and (came := self._second(row, found, page, known)) is not None:
+            return came
         if found.kind == "ask":
             return await self._judge(row, found, page, known, digest)
         if found.kind == "so":
@@ -202,12 +201,16 @@ class Watching:
         )
         return "so"
 
-    def _second(self, row: sqlite3.Row, found: Found, page: Page, known: dict[str, str]) -> str:
-        """What said so must stand there yet: the price of the data, with its line, or the lines a run named."""
+    def _second(self, row: sqlite3.Row, found: Found, page: Page, known: dict[str, str]) -> str | None:
+        """What said so must stand there yet: the price of the data, with its line, or the lines a run named. None: a
+        run must judge it, for Core can tell by itself no more."""
         watch, so = int(row["id"]), json.loads(row["so"])
         marked = {mark(line) for line in page.lines}
         stands = all(mark(line) in marked for line in so["lines"])
         if so["price"] is not None:
+            if found.kind == "ask":
+                self._set(watch, so=None, so_at=None)
+                return None
             stands = stands and found.kind == "so"
         elif not so["lines"]:  # the stock, by the data alone
             stands = page.own is not None and page.own.there is True
@@ -222,12 +225,15 @@ class Watching:
     async def _judge(self, row: sqlite3.Row, found: Found, page: Page, known: dict[str, str], digest: str) -> str:
         watch, person, what, below = int(row["id"]), str(row["person_id"]), row["what"], row["below"]
         waits = row["asks_at"] if row["asks_at"] is not None else self.clock()
-        self._read(watch, asks_at=waits, next_at=self._next(watch))
+        # nobody knows yet whether it is a page of the thing: a wall may have a line that is another one each time
+        self._set(watch, asks_at=waits, next_at=self._then(row))
         if not self._may_run(watch, person, float(waits)):
             return "enough"
         used = await self.used()
         if used is not None and used > MOST_USED:
             return "limit"
+        if self._on(watch) is None:
+            return "over"
         asked = question(str(row["words"]), what, below, str(row["host"]), str(row["title"] or ""), page, found)
 
         def accept(state: str, lines: list[int]) -> str | None:
@@ -240,6 +246,8 @@ class Watching:
         if ending == "later":
             self._set(watch, next_at=self.clock() + AGAIN)
             return "later"
+        if ending in ("paused", "off"):
+            return "not judged"
         today = self._today()
         self._set(watch, runs=self._runs(row) + 1, runs_day=today)
         if ending != "ok":
@@ -253,16 +261,10 @@ class Watching:
             lines = tuple(page.lines[at] for at in named)
             return self._first(row, Place(lines, frozenset(), None), page, known, data=False)
         left = any(mark(page.lines[at]) not in known for at in found.new)
-        now = self._place_now(found.place, page, named, row)
-        self._read(watch, place=now.kept(), seen=json.dumps(known), asks_at=waits if left else None)
+        now = after(found, page, named, what).kept()
+        asks_at = waits if left else None
+        self._read(watch, place=now, seen=json.dumps(known), asks_at=asks_at, next_at=self._next(watch))
         return "not yet"
-
-    def _place_now(self, before: Place, page: Page, named: list[int], row: sqlite3.Row) -> Place:
-        """The lines the run named; when it named none, those of before that stand there yet."""
-        marked = {mark(line): at for at, line in reversed([*enumerate(page.lines)])}
-        standing = [marked[mark(line)] for line in before.lines if mark(line) in marked]
-        found = place_of(page, named or standing, row["what"])
-        return found if isinstance(found, Place) else NOTHING
 
     def _may_run(self, watch: int, person: str, waits: float) -> bool:
         """A run is kept for each page of theirs that has waited longer for one."""
@@ -287,7 +289,7 @@ class Watching:
 
     # ---- no page -----------------------------------------------------------------------------------------------------
     def _no_page(self, row: sqlite3.Row, state: str, digest: str) -> str:
-        self._set(int(row["id"]), wall=json.dumps([digest, state]))
+        self._set(int(row["id"]), wall=json.dumps([digest, state]), asks_at=None)
         return self._gone(row) if state == "not_here" else self._unread(row)
 
     def _unread(self, row: sqlite3.Row) -> str:
@@ -297,17 +299,17 @@ class Watching:
         if told is None and failed >= UNREAD_LOOKS and now - float(row["ok_at"]) >= UNREAD_SECONDS:
             told = now
             self._set(watch, tell="unread")
-        later = self._next(watch) if told is None else next_day(now, watch, self.quiet, self.zone)
-        self._set(watch, failed=failed, unread_told_at=told, next_at=later)
+        self._set(watch, failed=failed, unread_told_at=told)
+        self._set(watch, next_at=self._then(row, told))
         return "unread"
 
     def _gone(self, row: sqlite3.Row) -> str:
         """Not there on two days running, and it is over."""
         watch, today = int(row["id"]), self._today()
-        if row["gone_on"] is not None and str(row["gone_on"]) < today:
+        if row["gone_on"] == (date.fromisoformat(today) - timedelta(days=1)).isoformat():
             self._set(watch, state="ended", why="gone", tell="gone", next_at=None, ended_at=self.clock())
             return "gone for good"
-        self._set(watch, gone_on=today, failed=int(row["failed"]) + 1, next_at=self._next(watch))
+        self._set(watch, gone_on=today, failed=int(row["failed"]) + 1, next_at=self._then(row))
         return "gone"
 
     # ---- the row -----------------------------------------------------------------------------------------------------
@@ -324,6 +326,13 @@ class Watching:
         """Only while it is on: it may have been stopped or forgotten since the look began."""
         names = ", ".join(f"{name} = ?" for name in changed)
         self.conn.execute(f"UPDATE watch SET {names} WHERE id = ? AND state = 'on'", (*changed.values(), watch))
+
+    def _then(self, row: sqlite3.Row, told: float | None = None) -> float:
+        """The next look: tomorrow's first, once it was told that the page does not open."""
+        watch = int(row["id"])
+        if told is None and row["unread_told_at"] is None:
+            return self._next(watch)
+        return next_day(self.clock(), watch, self.quiet, self.zone)
 
     def _next(self, watch: int) -> float:
         return next_slot(self.clock(), watch, self.quiet, self.zone)

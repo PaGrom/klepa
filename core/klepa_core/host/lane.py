@@ -46,6 +46,7 @@ class Asked:
 class _Job[A: Asked]:
     asked: A | None  # None: it ended, with a text or without, or nobody waits for it
     until: float  # by then the gateway ends its run, heard of or not
+    patient: bool = False
     launching: bool = True  # the gateway has not answered: it may make the session yet
     over: bool = False  # its end was heard, or can be no more
     delete_at: float = 0.0
@@ -110,9 +111,10 @@ class Lane[A: Asked]:
 
     def _go_first(self) -> None:
         for message, job in self._jobs.items():
-            if job.asked is not None and job.asked.patient:
-                patient, job.asked = job.asked, None
-                patient.end("later")
+            if job.patient and not job.over:  # also one that has answered, and talks on
+                if job.asked is not None:
+                    job.asked.end("later")
+                    job.asked = None
                 self._unheard(message, job)
 
     def _let_go(self, asked: A) -> None:
@@ -198,7 +200,8 @@ class Lane[A: Asked]:
 
     def _start(self, asked: A, peer: int) -> None:
         message = self.queue.add_link(peer)
-        job = self._jobs[message] = _Job(asked, asked.until)  # before the launch: the job's hooks may come first
+        job = _Job(asked, asked.until, asked.patient)
+        self._jobs[message] = job  # before the launch: the job's hooks may come first
         self._waiting.remove(asked)
         self.current = message
         launch = asyncio.create_task(self._launched(message, job, max(1, int(asked.until - self.clock()))))

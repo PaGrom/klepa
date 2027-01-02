@@ -4,7 +4,7 @@ that a person sees agree with it."""
 import pytest
 
 from klepa_core.links.price import Own
-from klepa_core.watch.place import NEAR, Page, Place, compare, mark, marks, place_of, sums
+from klepa_core.watch.place import NEAR, Page, Place, after, compare, mark, marks, place_of, sums
 
 CHAIR = ["Armchair Oslo", "A chair of oak", "249 €", "Delivery 12 €", "Into the basket", "Reviews", "Nice chair"]
 DATA = Own("249", "EUR", True)
@@ -27,6 +27,11 @@ def chair():
     return place_of(page(*CHAIR), [2], "price")
 
 
+@pytest.fixture
+def lines_only():
+    return place_of(page(*CHAIR, own=None), [2], "price")
+
+
 def look(place, now, *, what="price", below=236.55, seen=None):
     return compare(what, place, marks(CHAIR) if seen is None else seen, now, below)
 
@@ -35,7 +40,7 @@ def look(place, now, *, what="price", below=236.55, seen=None):
 
 
 def test_the_chosen_line_and_what_stands_beside_it(chair):
-    assert chair == Place(("249 €",), marks(CHAIR) - {mark("249 €")}, DATA)
+    assert (chair.lines, chair.around, chair.own) == (("249 €",), marks(CHAIR) - {mark("249 €")}, DATA)
     far = [f"Line {n}" for n in range(20)]
     place = place_of(page(*far, *CHAIR, *far), [22], "price")
     assert len(place.around) == 2 * NEAR
@@ -110,15 +115,32 @@ def test_another_price_that_is_not_what_they_wait_for_is_the_place_now(chair, no
     assert (found.kind, found.place.lines, found.place.own) == ("moved", (written,), price(now, there))
 
 
-def test_the_same_price_written_otherwise_is_the_place_now(chair):
-    found = look(chair, changed("249 €", "249,00 EUR"))
-    assert (found.kind, found.place.lines) == ("moved", ("249,00 EUR",))
+def test_the_same_price_in_other_digits_is_the_place_now(chair):
+    found = look(chair, changed("249 €", "249,00 €"))
+    assert (found.kind, found.place.lines) == ("moved", ("249,00 €",))
+
+
+@pytest.mark.parametrize("line", ["from 199 €", "199 € with the club card", "199 € a month", "199 €*"])
+def test_a_price_in_other_words_is_judged(chair, line):
+    """Core does not know what "from" is: it speaks alone only when nothing but the number is another one."""
+    assert look(chair, changed("249 €", line, price("199"))).kind == "ask"
+    assert look(chair, changed("249 €", line.replace("199", "249"))).kind == "ask"  # or it would be the line to compare
+
+
+def test_back_at_a_price_that_stood_there_before_is_noted(chair):
+    """249, then 239, then 249 again: the line is not new, and nobody is asked."""
+    lower = changed("249 €", "239 €", price("239"))
+    place, seen = look(chair, lower).place, marks([*CHAIR, "239 €"])
+    found = look(place, page(*CHAIR), seen=seen)
+    assert (found.kind, found.place.lines, found.place.own) == ("moved", ("249 €",), DATA)
 
 
 def test_cheap_already_and_there_again_is_asked_for_the_stock_is_never_told_by_the_data(chair):
     sold = look(chair, changed("249 €", "199 €", price("199", False))).place
     now = changed("249 €", "199 €", price("199"))
-    assert look(sold, now, seen=marks(now.lines)).kind == "ask"
+    found = look(sold, now, seen=marks(now.lines))
+    assert (found.kind, found.turned) == ("ask", True)
+    assert set(found.beside) == {0, 1, 3, 4, 5, 6}  # what stands there, for whoever judges it
     gone = changed("249 €", "199 €", price("199", False))
     assert look(sold, gone, seen=marks(gone.lines)).kind == "same"
 
@@ -175,10 +197,153 @@ def test_cheaper_with_anything_else_new_beside_it_is_judged(chair, beside):
     assert look(chair, dearer).kind == "moved"
 
 
-def test_a_sum_far_from_it_is_another_things(chair):
-    far = [f"Line {n}" for n in range(NEAR)]
-    now = page(*changed("249 €", "199 €").lines, *far, "Lamp 15 €", own=price("199"))
-    assert look(chair, now, seen=marks([*CHAIR, *far])).kind == "so"
+def test_cheaper_with_anything_new_on_the_page_is_judged():
+    """The words "Sold out" may stand far below the price."""
+    far = [f"Line {n}" for n in range(3 * NEAR)]
+    place = place_of(page(*CHAIR, *far, "Lamp 15 €"), [2], "price")
+    seen = marks([*CHAIR, *far, "Lamp 15 €"])
+    now = [*changed("249 €", "199 €").lines, *far]
+    assert look(place, page(*now, "Lamp 15 €", own=price("199")), seen=seen).kind == "so"
+    assert look(place, page(*now, "Sold out", own=price("199")), seen=seen).kind == "ask"
+
+
+def test_cheaper_and_a_line_beside_it_went_or_came_back(chair):
+    """The button is gone, or "Sold out" stands there, which had stood elsewhere before."""
+    gone = page(*(line for line in changed("249 €", "199 €").lines if line != "Into the basket"), own=price("199"))
+    assert look(chair, gone).kind == "ask"
+    there = page(*CHAIR[:2], "199 €", "Sold out", *CHAIR[3:], own=price("199"))
+    assert look(chair, there, seen=marks([*CHAIR, "Sold out"])).kind == "ask"
+
+
+def test_a_lower_price_that_was_judged_is_never_said_by_core_later(chair):
+    """The run said that the club's price is none for them. Nothing changed since, so nothing is so."""
+    lines = [*CHAIR[:2], "249 € regular price", "199 € with the club card", *CHAIR[3:]]
+    now = page(*lines, own=price("199"))
+    found = look(chair, now)
+    assert found.kind == "ask"
+    place = after(found, now, [2, 3], "price")
+    assert look(place, now, seen=marks(lines)).kind == "same"
+    cheaper = page(*(line.replace("199", "189") for line in lines), own=price("189"))
+    assert look(place, cheaper, seen=marks(lines)).kind == "ask"
+
+
+def test_a_low_price_that_did_not_count_and_anything_beside_it_changes(lines_only):
+    """199 but sold out. Then the line of that goes, or one that stood elsewhere comes."""
+    lines = [*CHAIR[:2], "199 €", "Sold out", *CHAIR[3:]]
+    now = page(*lines, own=None)
+    place, seen = after(look(lines_only, now), now, [2], "price"), marks([*lines, "Buy"])
+    assert look(place, now, seen=seen).kind == "same"
+    assert look(place, page(*(line for line in lines if line != "Sold out"), own=None), seen=seen).kind == "ask"
+    assert look(place, page(*lines[:3], "Buy", *lines[4:], own=None), seen=seen).kind == "ask"
+
+
+def test_a_low_price_by_the_data_too_and_anything_beside_it_changes(chair):
+    lines = [*CHAIR[:2], "199 €", "Sold out", *CHAIR[3:]]
+    now = page(*lines, own=price("199"))
+    found = look(chair, now)
+    assert found.kind == "ask"
+    place, seen = after(found, now, [2], "price"), marks(lines)
+    assert place.own == price("199")
+    assert look(place, now, seen=seen).kind == "same"
+    assert look(place, page(*(x for x in lines if x != "Sold out"), own=price("199")), seen=seen).kind == "ask"
+    assert look(place, page(*lines[:4], "On Monday", *lines[4:], own=price("199")), seen=seen).kind == "ask"
+
+
+def test_a_number_more_in_the_line_is_another_line(chair):
+    assert look(chair, changed("249 €", "199 € 5", price("199"))).kind == "ask"
+
+
+def test_a_lower_price_for_fewer_of_them_is_judged():
+    lines = ["Chairs", "2 for 249 €", "Into the basket"]
+    place = place_of(page(*lines), [1], "price")
+    now = page("Chairs", "1 for 199 €", "Into the basket", own=price("199"))
+    assert compare("price", place, marks(lines), now, 236.55).kind == "ask"
+
+
+def test_there_again_and_cheaper_at_once_is_judged(chair):
+    sold = look(chair, page(*CHAIR, own=price("249", False))).place
+    assert look(sold, changed("249 €", "199 €", price("199"))).kind == "ask"
+
+
+def test_the_line_stands_elsewhere_and_what_came_in_its_place_is_shown():
+    far = [f"Line {n}" for n in range(3 * NEAR)]
+    lines = ["Lamp", "Sold out", "Tell me", *far, "Chair", "Sold out", "Buy"]
+    place = place_of(page(*lines, own=None), [1], "stock")
+    place = Place(place.lines, marks(["Lamp", "Tell me"]), None, place.times, place.stood)
+    now = page("Lamp", "Buy", "Tell me", *far, "Chair", "Sold out", "Buy", own=None)
+    found = compare("stock", place, marks(lines), now, None)
+    assert found.kind == "ask"
+    assert 1 in (*found.new, *found.beside)
+
+
+def test_a_lower_number_without_a_currency_beside_an_old_price(chair):
+    assert look(chair, page(*CHAIR[:3], "Now only 199", *CHAIR[3:])).kind == "ask"
+    assert look(chair, page(*CHAIR[:3], "There in 2 days", *CHAIR[3:])).kind == "same"
+
+
+# --- a line that was seen before, and stands in the place now ---
+
+
+def test_a_price_that_stood_elsewhere_comes_into_the_place(lines_only):
+    far = [f"Line {n}" for n in range(3 * NEAR)]
+    place = place_of(page(*CHAIR, *far, "199 €", own=None), [2], "price")
+    seen = marks([*CHAIR, *far, "199 €"])
+    found = look(place, page(*changed("249 €", "199 €").lines, *far, "199 €", own=None), seen=seen)
+    assert found.kind == "ask"
+    assert 2 in found.new[: found.near]
+    both = look(place, page(*CHAIR[:3], "199 €", *CHAIR[3:], *far, "199 €", own=None), seen=seen)
+    assert (both.kind, both.new[: both.near]) == ("ask", (3,))
+
+
+def test_a_button_that_stood_elsewhere_comes_in_the_place_of_sold_out():
+    far = [f"Line {n}" for n in range(3 * NEAR)]
+    lines = ["Lamp", "Sold out", "Tell me", *far, "Chair", "Buy"]
+    place = place_of(page(*lines, own=None), [1], "stock")
+    now = page("Lamp", "Buy", "Tell me", *far, "Chair", "Buy", own=None)
+    found = compare("stock", place, marks(lines), now, None)
+    assert found.kind == "ask"
+    assert 1 in (*found.new, *found.beside)
+
+
+def test_the_line_goes_from_the_place_but_stands_elsewhere_too():
+    far = [f"Line {n}" for n in range(3 * NEAR)]
+    lines = ["Lamp", "Sold out", "Tell me", *far, "Chair", "Sold out"]
+    place = place_of(page(*lines, own=None), [1], "stock")
+    now = page("Lamp", "Tell me", *far, "Chair", "Sold out", own=None)
+    assert compare("stock", place, marks(lines), now, None).kind == "ask"
+
+
+# --- the place after a run ---
+
+
+def test_after_a_run_the_lines_it_named(lines_only):
+    now = changed("249 €", "245 €", None)
+    assert after(look(lines_only, now), now, [2], "price").lines == ("245 €",)
+
+
+def test_a_line_without_a_price_does_not_take_the_place_of_one_that_stands(lines_only):
+    now = page(*CHAIR[:3], "Only today", *CHAIR[3:], own=None)
+    for named in ([3], []):
+        assert after(look(lines_only, now), now, named, "price").lines == ("249 €",)
+
+
+def test_when_nothing_says_it_any_more_the_place_is_kept_and_whatever_comes_there_asks():
+    far = [f"Line {n}" for n in range(3 * NEAR)]
+    lines = ["Lamp", "Sold out", "Tell me", *far, "Chair", "Buy"]
+    place, seen = place_of(page(*lines, own=None), [1], "stock"), marks(lines)
+    silent = page("Lamp", "Tell me", *far, "Chair", "Buy", own=None)
+    place = after(compare("stock", place, seen, silent, None), silent, [], "stock")
+    assert place.lines == ("Sold out",)
+    assert Place.read(place.kept()) == place
+    assert compare("stock", place, seen, silent, None).kind == "same"  # and is asked of nobody twice
+    soon = page("Lamp", "Perhaps in May", "Tell me", *far, "Chair", "Buy", own=None)
+    judged = after(compare("stock", place, seen, soon, None), soon, [], "stock")
+    assert compare("stock", judged, seen | marks(["Perhaps in May"]), soon, None).kind == "same"
+    there = page("Lamp", "Buy", "Tell me", *far, "Chair", "Buy", own=None)
+    assert compare("stock", place, seen, there, None).kind == "ask"
+    back = compare("stock", place, seen, page(*lines, own=None), None)
+    assert back.kind == "same"
+    assert compare("stock", back.place, seen, silent, None).kind == "ask"
 
 
 def test_a_page_built_anew_has_no_place_to_look_at(chair):
@@ -190,7 +355,7 @@ def test_a_line_that_stands_often_says_not_where_the_place_was():
     lines = ["Buy", *CHAIR, *(f"Line {n}" for n in range(9)), "Buy", "Lamp"]
     place = place_of(page(*lines), [3], "price")
     now = page(*(x for x in changed("249 €", "199 €", lines=lines).lines if x != "Lamp"), "15 €", own=price("199"))
-    assert compare("price", place, marks(lines), now, 236.55).kind == "so"
+    assert compare("price", place, marks([*lines, "15 €", "199 €"]), now, 236.55).kind == "so"
 
 
 @pytest.mark.parametrize("own", [None, price("", None), price("199", currency="USD")])
@@ -201,11 +366,6 @@ def test_no_price_of_its_own_any_more_and_the_lines_hold(chair, own):
 
 
 # --- by the lines ---
-
-
-@pytest.fixture
-def lines_only():
-    return place_of(page(*CHAIR, own=None), [2], "price")
 
 
 def test_by_the_lines(lines_only):

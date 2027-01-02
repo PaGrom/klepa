@@ -5063,7 +5063,7 @@ async def test_channel_a_persons_link_goes_before_a_watched_page(stand_args, fak
                 told.append(said)
                 number = re.search(r"(\d+)\. 199 EUR", said).group(1)
                 return fakemodel.Call("klepa__judge_lines", {"state": "so", "lines": [int(number)]})
-            return fakemodel.Say("done")
+            return fakemodel.Say("done", delay=40)  # it has answered, and holds nobody up
         if "page of example.net" in said:
             if not request.tool_results:
                 return fakemodel.Call("klepa__link_text", {"text": "A white bookcase"})
@@ -5109,6 +5109,10 @@ async def test_channel_a_persons_link_goes_before_a_watched_page(stand_args, fak
         assert (row()["runs"], row()["so_at"]) == (0, None)
         again()
         await wait_until(lambda: row()["so_at"] is not None, timeout=90)
+        began = time.monotonic()
+        live.telegram.add_text(MEMBER, f"and {address}", entities=[entity | {"offset": 4}])
+        await wait_until(lambda: live.sent().count("SEEN: True") == 2, timeout=60)
+        log.info("the person's link beside a run that talks on: %.1f s", time.monotonic() - began)
         for tool in ("klepa__drop", "web_search"):
             assert f"Tool {tool} not found" in told[0], told[0][-2000:]
         assert query(live.cfg, "SELECT state FROM item WHERE id = 1")[0]["state"] == "open"

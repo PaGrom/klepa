@@ -635,6 +635,22 @@ async def test_a_persons_question_ends_a_run_that_judges_and_starts_at_once(stan
     assert stand.deleted == [link_key(judging)]
 
 
+async def test_a_run_that_has_judged_and_talks_on_holds_nobody_up(stand):
+    """Its end may come a minute later, and a person's look has fifteen seconds."""
+    run = asyncio.ensure_future(stand.reader.judge("member", "1. 199 €", 1, stand.now + 60.0, lambda *_: None))
+    stand.asked.append(("judge", run))
+    await stand.steps()
+    judging = stand.job
+    stand.reader.judged(judging, "not_yet", [])
+    assert (await run)[0] == "ok"
+    stand.take(seconds=15.0)
+    await stand.steps()
+    assert len(stand.launched) == 2
+    assert stand.reader.current != judging
+    stand.reader.on_end(judging, True)  # and its late end ends nothing of theirs
+    assert stand.reader.current is not None
+
+
 async def test_a_run_that_judges_waits_until_no_person_does(stand):
     stand.up = False
     judge(stand)

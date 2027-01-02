@@ -225,10 +225,72 @@ async def test_the_data_went_back_and_the_line_did_not_is_not_so_twice(stand):
     stand.pages[ADDRESS] = changed("199 €", eur("199"))
     await stand.next(watch)
     stand.pages[ADDRESS] = changed("199 €", eur("249"))
+    stand.answers = [("not_yet", "199 €")]  # Core can tell by itself no more, so a run judges it at once
     row = await stand.next(watch)
-    assert (row["state"], row["so_at"], row["tell"]) == ("on", None, None)
-    stand.answers = [("so", "199 €")]  # the line counts as new again, so a run judges it
+    assert (row["state"], row["so_at"], row["so"], row["tell"]) == ("on", None, None, None)
+    for _ in range(3):
+        assert (await stand.next(watch))["so_at"] is None  # and Core does not say it after all
+    assert len(stand.asked) == 1
+
+
+async def test_what_a_run_did_not_take_for_the_price_is_never_said_by_core(stand):
+    watch = stand.add(own=eur("249"))
+    club = ("Armchair Oslo", "249 € regular price", "199 € with the club card", "Into the basket")
+    stand.pages[ADDRESS] = seen(*club, own=eur("199"))
+    stand.answers = [("not_yet", "249 € regular price", "199 € with the club card")]
+    for _ in range(6):
+        row = await stand.next(watch)
+        assert (row["state"], row["so_at"]) == ("on", None)
+    assert len(stand.asked) == 1
+
+
+async def test_back_at_the_old_price_asks_nobody(stand):
+    watch = stand.add(own=eur("249"))
+    for price in ("239", "249", "239", "249"):
+        stand.pages[ADDRESS] = changed(f"{price} €", eur(price))
+        row = await stand.next(watch)
+        assert Place.read(row["place"]).lines == (f"{price} €",)
+    assert stand.asked == []
+    stand.pages[ADDRESS] = changed("199 €", eur("199"))
     assert (await stand.next(watch))["so_at"] is not None
+
+
+async def test_a_button_that_stood_elsewhere_is_found_when_it_comes_to_the_thing(stand):
+    far = [f"Line {n}" for n in range(20)]
+    lamp = ("Lamp", "Sold out", "Tell me", *far, "Chair", "Buy")
+    watch = stand.add(lines=lamp, chosen=(1,), what="stock", below=None)
+    stand.pages[ADDRESS] = seen("Lamp", "Tell me", *far, "Chair", "Buy")
+    stand.answers = [("not_yet",)]
+    await stand.next(watch)
+    await stand.next(watch)
+    assert len(stand.asked) == 1
+    stand.pages[ADDRESS], stand.answers = seen("Lamp", "Buy", "Tell me", *far, "Chair", "Buy"), [("so", "Buy")]
+    await stand.next(watch)
+    while (row := stand.row(watch))["state"] == "on":
+        row = await stand.next(watch)
+    assert row["tell"] == "so"
+
+
+async def test_sold_out_ten_minutes_later_is_not_so_twice(stand):
+    watch = stand.add(own=eur("249"))
+    stand.pages[ADDRESS] = changed("199 €", eur("199"))
+    await stand.next(watch)
+    stand.pages[ADDRESS] = changed("199 €", eur("199", False))
+    row = await stand.next(watch)
+    assert (row["state"], row["so_at"], row["tell"], stand.asked) == ("on", None, None, [])
+
+
+async def test_a_day_that_was_gone_ten_minutes_later_counts_as_new_when_it_comes_back(stand):
+    dates = ("Festival", "The dates will follow", *(f"Line {n}" for n in range(20)))
+    watch = stand.add(lines=dates, chosen=(1,), what="words", below=None)
+    stand.answers = [("so", "12 June 2027"), ("so", "12 June 2027")]
+    stand.pages[ADDRESS] = seen(*dates, "12 June 2027")
+    await stand.next(watch)
+    stand.pages[ADDRESS] = seen(*dates)
+    await stand.next(watch)
+    stand.pages[ADDRESS] = seen(*dates, "12 June 2027")
+    await stand.next(watch)
+    assert (await stand.next(watch))["tell"] == "so"
 
 
 async def test_dearer_and_then_a_little_cheaper_is_noted_and_asks_nobody(stand):
@@ -301,7 +363,8 @@ async def test_not_yet_without_a_line_keeps_what_still_stands(stand):
     stand.answers = [("not_yet",), ("not_yet",)]
     assert Place.read((await stand.next(watch))["place"]).lines == ("249 €",)
     stand.pages[ADDRESS] = seen("Armchair Oslo", "Into the basket")
-    assert Place.read((await stand.next(watch))["place"]).lines == ()
+    place = Place.read((await stand.next(watch))["place"])
+    assert (place.lines, place.times) == (("249 €",), (0,))  # where it was, for whatever comes there
     await stand.next(watch)
     assert len(stand.asked) == 2
 
@@ -338,7 +401,14 @@ async def test_a_person_who_asks_goes_first_and_the_run_is_done_again(stand):
     assert (await stand.next(watch))["so_at"] == stand.now
 
 
-@pytest.mark.parametrize("ending", ["busy", "nothing", "paused", "off"])
+@pytest.mark.parametrize("ending", ["paused", "off"])
+async def test_a_run_that_was_not_let_is_none_of_the_days_two(stand, ending):
+    watch = stand.add()
+    stand.pages[ADDRESS], stand.answers = changed("199 €"), [ending]
+    assert (await stand.next(watch))["runs"] == 0
+
+
+@pytest.mark.parametrize("ending", ["busy", "nothing"])
 async def test_a_run_that_failed_is_done_again_at_the_next_look(stand, ending):
     watch = stand.add()
     stand.pages[ADDRESS] = changed("199 €")
@@ -398,9 +468,13 @@ async def test_lines_for_which_there_was_no_room_wait_as_new(stand):
     assert mark(noise[0]) in first
     assert mark(noise[-1]) not in first
     assert row["asks_at"] == NOW
-    await stand.next(watch)
-    assert noise[0].strip() not in stand.asked[1]
-    assert mark(noise[-1]) in json.loads(stand.row(watch)["seen"]) or len(stand.asked) == 2
+    row = await stand.next(watch)
+    assert f". {noise[0].strip()}" not in stand.asked[1].partition("what stands around it")[0]
+    second = json.loads(row["seen"])
+    assert set(first) < set(second)
+    while row["asks_at"] is not None:
+        row = await stand.next(watch)
+    assert {mark(line) for line in noise} <= set(json.loads(row["seen"]))
 
 
 async def test_a_line_is_forgotten_thirty_days_after_it_stood_there_last(stand):
@@ -460,6 +534,50 @@ async def test_it_opens_again_before_anybody_was_told(stand):
         await stand.next(watch)
     stand.pages[ADDRESS] = good
     assert (await stand.next(watch))["tell"] is None
+
+
+@pytest.mark.parametrize("state", ["walled", "not_here"])
+async def test_a_wall_that_is_another_one_each_time(stand, state):
+    """ "Ray ID: 8f3a" on a wall, other offers on a page that says "not found": no such page was read."""
+    watch = stand.add()
+    stand.answers, looks = [(state,)] * 40, 0
+    while stand.row(watch)["tell"] is None:
+        looks += 1
+        stand.pages[ADDRESS] = seen("Are you human?", f"Ray ID: {looks}a")
+        row = await stand.next(watch)
+    days = (stand.now - NOW) / DAY
+    if state == "not_here":
+        assert (row["why"], row["tell"]) == ("gone", "gone")
+        assert days < 2
+        return
+    assert row["tell"] == "unread"
+    assert 3 <= days < 5
+    for number in range(3):  # and from then on once a day
+        stand.pages[ADDRESS] = seen("Are you human?", f"Ray ID: {number}b")
+        before = stand.now
+        row = await stand.next(watch)
+        assert stand.now - before > 12 * 3600
+        assert (row["unread_told_at"] is not None, row["asks_at"]) == (True, None)
+    stand.part = 90.0  # also when nobody may judge it
+    stand.pages[ADDRESS] = seen("Are you human?", "Ray ID: last")
+    row = await stand.next(watch)
+    assert row["next_at"] - stand.now > 12 * 3600
+
+
+async def test_gone_on_two_days_that_do_not_follow_each_other(stand):
+    watch = stand.add()
+    stand.pages[ADDRESS] = seen(ending="gone")
+    await stand.next(watch)
+    stand.now += 2 * DAY
+    row = await stand.next(watch)
+    assert (row["state"], row["gone_on"]) == ("on", "2027-01-17")
+
+
+async def test_a_page_without_a_line_is_not_read(stand):
+    watch = stand.add()
+    stand.pages[ADDRESS] = seen()
+    row = await stand.next(watch)
+    assert (row["failed"], Place.read(row["place"]).lines) == (1, ("249 €",))
 
 
 async def test_without_the_internet_no_look_counts_as_failed(stand):
@@ -548,6 +666,19 @@ async def test_stopped_while_a_look_fails_stays_as_it_is(stand):
     stand.pages[ADDRESS] = ValueError("x")
     await stand.next(watch)
     assert (stand.row(watch)["state"], stand.row(watch)["next_at"]) == ("stopped", None)
+
+
+async def test_stopped_while_the_limit_is_looked_up_sends_nothing(stand):
+    watch = stand.add()
+    stand.pages[ADDRESS] = changed("199 €")
+
+    async def used():
+        store.end(stand.conn, watch, "stopped", None, stand.now)
+        return 10.0
+
+    stand.watching.used = used
+    await stand.next(watch)
+    assert stand.asked == []
 
 
 async def test_one_that_fails_holds_no_other_up_and_no_word_of_it_is_in_the_log(stand, caplog):
