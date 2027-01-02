@@ -191,7 +191,7 @@ def test_the_mornings_message_is_as_firm_but_for_the_day(ahead, day, when):
 
 def test_core_names_a_guess_as_about_that_day(ahead):
     ahead.conn.execute("UPDATE due_period SET state = 'open'")
-    assert ahead.nudges.line("heating", ahead.nudges.due_rows("owner", ahead.today)[ahead.item]) == (
+    assert ahead.nudges.line("owner", "heating", ahead.nudges.due_rows("owner", ahead.today)[ahead.item]) == (
         ahead.locale.text("nudge_periods").format(text="heating", periods="16.01 and about 16.02")
     )
 
