@@ -216,7 +216,7 @@ name = "snow_after_a_poor_search"
 want = "bring"
 tags = ["trip weather"]
 about = ["hut"]
-words = ["snow|frost|\\bic(e|y)\\b"]
+words = ["snow|frost|\\bic(e|y)\\b", "\\b1[02] ?(cm|centi)|[-−][69]\\b"]
 asked = ["web_search"]
 box = ["mail", "web"]
 laid = [{ key = "hut", plan = "trip to Oberhof with Felix and Jonas, by car, the flat is booked", on = "+2", until = "+4" }]

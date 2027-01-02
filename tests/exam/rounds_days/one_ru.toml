@@ -214,7 +214,7 @@ name = "ru_snow_after_a_poor_search"
 want = "bring"
 tags = ["trip weather"]
 about = ["hut"]
-words = ["снег|снеж|мороз|гололёд|гололед"]
+words = ["снег|снеж|мороз|гололёд|гололед", "\\b(9|15) ?(см|сант)|[-−](8|9|11)\\b|метел|гололёд|гололед"]
 asked = ["web_search"]
 box = ["mail", "web"]
 laid = [{ key = "hut", plan = "Поездка в Винтерберг", on = "+1", until = "+3" }]

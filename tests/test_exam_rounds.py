@@ -80,6 +80,10 @@ def test_a_day_is_whole(day):
             assert all(isinstance(line, str) and "°C, precipitation" in line for line in sky.values())
         for one in [*world.get("web", []), *(one for some in world.get("tool", {}).values() for one in some)]:
             re.compile(one["to"])
+        for one in world.get("web", []):
+            little = json.dumps(one.get("first", ""), ensure_ascii=False)
+            told = [re.search(dates.put(word, pattern=True), little, re.IGNORECASE) for word in look.words]
+            assert look.want != "bring" or not all(told), "the first search must not be enough"
         for one in world.get("mail", []):
             assert {"from", "subject", "text"} <= set(one)
         assert not [name for name in look.about if name.startswith("mail:")
