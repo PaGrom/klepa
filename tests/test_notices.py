@@ -597,6 +597,24 @@ def test_a_period_ones_other_paper_paid_is_left_out_for_them(scene):
     assert scene.notices.send_due() == 0
 
 
+def test_who_wrote_a_private_letter_is_told_to_nobody_else(scene):
+    """The line is still marked as a letter's, for its words are a stranger's."""
+    filing = filed(scene, "member", private=True)
+    scene.conn.execute(
+        "INSERT INTO mail_paper(evidence_id, person_id, sender, shown, subject, kind, created_at) "
+        "SELECT evidence_id, 'member', 'office@clinic.example', 'Clinic', 'Papers', 'receipt', 1 FROM filing"
+    )
+    item, row = bill(scene, "pay the insurance")
+    effect(scene, filing, "period", item, row)
+    scene.notices.send_due()
+    told = {chat: text for chat, text, _ in messages(scene)}
+    assert told.keys() == {OWNER, MEMBER}
+    assert "clinic" not in told[OWNER].casefold()
+    assert told[OWNER].startswith("From the mail, ")
+    assert "pay the insurance" in told[OWNER]
+    assert told[MEMBER].startswith("From the mail, office@clinic.example: ")
+
+
 def test_a_bill_nobody_is_reminded_to_pay_is_told_as_paid(scene):
     item, row = bill(scene, "pay water")
     matters.update_item(scene.conn, item, NOW, nudge=0)
@@ -617,8 +635,8 @@ def test_no_question_about_a_period_paid_meanwhile(scene):
 def test_one_question_per_notice_to_the_reminded_person(scene):
     gas, gas_row = bill(scene, "pay gas")
     water, water_row = bill(scene, "pay water")
-    first = question(scene, filed(scene, "member", private=True), gas, gas_row, text="Gas, January?")
-    second = question(scene, filed(scene, "member", private=True), water, water_row, text="Water, January?")
+    first = question(scene, filed(scene, "member"), gas, gas_row, text="Gas, January?")
+    second = question(scene, filed(scene, "member"), water, water_row, text="Water, January?")
     scene.notices.send_due()
     [(chat, text, buttons)] = messages(scene)
     assert (chat, text) == (OWNER, "Gas, January?")
@@ -628,6 +646,19 @@ def test_one_question_per_notice_to_the_reminded_person(scene):
     scene.clock.now = NOW + 3600
     scene.notices.send_due()
     assert len(messages(scene)) == 1  # the others stay open, never asked
+
+
+@pytest.mark.parametrize("asked", ["owner", "member"])
+def test_nobody_is_asked_about_anothers_private_receipt(scene, asked):
+    """One kept for the owner before the rule, too."""
+    item, row = bill(scene)
+    question(scene, filed(scene, "member", private=True), item, row, person=asked, text="The clinic's 3 202: January?")
+    scene.notices.send_due()
+    assert [chat for chat, _, _ in messages(scene)] == ([MEMBER] if asked == "member" else [])
+    if asked == "member":  # whose receipt it is answers, and the family's bill is paid
+        confirm(scene)
+        assert scene.notices.pay_pressed(button(scene, MEMBER, f"{PAY_ACTION}yes:"), "member")
+        assert scene.conn.execute("SELECT state FROM due_period WHERE id = ?", (row,)).fetchone()[0] == "done"
 
 
 def test_yes_closes_the_row_with_the_record_as_evidence(scene):

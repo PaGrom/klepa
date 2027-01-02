@@ -296,6 +296,46 @@ def test_paid_meanwhile_it_goes(fb, morning):  # noqa: F811
     assert questions(morning.conn) == [(int(rows[0][1:]), "lapsed")]
 
 
+@pytest.mark.parametrize(("who", "told"), [("member", False), ("owner", True)])
+def test_the_question_about_a_private_receipt_goes_to_its_person_alone(fb, morning, who, told):  # noqa: F811
+    """A member sent a receipt for themself, and the bill reminds the owner."""
+    _, rows, _ = doubted(fb, who=who, private=True)
+    on(morning, 18)
+    [(chat, text)] = sent(morning.conn)
+    assert (chat, QUESTION in text) == (OWNER, told)
+    assert questions(morning.conn) == [(int(rows[0][1:]), "asked" if told else "pending")]
+
+
+def test_nor_is_klepa_given_it_for_her_own_words(fb, morning):  # noqa: F811
+    doubted(fb, who="member", private=True)
+    morning.nudges.turns = True
+    morning.clock.now = NOW + 3 * DAY + 600
+    morning.nudges.queue("2027-01-18")
+    nudge = morning.conn.execute("SELECT id FROM bill_nudge").fetchone()[0]
+    assert "maybe paid" not in morning.nudges.turn_text(nudge)
+
+
+def test_the_button_then_stands_for_all_of_the_line(fb, morning):  # noqa: F811
+    """A question that is not in the message leaves no trace in its button either."""
+    _, rows, _ = doubted(fb, who="member", private=True)
+    on(morning, 20)
+    morning.conn.execute("UPDATE bill_nudge_line SET row_ids = ?", (json.dumps([int(one[1:]) for one in rows]),))
+    button = morning.conn.execute("SELECT * FROM button_action").fetchone()
+    assert morning.nudges.pressed(button, "owner") is True
+    assert questions(morning.conn) == [(int(rows[0][1:]), "pending")]
+    assert [row[0] for row in morning.conn.execute("SELECT evidence FROM item_done")] == [None, None]
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+@pytest.mark.parametrize(("who", "private", "asked"),
+                         [("member", True, "member"), ("owner", True, "owner"), ("member", False, "owner")])  # fmt: skip
+def test_who_is_asked_about_a_receipt(fb, who, private, asked, fresh):  # noqa: F811
+    """Of the family's the person the bill reminds, of a private one whose it is."""
+    _, _, answer = doubted(fb, who=who, private=private, fresh=fresh)
+    assert answer["status"].startswith("will ask" if fresh else "kept")
+    assert fb[0].conn.execute("SELECT person_id FROM payment_question").fetchone()[0] == asked
+
+
 def test_klepas_own_words_are_given_the_question(fb, morning):  # noqa: F811
     doubted(fb)
     morning.nudges.turns = True
