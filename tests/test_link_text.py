@@ -1,4 +1,5 @@
-"""klepa__link_text (#737): the one thing a run that reads a page can do, and nobody else can."""
+"""klepa__link_text (#737) and klepa__judge_lines (#1125): the one thing a run that reads a page can do, and nobody
+else."""
 
 import pytest
 
@@ -21,6 +22,9 @@ class Links:
         if self.refuses is not None:
             raise self.refuses
         self.said.append((host_message_id, text))
+
+    def judged(self, host_message_id, state, lines):
+        self.said.append((host_message_id, state, lines))
 
 
 @pytest.fixture
@@ -50,6 +54,11 @@ def test_it_gives_back_its_text(job):
     assert job.links.said == [(900, "A bookcase."), (900, "")]
 
 
+def test_it_gives_back_what_it_judged(job):
+    assert call(job, "judge_lines", {"state": "so", "lines": [1, 2]}) == {"status": "taken"}
+    assert job.links.said == [(900, "so", [1, 2])]
+
+
 def test_a_refusal_of_its_text_reaches_the_model(job):
     job.links.refuses = ToolRefused("Too long: at most 200 characters.", reason="link long")
     with pytest.raises(ToolRefused, match="at most 200") as refusal:
@@ -57,7 +66,7 @@ def test_a_refusal_of_its_text_reaches_the_model(job):
     assert refusal.value.reason == "link long"
 
 
-@pytest.mark.parametrize("tool", [tool.name for tool in TOOLS if tool.name != "link_text"])
+@pytest.mark.parametrize("tool", [tool.name for tool in TOOLS if tool.name not in ("link_text", "judge_lines")])
 def test_it_can_call_nothing_else(job, tool):
     """Whatever the page talked it into, and whatever the plugin let through; before the parameters say anything."""
     with pytest.raises(ToolRefused) as refusal:

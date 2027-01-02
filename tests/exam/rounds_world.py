@@ -158,9 +158,11 @@ class World:
         if "web" in self._says.get("down", ()):
             return []
         found = self._fits(self._says.get("web", []), words)
-        return [] if found is None else [
-            {"title": title, "url": f"https://{host}", "description": text} for title, host, text in found["pages"]
-        ]  # fmt: skip
+        if found is None:
+            return []
+        before = [said for tool, said in self.asked[:-1] if tool == "web_search" and self._fits([found], said)]
+        pages = found["pages"] if before else found.get("first", found["pages"])
+        return [{"title": title, "url": f"https://{host}", "description": text} for title, host, text in pages]
 
 
 class Web(fakemodel.FakeModel):

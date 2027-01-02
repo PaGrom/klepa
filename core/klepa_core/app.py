@@ -25,6 +25,7 @@ from . import (
     db,
     filing,
     keeping,
+    newsdesk,
     next_value,
     periods,
     restore,
@@ -98,7 +99,7 @@ from .links.desk import forget_old as forget_old_looks
 from .links.reader import LinkReader
 from .modules import keeper, link, mailserver
 from .modules.bills import Bills
-from .modules.builtin import LINKS, ROUNDS
+from .modules.builtin import LINKS, MODULES_CARD, NEWS, ROUNDS
 from .modules.desk import ModuleDesk, forbidden_hosts
 from .modules.hub import ModuleHub
 from .modules.link import Linking
@@ -106,6 +107,7 @@ from .modules.opener import Opener
 from .modules.process import end_leftovers
 from .modules.store import RUNNING, ModuleStore
 from .modules.whose import Whose
+from .newsdesk import NewsDesk
 from .notices import Notices
 from .nudges import NUDGE_AT, Nudges
 from .privacy import PrivacyJournal, PrivacyJournalError, mirror_pending
@@ -114,6 +116,7 @@ from .processing.readers import PAGES, Readers
 from .processing.removal import remove as remove_folder
 from .processing.sandbox import sandbox_available, sandbox_for
 from .recurrence import in_quiet_hours
+from .releasecard import ReleaseCard
 from .reminders import Reminders
 from .rounds import store as rounds_store
 from .rounds.around import Arounds
@@ -142,6 +145,9 @@ from .slowsends import SlowSends
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
 from .topics import CHAT, SERVICE, Topics, tab_of, threads_of
+from .watch import store as watch_store
+from .watch.clock import Watching
+from .watch.say import Saying
 from .week import WEEK_AT, Around, Week
 from .whatsnew import WhatsNew
 from .workflow_buttons import WorkflowButtons
@@ -388,6 +394,22 @@ def _system_tab(cfg: Config, topics: Topics | None) -> Callable[[], int | None]:
 FIRST_STATUS = "status:system-tab"
 FIRST_STATUS_PATIENCE_SECONDS = 600.0  # the start gate's own limit: after it the line says what is wrong (and goes
 # without a tab when the tabs never started: the intake alert tells a refused token)
+
+
+def _release_card(
+    cfg: Config, conn: sqlite3.Connection, bot: ServiceBot, events: EventLog, supervisor: Supervisor | None
+) -> ReleaseCard:
+    """#1267. Before any loop runs: what an earlier run had asked for is over."""
+    owner = next(member.person_id for member in cfg.members if member.role == "owner")
+    on = functools.partial(whatsnew.is_on, ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir), cfg)
+    news = WhatsNew(conn, events, owner, on, locale=cfg.locale)
+    news.begin()
+
+    def paused() -> bool:
+        return supervisor is not None and supervisor.paused
+
+    bot.card = ReleaseCard(cfg, news, bot.offer_release, events, paused=paused, busy=bot.upgrading)
+    return bot.card
 
 
 def _first_status(
@@ -854,6 +876,10 @@ def _modules(
     if host.adapter.intake is not None:
         looks, reads = _links(cfg, conn, host, store, hub, host.adapter.intake, events)
         loops += [("links", looks.run), ("link_reader", reads.run), ("link_sessions", reads.run_cleaning)]
+        watching = _watching(cfg, conn, host, looks, reads, outbox, events)
+        loops.append(("watched_pages", watching.run))
+        if attachments is not None:
+            attachments.watch_pressed = watching.say.pressed
     if bot is not None:
         desk = ModuleDesk(cfg, store, bot, events)
         desk.on_drop, bot.on_module = hub.drop, desk.pressed
@@ -867,7 +893,26 @@ def _modules(
             loops.append(("search_setup", search.run))
         desk.offer_by_word(hub)
         loops.append(("module_desk", desk.run))
+    hub.builtins[f"{NEWS.id}_news"] = _news_desk(cfg, host, hub, bot, events).ask
     return loops
+
+
+def _news_desk(cfg: Config, host: HostParts, hub: ModuleHub, bot: ServiceBot | None, events: EventLog) -> NewsDesk:
+    """#1267: "what is new?", of everybody."""
+    return NewsDesk(
+        events,
+        next(member.person_id for member in cfg.members if member.role == "owner"),
+        functools.partial(
+            newsdesk.has,
+            hub.store,
+            searchers=host.adapter.searchers,
+            reactions=cfg.host is not None and cfg.host.reactions,
+        ),
+        locale=cfg.locale,
+        zone=hub.zone,
+        offer=lambda: None if bot is None else bot.offer_waits(),
+        card=lambda: f"{MODULES_CARD.id}_card" in hub.builtins,
+    )
 
 
 def _search_setup(
@@ -1017,6 +1062,37 @@ def _links(
     host.queue.link_text, adapter.turns.is_link = reader.text, reader.is_turn
     adapter.links = host.tools.links = reader
     return desk, reader
+
+
+def _watching(
+    cfg: Config,
+    conn: sqlite3.Connection,
+    host: HostParts,
+    looks: LinkDesk,
+    reads: LinkReader,
+    outbox: Outbox,
+    events: EventLog,
+) -> Watching:
+    """#1125: the pages that somebody asked to be told of, for who has links. Nothing sets one yet."""
+    limit = Limit(lambda: gatewaycall.call(_own_gateway(cfg), "usage.status", {}, seconds=LIMIT_CALL_SECONDS))
+    chats = {member.person_id: member.telegram_id for member in cfg.members}
+
+    def forget(person: str, words: str) -> None:
+        watch_store.forget_words(conn, person, words, time.time())
+
+    host.tools.forget_watched = forget
+    return Watching(
+        conn,
+        Saying(conn, outbox, cfg.locale, chats, events),
+        reads.judge,
+        events,
+        has=looks.has,
+        paused=looks.paused,
+        used=limit.used,
+        forbidden=looks.forbidden,
+        zone=ZoneInfo(cfg.timezone),
+        quiet=cfg.quiet_hours,
+    )
 
 
 def _other_names(adapter: AdapterServer) -> set[str] | None:
@@ -1851,6 +1927,7 @@ async def _voice_retention(cfg: Config, store: EvidenceStore, alerts: Alerts, da
     link.forget_old(store.conn, now=time.time())
     forget_old_looks(store.conn, now=time.time())
     rounds_store.forget_old(store.conn, time.time())
+    watch_store.forget_old(store.conn, time.time())
     forget_old_reactions(store.conn, time.time())
     WebSearches(store.conn, events, zone=ZoneInfo(cfg.timezone)).forget_old()
     removed = await retention.remove_expired(
@@ -2234,11 +2311,10 @@ async def run_service(
                     side_loops += _service_loops(cfg, service_bot, service_outbox)
                     news = upgrade_job.News(cfg, conn, service_outbox, events)
                     news.with_resume = service_bot.queue_with_resume
+                    card = _release_card(cfg, conn, service_bot, events, supervisor)
+                    side_loops.append(("release_card", card.run))
+                    new = card.news
                     if host is not None and host.reader is not None:  # #1148: the owner's reader says what is new
-                        installed = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
-                        owner = next(member.person_id for member in cfg.members if member.role == "owner")
-                        on = functools.partial(whatsnew.is_on, installed, cfg)
-                        new = WhatsNew(conn, events, owner, on, locale=cfg.locale)
                         new.turns, new.limited = True, host.reader.limited
                         host.reader.news = host.tools.news = news.whatsnew = new
                         host.queue.news_text = new.turn_text

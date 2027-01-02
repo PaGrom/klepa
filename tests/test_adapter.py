@@ -382,6 +382,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         "drop_note_lines",
         "forget",
         "get",
+        "judge_lines",
         "label_record",
         "learn_habit",
         "link_text",
@@ -2792,23 +2793,29 @@ def either(built):
     return bool(tools), any(part in built["instruction"] for part in ("## Web search", "## Modules"))
 
 
-async def test_a_links_reader_gets_its_instruction_and_one_tool_while_the_reader_reads(channel):
+@pytest.mark.parametrize("judges", [False, True])  # a run of a watched page (#1125)
+async def test_a_links_reader_gets_its_instruction_and_one_tool_while_the_reader_reads(channel, judges):
     """#737: on a session of its own on main, with no memory; its end is its lane's, whatever the peer's unit."""
     from helpers import reader_of
-    from klepa_core.host.instruction import link_instruction
+    from klepa_core.host.instruction import judge_instruction, link_instruction
 
     adapter_server, adapter, conn, _ = channel
     peer = reader_of("personal:member", KEY)
     adapter_server.reader = KindReader(peer, "extraction")
     message, ended = job_message(conn, peer), []
-    links = SimpleNamespace(is_turn=lambda job: job == message, on_end=lambda job, ok: ended.append((job, ok)))
+    links = SimpleNamespace(
+        is_turn=lambda job: job == message,
+        on_end=lambda job, ok: ended.append((job, ok)),
+        judges=lambda job: judges and job == message,
+    )
     adapter_server.links = links
     adapter_server.turns.is_link = links.is_turn
     adapter_server.turns.preregister(f"job-{message}", adapter.boot_id, message)
     ids = {"session_key": f"agent:main:klepa-link:{message}"}
     built = (await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]
-    assert built["instruction"] == link_instruction(adapter_server.locale.code)
-    assert built["tools_allow"] == ["klepa__link_text"]
+    own = judge_instruction() if judges else link_instruction(adapter_server.locale.code)
+    assert built["instruction"] == own
+    assert built["tools_allow"] == ["klepa__judge_lines" if judges else "klepa__link_text"]
     assert (await adapter.send("turn_start", run_id=f"job-{message}", **ids))[1]["outcome"] == "pass"
     await adapter.send("turn_end", run_id=f"job-{message}", **ids, success=False)  # no other attempt is waited for
     assert ended == [(message, False)]

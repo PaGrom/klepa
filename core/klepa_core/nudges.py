@@ -124,14 +124,14 @@ class Nudges:
 
     def _doubt(self, person: str, periods: Sequence[int], before: float | None = None) -> sqlite3.Row | None:
         """What a silent filing was not sure of about one of a bill's periods (#851): the oldest not asked yet, one a
-        message, so that the bill's button answers it alone. `before`: known when Klepa's words were begun. Of a
-        personal record only its own person is asked: another may pay the bill by now (#1250)."""
+        message, so that the bill's button answers it alone. `before`: known when Klepa's words were begun. Of a paper
+        that this person may not read there is none (#1311)."""
         return next(
             (
                 doubt
                 for doubt in payments.doubts(self.conn, periods, ("pending",))
                 if (before is None or float(doubt["created_at"]) <= before)
-                and doubt["record_space"] in ("shared", f"personal:{person}")
+                and payments.may_hear(person, str(doubt["record_space"]))
             ),
             None,
         )

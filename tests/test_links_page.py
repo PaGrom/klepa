@@ -118,7 +118,7 @@ def test_a_page_of_one_endless_line_is_read_in_time():
     assert sum(map(len, lines("<p>" + "w" * (4 << 20), words=60_000))) == 60_000
     assert lines("<p>" + "a b" * (1 << 20), words=10) == ["a ba ba ba"]
     assert lines("<p>a<br>" * (4 << 17), words=10) == ["a"] * 10
-    assert time.monotonic() - began < 5
+    assert time.monotonic() - began < 20  # a busy CI machine took 5.3; square time takes minutes
 
 
 # --- what its data says of a price ---

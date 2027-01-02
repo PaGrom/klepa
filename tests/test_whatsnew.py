@@ -16,6 +16,7 @@ from klepa_core.changelog import Line
 from klepa_core.config import HostConfig
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
+from klepa_core.host.instruction import news_instruction
 from klepa_core.host.tools import ToolRefused
 from klepa_core.locale import load_locale
 from klepa_core.modules.bundle import read_bundle
@@ -551,3 +552,82 @@ class Seen:
 
     def log(self, name, data):
         self.names.append(name)
+
+
+# ---- after a card that told them (#1267) -----------------------------------------------------------------------------
+def test_news_that_stood_on_a_fresh_card_are_not_told_twice(new, core):
+    new.it.offered(NEWEST)
+    new.it.pressed(NEWEST)
+    kept(new)
+    assert core.tell()
+    assert texts(new.conn) == [new.cfg.locale.service_text("upgrade_done", version=__version__)]
+    assert NEWEST in told(new.conn)
+    assert state(new.conn) is None
+
+
+def test_a_card_that_nobody_pressed_changes_nothing(new, core):
+    """The upgrade came from the Terminal."""
+    new.it.offered(NEWEST)
+    kept(new)
+    assert not core.tell()
+    assert state(new.conn) == "queued"
+
+
+def test_a_card_of_four_days_ago_was_long_ago(new, core):
+    new.now[0] = NOW - 4 * 86_400
+    new.it.offered(NEWEST)
+    new.now[0] = NOW
+    new.it.pressed(NEWEST)
+    kept(new)
+    assert not core.tell()
+
+
+def test_the_news_of_another_version_on_a_card_are_not_these(new, core):
+    new.it.offered("99.0.0")
+    new.it.pressed("99.0.0")
+    kept(new)
+    assert not core.tell()
+
+
+def test_what_a_card_shows_again_counts_from_the_last_time(new):
+    new.now[0] = NOW - 9 * 86_400
+    new.it.offered(NEWEST)
+    new.now[0] = NOW
+    new.it.offered(NEWEST)
+    new.it.pressed(NEWEST)
+    assert new.it.words(AT) == ""
+
+
+def test_the_marks_of_a_card_are_no_version_that_was_told(new):
+    new.it.offered("99.0.0")
+    new.it.pressed("99.0.0")
+    assert [line.text for line in new.it.fresh()] == [MAIL, PHOTO]
+
+
+def test_a_unit_of_an_earlier_run_is_ended_at_the_start(new):
+    assert new.it.words(AT) is None
+    new.it.begin()
+    assert state(new.conn) == "failed"
+    assert new.it.words(AT) == ""
+
+
+def test_only_the_turn_of_a_card_is_one(new):
+    def turn(unit, message):
+        new.conn.execute("UPDATE news_unit SET host_message_id = ? WHERE id = ?", (message, unit))
+        return new.it.is_card(message)
+
+    new.it.words(AT)
+    new.it.for_card(AT + 1, new.it.fresh())
+    after, card = (row[0] for row in new.conn.execute("SELECT id FROM news_unit ORDER BY kept_at").fetchall())
+    assert (turn(after, 7), turn(card, 8), new.it.is_card(9), new.it.is_card(None)) == (False, True, False, False)
+
+
+def test_the_turn_for_a_card_knows_that_the_version_is_not_here_yet(new):
+    after = news_instruction("ru")
+    assert "was just upgraded" in after
+    out = news_instruction("ru", out=True)
+    assert "was just upgraded" not in out
+    assert "not installed yet" in out
+    assert out.partition("The message lists")[2] == after.partition("The message lists")[2].replace(
+        "what they can do or see now", "what they will be able to do or see with it"
+    ).replace("no word of the upgrade itself", "no word of the version or of installing it")

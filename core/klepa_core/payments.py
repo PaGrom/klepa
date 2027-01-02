@@ -12,6 +12,7 @@ from datetime import date, timedelta
 from typing import NamedTuple
 
 from .knowledge import of_its_record
+from .matters import visible_spaces
 from .papers import of_a_mail
 
 # an open period of a bill Klepa reminds of (`nudge`), its thing not closed
@@ -173,6 +174,11 @@ def paid_alike(conn: sqlite3.Connection, match: Match) -> list[tuple[sqlite3.Row
 def open_period(conn: sqlite3.Connection, period: int) -> sqlite3.Row | None:
     row: sqlite3.Row | None = conn.execute(f"{_OPEN} AND d.id = ?", (period,)).fetchone()
     return row
+
+
+def may_hear(person: str, record_space: str) -> bool:
+    """A question names the receipt it is about: it is for who may read that paper, and nobody else (#1311)."""
+    return record_space in visible_spaces(person)
 
 
 def doubts(

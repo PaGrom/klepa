@@ -204,6 +204,12 @@ TEXT_KEYS = (
     "rounds_restored",
     "rounds_wishes",
     "rounds_ask_again",
+    "watch_taken",
+    "watch_restored",
+    "watch_go_on",
+    "watch_no_need",
+    "watch_goes_on",
+    "watch_stopped",
     "find_do_down",
     "find_do_remind",
     "find_do_show",
@@ -488,6 +494,7 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "find_from": ("source",),
     "find_link_ended": ("title",),
     "rounds_offer": ("owner",),
+    "watch_restored": ("sites",),
     "rounds_at_one": ("one",),
     "rounds_at_two": (
         "one",
@@ -591,6 +598,12 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "updates_unknown": (),
     "updates_unknown_no_daily": (),  # with schedule.release_check_at off
     "release_offer": ("version", "url"),
+    "release_card": ("version", "news"),  # #1267: `news` is one of the next four
+    "release_new": ("news", "url"),
+    "release_nothing": ("url",),
+    "release_safer": ("url",),
+    "release_unsaid": ("url",),
+    "release_looking": ("version",),  # said at once to who asked, when the words take longer
     "service_bot_refused": ("path", "klepa", "config"),  # #228: these four go through the family bot
     "service_bot_taken": (),
     "service_bot_unread": ("path", "klepa", "config"),

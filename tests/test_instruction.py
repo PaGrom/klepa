@@ -300,6 +300,7 @@ def test_each_background_turn_stays_within_the_token_budget_too():
         (ins.news_instruction("en"), ins.BACKGROUND_TOOLS),
         (ins.arrange_instruction(), ins.BACKGROUND_TOOLS),
         (ins.link_instruction("en"), ins.BACKGROUND_TOOLS),
+        (ins.judge_instruction(), ins.BACKGROUND_TOOLS),
         (ins.filing_instruction("en"), ins.BACKGROUND_TOOLS),
         (ins.reminder_instruction("en"), {*TOOLS, *ins.REMINDER_TOOLS}),
     ]

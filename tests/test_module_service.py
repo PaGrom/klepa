@@ -1,5 +1,6 @@
 """Core with modules (#635): what it ends at its start, what it runs, and what it leaves behind when it stops."""
 
+import dataclasses
 import json
 import subprocess
 import time
@@ -126,13 +127,16 @@ def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
             intake=intake,
             turns=SimpleNamespace(),
             boots=SimpleNamespace(boot_id="boot-1"),
+            searchers=set(),
         ),
         supervisor=SimpleNamespace(paused=False, answers=True, channel=SimpleNamespace(is_open=True)),
         queue=SimpleNamespace(held=lambda chat: False),
         reader=None,
     )
     family = SimpleNamespace(api=SimpleNamespace(delete_message=None), enqueue_text=None)
+    waits = []
     bot = SimpleNamespace(on_module=None, conn=conn, owner=SimpleNamespace(person_id="owner"))
+    bot.offer_waits = lambda: waits[0] if waits else None
     loops = dict(app._modules(cfg, conn, host, family, bot, None, EventLog(conn)))
     hub = host.tools.modules
     assert host.adapter.modules is hub
@@ -143,7 +147,19 @@ def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
     looks = loops["links"].__self__
     assert loops["links"] == looks.run
     desk = loops["module_desk"].__self__
-    assert hub.builtins == {"links_look": looks.ask, "modules_card": desk._asked}
+    news = hub.builtins["klepa_news"].__self__
+    assert hub.builtins == {"links_look": looks.ask, "modules_card": desk._asked, "klepa_news": news.ask}
+    assert (news.owner, news.locale, str(news.zone), news.card()) == ("owner", cfg.locale, cfg.timezone, True)
+    assert news.offer() is None
+    waits.append("99.0.0")
+    assert news.offer() == "99.0.0"
+    assert [news.has(person, "links") for person in ("member", "owner")] == [True, False]
+    assert not news.has("member", "web-search")
+    assert not news.has("member", "reactions")
+    with_them = dataclasses.replace(cfg, host=SimpleNamespace(reactions=True))
+    assert app._news_desk(with_them, host, hub, bot, EventLog(conn)).has("member", "reactions")
+    host.adapter.searchers.add("member")  # the running set: the setup card changes it without a restart
+    assert news.has("member", "web-search")
     assert bot.on_modules == desk.list_pressed
     assert bot.on_own == desk.own_pressed  # the button beside the status (#1112)
     hub.sandboxed = True  # Linux has no sandbox, and so no modules
@@ -163,6 +179,12 @@ def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
     assert (reads.has("member"), reads.has("owner"), reads.paused(), reads.boot()) == (True, False, True, "boot-1")
     assert reads.launch.key(7) == "agent:main:klepa-link:7"
     assert reads.running() is True
+    watching = loops["watched_pages"].__self__  # #1125
+    assert loops["watched_pages"] == watching.run
+    assert watching.judge == reads.judge
+    assert [watching.has(person) for person in ("member", "owner")] == [True, False]
+    assert (watching.paused(), watching.forbidden) == (True, forbidden_hosts(cfg))
+    assert (watching.quiet, str(watching.zone)) == (cfg.quiet_hours, cfg.timezone)
     host.supervisor.channel.is_open = False
     assert reads.running() is False
     assert reads.names() is None  # not read yet
@@ -184,7 +206,39 @@ def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
         "links",
         "link_reader",
         "link_sessions",
+        "watched_pages",
     ]
+
+
+def test_a_watched_page_is_forgotten_and_its_button_is_heard(core_db, monkeypatch):
+    """#1125: `forget` reaches the pages, and the buttons after a restore reach the watch."""
+    monkeypatch.setattr(app, "_agent_rpc", lambda cfg: None)
+    cfg, conn, journal = core_db
+    host = SimpleNamespace(
+        tools=SimpleNamespace(),
+        adapter=SimpleNamespace(
+            masks=SimpleNamespace(table=lambda: None),
+            intake=SimpleNamespace(claim=None, journal=journal),
+            turns=SimpleNamespace(),
+            boots=SimpleNamespace(boot_id="boot-1"),
+            searchers=set(),
+        ),
+        supervisor=SimpleNamespace(paused=False, answers=True, channel=SimpleNamespace(is_open=True)),
+        queue=SimpleNamespace(held=lambda chat: False),
+        reader=None,
+    )
+    family = SimpleNamespace(api=SimpleNamespace(delete_message=None), enqueue_text=None)
+    bot = SimpleNamespace(on_module=None, conn=conn, owner=SimpleNamespace(person_id="owner"))
+    attachments = SimpleNamespace()
+    loops = dict(app._modules(cfg, conn, host, family, bot, None, EventLog(conn), attachments=attachments))
+    assert attachments.watch_pressed == loops["watched_pages"].__self__.say.pressed
+    conn.execute(
+        "INSERT INTO watch(person_id, message_id, words, address, title, host, what, place, seen, state, until_at, "
+        "ok_at, made_at) VALUES ('member', 1, 'when are the dates known', 'https://example.org/', 'Festival', "
+        "'example.org', 'words', '{}', '{}', 'on', 9e9, 1, 1)"
+    )
+    host.tools.forget_watched("member", "festival")
+    assert tuple(conn.execute("SELECT state, why, words FROM watch").fetchone()) == ("ended", "forgotten", None)
 
 
 async def test_old_calls_go_with_the_days_retention(core_db):
@@ -197,11 +251,16 @@ async def test_old_calls_go_with_the_days_retention(core_db):
     assert CALL_LOG_SECONDS == 30 * 86_400
     conn.execute("INSERT INTO module_secret_message(chat_id, message_id, at) VALUES (1, 1, 5)")
     conn.execute("INSERT INTO event_log(at, kind, data) VALUES ('2001-01-01', 'link_look', '{}')")
+    conn.execute(
+        "INSERT INTO watch(person_id, message_id, what, state, until_at, ok_at, made_at, ended_at) "
+        "VALUES ('member', 1, 'words', 'told', 1, 1, 1, 1)"
+    )
     with pytest.raises(AttributeError):  # a store without its folder
         await app._voice_retention(cfg, SimpleNamespace(conn=conn, events=EventLog(conn)), None, "2026-01-01")
     assert [row[0] for row in conn.execute("SELECT run_id FROM module_call")] == ["run-1"]
     assert conn.execute("SELECT COUNT(*) FROM module_secret_message").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'link_look'").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM watch").fetchone()[0] == 0
 
 
 def test_the_papers_of_a_mail_are_wired(core_db, monkeypatch):

@@ -199,6 +199,7 @@ def before_the_table(conn):
         "news_unit",
         "reaction",
         "sent_answer",
+        "watch",
         *later,
     ):
         conn.execute(f"DROP TABLE {table}")

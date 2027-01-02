@@ -49,6 +49,7 @@ from .search import index_names, index_pages
 from .signing import verify
 from .snapshot import DOCUMENTS_SUBDIR, SnapshotError, verify_snapshot
 from .topics import tab_of, threads_of
+from .watch import store as watches
 
 HOLD_ANSWER_SECONDS = 3600.0  # a member hears the fixed answer once an hour at most
 _HEAD = re.compile(r"^\s*(?:#|№|br\.)?\s*(\d+)\s+([0-9a-fA-F]{8})\s*$")
@@ -655,6 +656,7 @@ def _restore_db(
             conn.execute("DELETE FROM host_setting WHERE key LIKE 'day_notes_from:%'")
             conn.execute("UPDATE day_note SET state = 'cancelled', ended_at = ? WHERE lines IS NULL", (now,))
             rounds.after_restore(conn, now)  # #638: nobody has the mode until they turn it on again
+            watches.after_restore(conn, now)  # #1125: no page is looked at until its person says so
             # the gateway's sessions hold turns from after the snapshot: forgotten before anything is served
             conn.execute(
                 "INSERT INTO host_setting(key, value) VALUES (?, ?) "

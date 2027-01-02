@@ -52,7 +52,8 @@ from .instruction import (
     EXTRACTOR_TOOLS,
     FILING_TOOLS,
     FORGET_TOOLS,
-    LINK_TOOLS,
+    JUDGE_LINES,
+    LINK_TEXT,
     MEMBER_EXTRA,
     MODULE,
     NEWS_TOOLS,
@@ -70,6 +71,7 @@ from .instruction import (
     filing_instruction,
     forget_instruction,
     internal_instruction,
+    judge_instruction,
     link_instruction,
     news_instruction,
     nudge_instruction,
@@ -629,7 +631,9 @@ class AdapterServer:
             extra = [tool for tool in extra if tool not in NOTES_TOOLS]
         memory = self._memory(run, message)
         if self._link_turn(run_id):  # #737: no memory, whatever the agent
-            return {"ok": True, "instruction": link_instruction(self.locale.code), "tools_allow": list(LINK_TOOLS),
+            if self.links.judges(self.turns.message_of(run_id)):  # #1125
+                return {"ok": True, "instruction": judge_instruction(), "tools_allow": [JUDGE_LINES], "failure": ""}
+            return {"ok": True, "instruction": link_instruction(self.locale.code), "tools_allow": [LINK_TEXT],
                     "failure": ""}  # fmt: skip
         words = self._words_turn(run_id)
         if words:  # 2026-12-18: a reminder message's turn, beside whatever unit the reader runs on this peer
@@ -648,9 +652,11 @@ class AdapterServer:
             if kind == "nudge":  # bills PR 2b: the morning's bills to pay, in Klepa's words
                 return {"ok": True, "instruction": nudge_instruction(self.locale.code),
                         "tools_allow": list(NUDGE_TOOLS), "failure": ""}  # fmt: skip
-            if kind == "news":  # #1148: what is new after an upgrade
-                return {"ok": True, "instruction": news_instruction(self.locale.code), "tools_allow": list(NEWS_TOOLS),
-                        "failure": ""}  # fmt: skip
+            if kind == "news":  # #1148: what is new after an upgrade, or for the card of a version that is out (#1267)
+                news = None if self.reader is None else self.reader.news
+                out = news is not None and news.is_card(unit)
+                return {"ok": True, "instruction": news_instruction(self.locale.code, out=out),
+                        "tools_allow": list(NEWS_TOOLS), "failure": ""}  # fmt: skip
             if kind == "forget":  # #627: the lines of a forgotten thing in one member's notes
                 return {"ok": True, "instruction": forget_instruction(), "tools_allow": list(FORGET_TOOLS),
                         "failure": ""}  # fmt: skip
