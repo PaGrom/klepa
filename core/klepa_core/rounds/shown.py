@@ -20,6 +20,7 @@ class Piece:
     source: str  # OWN, PAPER, WEB, or a module's id
     text: str
     hosts: frozenset[str] = frozenset()  # of WEB: the sites that were found
+    results: int = 0  # and how many results there were
 
 
 def bare_host(address: str) -> str:
@@ -41,7 +42,7 @@ def of_search(text: str) -> Piece:
         answer = None
     lists = [one for one in answer.values() if isinstance(one, list)] if isinstance(answer, dict) else []
     urls = [one["url"] for found in lists for one in found if isinstance(one, dict) and isinstance(one.get("url"), str)]
-    return Piece(WEB, json.dumps(lists, ensure_ascii=False), frozenset(map(bare_host, urls)) - {""})
+    return Piece(WEB, json.dumps(lists, ensure_ascii=False), frozenset(map(bare_host, urls)) - {""}, len(urls))
 
 
 class Shown:
