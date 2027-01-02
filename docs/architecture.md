@@ -4200,7 +4200,7 @@ flowchart TD
 |---|---|---|
 | 199 | still 249 | nothing: the lines are as they were |
 | still 249 | 199 | a run judges the line |
-| 199 | 249 stands yet, and 199 near it as well | a run judges it, once while nothing there changes |
+| 199 or still 249 | 249 stands yet, and a 199 beside it that was not there, or not so near | a run judges it |
 | 199 | the same line with 199 in it, and nothing else new on the page | Core says it by itself |
 | 199 | "199 instead of 249", "from 199", "199 with the club card", or any other change on the page, as "Sold out" far below | a run judges the lines |
 | in stock again, at a price that is low enough | whatever it says | a run judges it, with the lines around the price |

@@ -129,3 +129,23 @@ def test_which_answers_are_taken():
     assert not taken("so", [], "words", None)
     assert not taken("so", [], "stock", None)
     assert taken("so", [], "stock", None, turned=True)
+
+
+def test_it_is_gone_here_though_another_thing_says_the_same():
+    far = [f"Line {n}" for n in range(20)]
+    lines = ["Lamp", "Sold out", "Tell me", *far, "Chair", "Sold out"]
+    place = place_of(Page(tuple(lines), None), [1], "stock")
+    page = Page(("Lamp", "Into the basket", "Tell me", *far, "Chair", "Sold out"), None)
+    said = question("w", "stock", None, "example.org", "", page, compare("stock", place, marks(lines), page, None))
+    assert "- Sold out" in said.text
+
+
+def test_of_what_stands_around_it_the_nearest_comes_first():
+    """When there is no room for the whole page."""
+    far = [f"Words of no use to anybody here, number {n}, and on they go" for n in range(200)]
+    lines = [*far[:100], "Chair", "249 €", "Made of oak", *far[100:]]
+    place = place_of(Page(tuple(lines), None), [101], "price")
+    now = Page(tuple(line.replace("249", "199") for line in lines), None)
+    said = question("w", "price", 200.0, "example.org", "", now, compare("price", place, marks(lines), now, 200.0))
+    assert all(line in said.text for line in far[99:101])
+    assert not any(line in said.text for line in (far[0], far[199]))

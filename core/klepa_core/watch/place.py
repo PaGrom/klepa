@@ -49,15 +49,13 @@ class Spot:
 @dataclass(frozen=True)
 class Place:
     """`spots`: none when the page says nothing of it yet. `own`: the data's price, only when the line gives it too; of
-    a stock, the data's word alone. `near`: the marks of what stood near at the last look, further than beside; `stood`:
-    of all that ever did, which was judged or meant nothing, with how many lines away each was at the nearest.
-    `judged`: the surroundings a run has said "not yet" of.
-    `ticks`: by a line's words without its numbers, how many such lines were judged. `rest`: the mark of the whole page
-    but for the place's own lines."""
+    a stock, the data's word alone. `stood`: the marks of all that ever stood near, further than beside, which was
+    judged or meant nothing, with how many lines away each was at the nearest. `judged`: the surroundings a run has said
+    "not yet" of. `ticks`: by a line's words without its numbers, how many such lines were judged. `rest`: the mark of
+    the whole page but for the place's own lines."""
 
     spots: tuple[Spot, ...] = ()
     own: Own | None = None
-    near: frozenset[str] = field(default=frozenset(), repr=False)
     stood: Mapping[str, Away] = field(default_factory=dict, repr=False)
     judged: tuple[str, ...] = field(default=(), repr=False)
     ticks: tuple[tuple[str, int], ...] = field(default=(), repr=False)
@@ -72,7 +70,6 @@ class Place:
             {
                 "spots": [[spot.line, spot.beside] for spot in self.spots],
                 "own": None if self.own is None else [self.own.price, self.own.currency, self.own.there],
-                "near": sorted(self.near),
                 "stood": dict(self.stood),
                 "judged": self.judged,
                 "ticks": self.ticks,
@@ -87,7 +84,6 @@ class Place:
         return cls(
             tuple(Spot(line, tuple((step, one) for step, one in beside)) for line, beside in said["spots"]),
             None if said["own"] is None else Own(*said["own"]),
-            frozenset(said["near"]),
             {one: tuple(aways) for one, aways in said["stood"].items()},
             tuple(said["judged"]),
             tuple((form, times) for form, times in said["ticks"]),
@@ -168,7 +164,6 @@ def after(found: Found, page: Page, named: Sequence[int], what: What, shown: Seq
     was = replace(
         found.place,
         stood=_nearest(found.place.stood, _aways(marked, region)),
-        judged=(*found.place.judged, found.digest)[-JUDGED:],
         ticks=tuple(ticks.items())[-MOST_TICKS:],
     )
     for chosen in (named, found.stands):
@@ -205,10 +200,13 @@ def compare(what: What, place: Place, seen: AbstractSet[str], page: Page, below:
     came = [
         at
         for at in there
-        if marked[at] in seen - own_marks
-        and (marked[at] not in place.stood or (marked[at] in nearer and _gives_low(page.lines[at], what, below)))
-        and told[at] == marked[at]
-        and (lost or low or (what == "price" and sums(page.lines[at])))
+        if what == "price"
+        and marked[at] in seen - own_marks
+        and (
+            _gives_low(page.lines[at], what, below)
+            if marked[at] in nearer
+            else marked[at] not in place.stood and sums(page.lines[at])
+        )
     ]
     near = sorted([*came, *(at for at in unseen if not region or at in region)])
     data = page.own is not None and place.own is not None
@@ -225,19 +223,16 @@ def compare(what: What, place: Place, seen: AbstractSet[str], page: Page, below:
         below,
     )
     judged = asks.digest in place.judged
-    # a low price was there already and did not count: then whatever changes around it may be what was missing
-    stirred = low and not judged
     if what == "price" and place.own is not None and region:
         found = _by_data(place, place.own, page, marked, asks, below)
-        if found is not None and not (stirred and found.kind == "same"):
+        if found is not None and not (low and found.kind == "same"):
             return found
-        # both give a lower price, but the old line stands yet: crossed out, it may be
-        stirred = stirred or (not judged and _both(place.own, page, there, below))
     if near or (what == "words" and unseen):
         return asks
-    if (lost or stirred or (what == "stock" and turned)) and not judged:
+    # a low price that stood there already did not count: whatever changes around it may be what was missing
+    if (lost or low or (what == "stock" and turned)) and not judged:
         return asks
-    if lost or not stands:
+    if not stands:
         return Found("same", place)
     return Found("same", _place(page, stands, place.own, place, below))
 
@@ -249,13 +244,6 @@ def _low(what: What, place: Place, below: float | None) -> bool:
 
 def _gives_low(line: str, what: What, below: float | None) -> bool:
     return what == "price" and below is not None and any(float(number) < below for number in prices(line, below))
-
-
-def _both(held: Own, page: Page, there: Iterable[int], below: float | None) -> bool:
-    own = page.own
-    if own is None or not own.price or own.price == held.price or below is None or float(own.price) >= below:
-        return False
-    return any(own.price in numbers(page.lines[at]) for at in there)
 
 
 def _nearer(stood: Mapping[str, Away], more: Mapping[str, Away]) -> set[str]:
@@ -297,11 +285,11 @@ def _by_data(
     if asks.stands:
         if own.price != held.price:
             return None
-        if there_again or (cheap(own) and near):
+        if there_again:
             return asks
         now = _place(page, asks.stands, own, place, below)
         return Found("same", now) if own == held else Found("moved", _judged(now, page, below))
-    came = [at for at in (*near, *asks.beside) if marked[at] not in place.near]
+    came = [at for at in (*near, *asks.beside) if marked[at] not in place.stood]
     giving = [at for at in came if own.price in numbers(page.lines[at])]
     as_before = {_but_numbers(line) for line in place.lines}
     if not giving or any(
@@ -409,7 +397,6 @@ def _place(
     place = Place(
         tuple(spots),
         own,
-        frozenset(marked[at] for at in near),
         _nearest(was.stood, _aways(marked, near)),
         was.judged,
         was.ticks,

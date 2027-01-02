@@ -403,6 +403,34 @@ def test_how_many_have_rated_it_is_no_news_to_any_watch(what):
     assert compare(what, place, seen, page(*lines, "4,7 (1299)", own=None), None).kind == "same"
 
 
+def test_it_takes_three_judgments_to_be_a_counter():
+    lines = ("Lamp", "Sold out")
+    place, seen = place_of(page(*lines, own=None), [1], "stock"), marks(lines)
+    came = []
+    for number in range(40, 46):
+        now = page(*lines, f"{number} people wait", own=None)
+        found = compare("stock", place, seen, now, None)
+        came.append(found.kind)
+        if found.kind == "ask":
+            place, seen = after(found, now, [], "stock"), seen | marks(now.lines)
+    assert came == ["ask"] * 3 + ["same"] * 3
+
+
+def test_a_low_price_in_words_is_a_counter_too_when_it_never_counted():
+    lines = ("Chair", "249 €", "Buy")
+    place, seen = ticked(lines, [1], "price", "from other sellers 1{} €", below=236.55)
+    now = page(*lines, "from other sellers 177 €", own=None)
+    assert compare("price", place, seen, now, 236.55).kind == "same"
+
+
+def test_how_many_there_are_of_it_is_no_counter_but_of_others_it_is():
+    """The line that was chosen, with another number: never taken for the one of another thing."""
+    lines = ("Lamp", "0 in stock", "Tell me")
+    place, seen = ticked(lines, [1], "stock", "{} in stock")
+    now = page("Lamp", "5 in stock", "Tell me", "77 in stock", own=None)
+    assert compare("stock", place, seen, now, None).kind == "ask"
+
+
 def test_a_programme_of_many_such_lines_is_no_counter():
     lines = ("Festival", "The dates follow")
     place, seen = place_of(page(*lines, own=None), [1], "words"), marks(lines)
@@ -433,6 +461,50 @@ def test_the_next_thing_right_below_says_the_same_words(was, now, what):
     found = compare(what, place, marks(lines), page(*top, now, "Others bought", "Lamp", was, "Bed", own=None), 236.55)
     assert (found.kind, found.stands) == ("ask", ())
     assert 4 in (*found.new, *found.beside)
+
+
+def test_one_neighbour_is_not_enough_to_know_the_line_again(chair):
+    """The chair is gone; a lamp at the old price has the same button."""
+    found = look(chair, page("Lamp", "Of glass", "249 €", "Into the basket", "More lamps", own=None))
+    assert (found.kind, found.stands) == ("ask", ())
+
+
+def test_a_line_named_twice_is_one_line_of_the_place():
+    lines = ["Chair", "249 €", "Buy", "In the basket", "249 €"]
+    assert place_of(page(*lines, own=None), [1, 4], "price").lines == ("249 €",)
+
+
+def test_what_stands_around_it_now_is_what_it_is_found_by():
+    lines = ("Lamp", "Sold out", "Tell me")
+    place = place_of(page(*lines, own=None), [1], "stock")
+    now = page("Lamp", "Sold out", "Perhaps in May", "Write to us", own=None)
+    place = after(compare("stock", place, marks(lines), now, None), now, [], "stock")
+    assert {one for _, one in place.spots[0].beside} == marks(["Lamp", "Perhaps in May", "Write to us"])
+
+
+def test_a_dearer_price_that_comes_nearer_is_no_news():
+    lines = ["Chair", "249 €", *(f"Line {n}" for n in range(NEAR + 1)), "Bed", "899 €"]
+    place, seen = place_of(page(*lines, own=None), [1], "price"), marks(lines)
+    for gone in (3, 5):
+        now = page(*lines[:2], *lines[2 + gone :], own=None)
+        found = compare("price", place, seen, now, 236.55)
+        assert found.kind == "same"
+        place = found.place
+
+
+def test_how_near_each_of_them_ever_stood():
+    lines = ["Lamp", "199 €", "Goes with it", "Chair", "249 €", "199 €", "Buy"]
+    place = place_of(page(*lines, own=None), [4], "price")
+    assert place.stood[mark("199 €")] == (1, 3)
+    now = page("Lamp", "199 €", "Chair", "249 €", "Buy", "199 €", own=None)
+    place = after(compare("price", place, marks(lines), now, 236.55), now, [3], "price")
+    assert place.stood[mark("199 €")] == (1, 2)
+
+
+def test_what_has_long_been_gone_is_not_kept(chair):
+    now = page(*CHAIR[:-1])
+    found = look(chair, now, seen=marks(now.lines))
+    assert mark(CHAIR[-1]) not in found.place.stood
 
 
 def test_a_line_more_above_or_below_does_not_lose_the_place(chair):
