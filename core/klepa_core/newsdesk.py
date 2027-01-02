@@ -73,21 +73,17 @@ class NewsDesk:
         if not 1 <= days <= DAYS:
             raise ToolRefused(f"days: a number from 1 to {DAYS}.", reason="news days")
         try:
-            lines, names = await asyncio.to_thread(self._read)
+            lines = await asyncio.to_thread(changelog.read, self.path)
         except (OSError, ValueError) as exc:
             self.events.log("news_unread", {"error": type(exc).__name__})
             return Said(UNREAD)
+        names: Mapping[str, tuple[str, bool]] = {}
+        if self.locale.code != "en":
+            try:
+                names = await asyncio.to_thread(names_in, self.locale)
+            except Exception as exc:  # the lines go all the same
+                self.events.log("news_names_failed", {"error": type(exc).__name__})
         return Said(self._answer(person_id, days, self.theirs(person_id, lines), names))
-
-    def _read(self) -> tuple[list[Line], Mapping[str, tuple[str, bool]]]:
-        lines = changelog.read(self.path)
-        if self.locale.code == "en":
-            return lines, {}
-        try:
-            return lines, names_in(self.locale)
-        except Exception as exc:  # the lines go all the same
-            self.events.log("news_names_failed", {"error": type(exc).__name__})
-            return lines, {}
 
     def theirs(self, person: str, lines: list[Line] | None = None) -> list[Line]:
         """What is for this person, of the versions up to this one: the newest first, a repair last in its version."""

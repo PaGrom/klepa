@@ -2,6 +2,7 @@
 them: the lines of the days they ask about, and of what is off for them nothing but to the owner."""
 
 import json
+import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -43,9 +44,14 @@ def news(tmp_path):
     """Who has what is in `having`."""
     path, having, now, waits = tmp_path / "CHANGELOG.md", set(), [NOW], [None]
     path.write_text(log_of(("0.3.9", "2026-06-30", "Added", PAPER, None)))
-    logged = []
+    logged, here = [], threading.get_ident()
+
+    def log(kind, fields):
+        assert threading.get_ident() == here  # the log is in the database, which is this thread's alone
+        logged.append((kind, fields))
+
     it = NewsDesk(
-        SimpleNamespace(log=lambda kind, fields: logged.append((kind, fields))),
+        SimpleNamespace(log=log),
         "owner",
         lambda person, need: (person, need) in having,
         locale=load_locale("en"),
