@@ -1342,14 +1342,18 @@ class Reminders:
                 text = self.locale.text(key).format(who=self._name(person), text=told)
                 self.outbox.enqueue_text(f"bill_{what}:{item['id']}:{who}:{stamp}", member.telegram_id, text)
 
-    def tell_bill_taken(self, item: int, person: str, before: str) -> None:
-        """#1250: another member pays the bill from now on: a line to the one whose mornings had it, after the quiet
-        hours. One that still waits for whoever has it now is true no more."""
+    def bill_is_theirs(self, item: int, person: str) -> None:
+        """What still waits to tell them that another pays the bill is true no more."""
         theirs = f"bill_taken:{item}:{person}:"
         for (key,) in self.conn.execute(
             "SELECT idempotency_key FROM outbound WHERE substr(idempotency_key, 1, ?) = ?", (len(theirs), theirs)
         ).fetchall():
             self.outbox.withdraw(str(key))
+
+    def tell_bill_taken(self, item: int, person: str, before: str) -> None:
+        """#1250: another member pays the bill from now on: a line to the one whose mornings had it, after the quiet
+        hours. One that still waits for whoever has it now is true no more."""
+        self.bill_is_theirs(item, person)
         row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
         member = self.members.get(before)
         if member is None or not matters.item_visible(self.conn, before, row):

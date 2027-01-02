@@ -2607,6 +2607,8 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if kind == "fact":
         less = _comes_without(box, caller, [key], (), set(box.members.values()), done.get("say", ""))
         done |= {"say": (done.get("say", "") + less).removeprefix("; ")} if less else {}
+    if still := matter_tools.still_pays(box, caller):  # #1250
+        done["say"] = (done.get("say", "") + still).removeprefix("; ")
     return done
 
 

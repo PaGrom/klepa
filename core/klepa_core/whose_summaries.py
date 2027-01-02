@@ -152,6 +152,24 @@ def paid_by(conn: sqlite3.Connection, item: int, person: str, now: float) -> Non
         say(conn, item, person, [person], True, now, everybody=False, decides=False)
 
 
+def falls_back(conn: sqlite3.Connection, item: int, owner: str, members: Collection[str], now: float) -> str:
+    """A bill that somebody had taken over goes back, and into the summaries of whose it is now."""
+    person = matters.give_back(conn, item, owner, members, now)
+    if person in members:
+        paid_by(conn, item, person, now)
+    return person
+
+
+def left_behind(conn: sqlite3.Connection, members: Collection[str], owner: str, now: float) -> None:
+    """The bills of one who is a member no more are somebody's all the same (#1250)."""
+    for row in conn.execute(
+        "SELECT * FROM item WHERE space_id = 'shared' AND (nudge = 1 OR payer IS NOT NULL)"
+    ).fetchall():
+        payer = matters.bill_person(row, owner)
+        if payer not in members and (row["payer"] is not None or matters.item_visible(conn, owner, row)):
+            falls_back(conn, int(row["id"]), owner, members, now)
+
+
 def _words(text: str, months: Collection[str]) -> list[str]:
     return [word for word in re.findall(r"[^\W\d_]+", text.casefold()) if word not in months]
 

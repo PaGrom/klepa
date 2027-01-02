@@ -20,7 +20,20 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db, filing, keeping, next_value, periods, restore, retention, searchsetup, upgrade_job, whatsnew
+from . import (
+    botapi,
+    db,
+    filing,
+    keeping,
+    next_value,
+    periods,
+    restore,
+    retention,
+    searchsetup,
+    upgrade_job,
+    whatsnew,
+    whose_summaries,
+)
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
@@ -161,6 +174,9 @@ def init_layout(cfg: Config) -> None:
     try:
         db.migrate(conn)
         db.seed(conn, cfg)
+        with db.transaction(conn):
+            owner = next(member.person_id for member in cfg.members if member.role == "owner")
+            whose_summaries.left_behind(conn, [member.person_id for member in cfg.members], owner, time.time())
     finally:
         conn.close()
 

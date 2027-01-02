@@ -360,6 +360,17 @@ def take_over(conn: sqlite3.Connection, item: int, person: str, owner: str, now:
     return before
 
 
+def give_back(conn: sqlite3.Connection, item: int, owner: str, members: Collection[str], now: float) -> str:
+    """Nobody's word has this bill any more (#1250): it is whose it was by rule, and the owner's when that one is a
+    member no more, unless it is a loose one of theirs that the owner never saw. Whose it is now."""
+    update_item(conn, item, now, payer=None)
+    row = conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+    if bill_person(row, owner) not in members and item_visible(conn, owner, row):
+        update_item(conn, item, now, payer=owner)
+        return owner
+    return bill_person(row, owner)
+
+
 KEPT_OUT = "-"  # before a person's id in a cancelled reminder's recipients (#740)
 
 

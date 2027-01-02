@@ -111,7 +111,7 @@ import shutil  # noqa: E402
 import sqlite3  # noqa: E402
 import time  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
-from datetime import UTC  # noqa: E402
+from datetime import UTC, date  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
 
 from helpers import MEMBER, OWNER, item_for  # noqa: E402
@@ -196,6 +196,27 @@ def test_the_old_db_is_kept_and_the_snapshot_loaded(scene):
     row = conn.execute("SELECT epoch, generation, state FROM restore").fetchone()
     assert tuple(row) == (1, 1, "hold")
     assert report.epoch == 1
+
+
+def test_a_bill_taken_over_after_the_snapshot_is_the_owners_again(scene):
+    """#1250: and one that was taken over before it stays so."""
+    from klepa_core import matters
+
+    def bill(text):
+        made = matters.new_item(
+            scene.conn, space_id="shared", created_by="owner", text=text, on_date=date(2027, 1, 20),
+            rule=Rule("monthly", day=20), todo=True, kind="due", now=T0, source="document",
+        )  # fmt: skip
+        matters.update_item(scene.conn, made, T0, nudge=1)
+        return made
+
+    before, since = bill("Water"), bill("Internet")
+    matters.update_item(scene.conn, before, T0, payer="member")
+    folder = snapshot(scene)
+    matters.update_item(scene.conn, since, T0 + 60, payer="member")
+    conn, _ = restore(scene, folder)
+    rows = conn.execute("SELECT * FROM item ORDER BY id").fetchall()
+    assert [matters.bill_person(row, "owner") for row in rows] == ["member", "owner"]
 
 
 def test_a_new_epoch_ends_runs_buttons_and_open_messages(scene):

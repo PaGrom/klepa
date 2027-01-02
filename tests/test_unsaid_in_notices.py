@@ -217,6 +217,28 @@ def test_the_morning_line_of_a_bill(rent, forgotten):
     assert all("rent" in one for one in (*kept, template))
 
 
+def test_who_takes_the_bill_over_hears_nothing_the_one_before_kept(rent):
+    """#1250: the owner keeps the code to themself, and then the member pays the rent."""
+    rent.conn.execute("UPDATE item SET source = 'document'")  # of a paper, so the family sees it
+    words = "the code of the rent is 4711: only for me, do not show it"
+    mine = {"statement": "The code of the rent is 4711", "quote": "The code of the rent is 4711", "about": "rent"}
+    says(rent, words, ("forget", {"item": rent.code}), ("remember", mine | {"private": True, "quote": words[:28]}))
+    [answer] = says(rent, "I pay the rent", ("plan", {"id": f"i{rent.bill}", "payer": "me"}), who=MEMBER)
+    [shown] = says(rent, "what do I pay?", ("matters", {}), who=MEMBER)
+    periods.ensure_rows(rent.conn, date(2027, 1, 15), ZONE, rent.clock.now)
+    nudges = Nudges(rent.conn, rent.box[0].outbox, rent.reminders.locale, rent.reminders.members, rent.reminders,
+                    rent.reminders.events, clock=lambda: rent.clock.now)  # fmt: skip
+    assert nudges.queue("2027-01-15") == 1
+    [(person, line)] = rent.conn.execute(
+        "SELECT n.person_id, l.text FROM bill_nudge_line l JOIN bill_nudge n ON n.id = l.nudge_id"
+    ).fetchall()
+    assert (person, "rent" in line) == ("member", True)
+    assert "4711" not in json.dumps([answer, shown, line])
+    assert not [text for who, text in everything(rent) if who == MEMBER and "4711" in text]
+    [told_owner] = [text for who, text in everything(rent) if who == OWNER and "pays this from now on" in text]
+    assert "4711" in told_owner  # who keeps it is told it all
+
+
 @pytest.mark.parametrize("forgotten", [False, True])
 def test_the_line_that_its_day_moved(family, forgotten):
     filing(family, VISIT, said=None)

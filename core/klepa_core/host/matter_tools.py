@@ -661,12 +661,35 @@ ONLY_THEY_TAKE_IT = (
     "Nothing was changed: a bill is taken over by who pays it, so only {who} can do that, by telling Klepa that they "
     "pay it. Say so; make any other change without payer"
 )
+NO_WORD_OF_THEIRS = (
+    "Nothing was changed: no word of this person's has the bill, so there is none to take back; {who} pays it. Another "
+    "has it once they tell Klepa that they pay it"
+)
+GIVEN_BACK = ". Its morning line comes to {who} again, and to them no more; Core sends {who} no word of it now"
+STILL_PAYS = (
+    "; by their word they also pay {things}, and still do: if that is the word they take back, call plan with that id "
+    "and payer: none"
+)
 TAKEN_OVER = ". Its morning line comes to them from now on and to {who} no more; Core tells {who}"
+
+
+def _takes_back(params: dict[str, Any]) -> bool:
+    return str(params.get("payer", "")).strip().casefold() == "none"
+
+
+def still_pays(box: ToolBox, caller: Caller) -> str:
+    """They had something forgotten: it may be that they pay a bill, and the bill would stay theirs by itself."""
+    taken = box.conn.execute(
+        "SELECT * FROM item WHERE payer = ? AND space_id = 'shared' AND nudge = 1 AND state = 'open' ORDER BY id",
+        (caller.person_id,),
+    ).fetchall()
+    named = [f"i{row['id']} (“{_told_text(box, caller, row)}”)" for row in taken]
+    return STILL_PAYS.format(things=", ".join(named)) if named else ""
 
 
 def _pays_themself(box: ToolBox, caller: Caller, params: dict[str, Any]) -> None:
     """#1250: a member takes a bill over for themself, and nobody puts one on another."""
-    if "payer" not in params:
+    if "payer" not in params or _takes_back(params):
         return
     try:
         meant = recipients(box, caller, str(params["payer"]).strip().casefold())
@@ -681,6 +704,11 @@ def _take_over(box: ToolBox, caller: Caller, item: int, params: dict[str, Any]) 
     """The bill is the caller's from now on, and who had it until now is told, in one transaction: for the answer."""
     if "payer" not in params:
         return ""
+    if _takes_back(params):
+        members = _reminders(box).members
+        back = whose_summaries.falls_back(box.conn, item, _owner(box), members, box.clock())
+        _reminders(box).bill_is_theirs(item, back)
+        return GIVEN_BACK.format(who=_reminders(box).names([back])[0])
     before = matters.take_over(box.conn, item, caller.person_id, _owner(box), box.clock())
     if before is None:
         return ""
@@ -2796,7 +2824,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     silenced = params.get("remind") == [] and reminders.on_item(item)
     of = _summaries_meant(box, caller, params) if params.get("in_summary") is False else []
     hidden_now = any(whose_summaries.told_to(box.conn, item, who) for who in of)
-    taken = "payer" in params and matters.bill_person(row, _owner(box)) != caller.person_id  # another's line ends
+    has_it = matters.bill_person(row, _owner(box))
+    if _takes_back(params) and (row["payer"], has_it) != (caller.person_id, caller.person_id):
+        raise ToolRefused(NO_WORD_OF_THEIRS.format(who=reminders.names([has_it])[0]))
+    taken = "payer" in params and (_takes_back(params) or has_it != caller.person_id)  # somebody's line ends
     if silenced or hidden_now or taken or any(row[name] and params.get(name) is False for name in ("nudge", "todo")):
         _not_by_a_mail(box, caller)  # open and silent is as good as closed
     text, shown = str(params.get("text") or row["text"]).strip(), _told_text(box, caller, row)
@@ -3610,7 +3641,10 @@ PLAN_TOOL = Tool(
         "night": {"type": "boolean"},
         "remind": {"type": "array", "items": REMIND_ENTRY},
         "nudge": {"type": "boolean", "description": "A bill: 2 days before, each morning till paid"},
-        "payer": {"type": "string", "description": "me: they say that they pay this bill, not another member"},
+        "payer": {
+            "type": "string",
+            "description": "me: they say that they pay this bill, not another member; none: they take that back",
+        },
         "in_summary": {"type": "boolean", "description": "false only when they ask"},
         "summaries_of": {"type": "string", "description": "me (default), a member, all"},
         "period": {

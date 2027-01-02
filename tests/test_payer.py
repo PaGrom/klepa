@@ -24,6 +24,7 @@ from test_nudges import (  # noqa: F401  (scene is a fixture)
     written,
 )
 from test_plan_tools import box, texts  # noqa: F401  (box is a fixture)
+from test_receipt_pays_bill import QUESTION, a_receipt, doubted, morning, on, questions, sent  # noqa: F401
 from test_tools import NOW, store
 from test_whose_summaries import RUNS, says, seen, told  # noqa: F401  (told is a fixture)
 
@@ -113,14 +114,6 @@ def test_a_bill_made_by_who_pays_it(box):  # noqa: F811
     made = says(box, MEMBER, "remind me of the rent, I pay it", text="Rent", date="2027-01-20", kind="due",
                 repeat={"kind": "monthly", "day": 20}, nudge=True, payer="me")  # fmt: skip
     assert (made["status"], payer(box[0].conn), texts(box[0].conn, "bill_taken")) == ("planned", "member", [])
-
-
-def test_who_is_a_member_no_more_pays_nothing(scene):  # noqa: F811
-    item = internet(scene.conn, matter=False)
-    row(scene, item, "2027-01-15")
-    matters.update_item(scene.conn, item, NOW, payer="gone")
-    assert scene.nudges.queue(TODAY.isoformat()) == 1
-    assert (payer(scene.conn), len(lines(scene, "owner"))) == ("owner", 1)
 
 
 # ---- not by a paper or a letter ------------------------------------------------------------------------------------
@@ -283,3 +276,153 @@ def test_a_later_paper_of_the_same_bill_keeps_who_pays_it(fb):  # noqa: F811
     assert payer(conn, made) == "member"
     sent = [json.loads(one[0]) for one in conn.execute("SELECT payload FROM outbound")]
     assert not [one for one in sent if "Internet" in one.get("text", "")]
+
+
+# ---- what the one before kept to themself --------------------------------------------------------------------------
+@pytest.mark.parametrize("private", [True, False])
+def test_a_question_about_a_private_receipt_does_not_go_to_who_pays_now(fb, morning, private):  # noqa: F811
+    """A filing was not sure of a receipt (#851); its question waits for the bill's next morning line."""
+    item, rows, _ = doubted(fb, private=private)
+    period = int(rows[0][1:])
+    matters.update_item(morning.conn, int(item[1:]), NOW, payer="member")
+    on(morning, 18)
+    [(chat, text)] = sent(morning.conn)
+    assert (chat, QUESTION in text) == (MEMBER, not private)
+    assert questions(morning.conn) == [(period, "pending" if private else "asked")]
+    matters.update_item(morning.conn, int(item[1:]), NOW, payer=None)
+    on(morning, 20)  # it was theirs all the time
+    assert (sent(morning.conn)[-1][0], QUESTION in sent(morning.conn)[-1][1]) == (OWNER, private)
+
+
+def test_nor_is_klepa_given_it_for_their_line(fb, morning):  # noqa: F811
+    item, _, _ = doubted(fb, private=True)
+    matters.update_item(morning.conn, int(item[1:]), NOW, payer="member")
+    morning.nudges.turns = True
+    morning.clock.now = NOW + 3 * 86400 + 600
+    morning.nudges.queue("2027-01-18")
+    nudge = morning.conn.execute("SELECT id FROM bill_nudge").fetchone()[0]
+    assert "maybe paid" not in morning.nudges.turn_text(nudge)
+
+
+@pytest.mark.parametrize("private", [True, False])
+def test_nor_does_the_bill_name_the_receipt(fb, private):  # noqa: F811
+    from test_memory_tools import call, turn
+
+    item, _, _ = doubted(fb, private=private)
+    matters.update_item(fb[0].conn, int(item[1:]), NOW, payer="member")
+    turn(fb, MEMBER, "asks", "what is to pay?", 300)
+    [shown] = [one for one in call(fb, "matters", {}, run_id="asks")["loose"] if one["id"] == item]
+    assert shown["payer"] == "Member"
+    assert ("maybe_paid_by" in json.dumps(shown)) is not private
+
+
+# ---- a private bill ------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("who", ["me", "none", "Owner"])
+def test_the_answer_about_a_private_bill_is_that_of_none_at_all(box, who):  # noqa: F811
+    conn = box[0].conn
+    internet(conn, space="personal:owner", matter=False)
+    answers = []
+    for ident in ("i1", "i999"):
+        with pytest.raises(ToolRefused) as refused:
+            says(box, MEMBER, "I pay the internet", id=ident, payer=who)
+        answers.append(str(refused.value))
+    assert answers[0] == answers[1]
+    assert (payer(conn), texts(conn, "bill_taken")) == ("owner", [])
+
+
+def test_nor_does_one_of_the_same_name_tell_of_it(box):  # noqa: F811
+    conn = box[0].conn
+    internet(conn, space="personal:owner", matter=False)
+    bill = {"text": "Internet", "date": "2027-01-20", "kind": "due", "repeat": {"kind": "monthly", "day": 20}}
+    made = says(box, MEMBER, "I pay the internet, remind me", **bill, nudge=True, payer="me")
+    assert (made["status"], made["id"]) == ("planned", "i2")
+    assert "Owner" not in json.dumps(made)
+    assert "i1" not in json.dumps(made)
+    assert (payer(conn, 1), payer(conn, 2), texts(conn, "bill_taken")) == ("owner", "member", [])
+
+
+# ---- it is never nobody's ------------------------------------------------------------------------------------------
+def test_their_word_taken_back_gives_it_to_whose_it_was(box, told):  # noqa: F811
+    conn = box[0].conn
+    internet(conn)
+    says(box, MEMBER, "I pay it, leave it out of Owner's", **PAID_BY_ME, in_summary=False, summaries_of="Owner")
+    assert told() == {"member"}
+    answer = says(box, MEMBER, "forget that I pay the internet", id="i1", payer="none")
+    assert (payer(conn), conn.execute("SELECT payer FROM item").fetchone()[0]) == ("owner", None)
+    assert "Owner" in answer["say"]
+    assert told() == {"owner", "member"}  # what the other had said of the owner's summaries went with it
+    waits = "SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'bill_taken%' AND state = 'PENDING'"
+    assert conn.execute(waits).fetchone()[0] == 0  # "another pays it now" is true no more
+
+
+@pytest.mark.parametrize("chat", [OWNER, MEMBER])
+def test_only_ones_own_word_is_taken_back(box, chat):  # noqa: F811
+    conn = box[0].conn
+    internet(conn)
+    if chat == OWNER:
+        says(box, MEMBER, "I pay it", **PAID_BY_ME)
+    had = payer(conn)
+    with pytest.raises(ToolRefused, match="Nothing was changed"):
+        says(box, chat, "nobody pays it", id="i1", payer="none", text="Phone")
+    assert (payer(conn), conn.execute("SELECT text FROM item").fetchone()[0]) == (had, "Internet")
+
+
+def test_a_forgotten_word_asks_about_the_bills_they_took(box):  # noqa: F811
+    """What Klepa remembered of it is one thing and the bill another: with the first gone, the second is named."""
+    from test_memory_tools import call, turn
+
+    conn = box[0].conn
+    internet(conn)
+    facts = []
+    for chat, who in ((MEMBER, "Member"), (OWNER, "Owner")):
+        run = f"told-{who}"
+        turn(box, chat, run, "I pay the internet", 300 + next(RUNS))
+        known = {"statement": f"{who} pays the internet", "quote": "I pay the internet", "about": "the internet"}
+        facts.append(call(box, "remember", known, run)["fact"])
+    says(box, MEMBER, "I pay the internet", **PAID_BY_ME)
+    for chat, fact, named in ((MEMBER, facts[0], True), (OWNER, facts[1], False)):
+        run = f"forgets-{fact}"
+        turn(box, chat, run, "forget that I pay the internet", 400 + next(RUNS))
+        gone = call(box, "forget", {"item": fact}, run)
+        assert gone["status"] == "hidden"
+        assert ("i1" in gone.get("say", "")) is named
+    assert payer(conn) == "member"  # until they say which they meant
+
+
+def left(conn, *members):
+    whose_summaries.left_behind(conn, members, "owner", NOW)
+
+
+def test_when_they_leave_the_household_it_is_the_owners_again(box, told):  # noqa: F811
+    conn = box[0].conn
+    internet(conn)
+    says(box, MEMBER, "I pay it, leave it out of Owner's", **PAID_BY_ME, in_summary=False, summaries_of="Owner")
+    left(conn, "owner", "member")
+    assert payer(conn) == "member"
+    left(conn, "owner")
+    assert payer(conn) == "owner"
+    assert "owner" in told()
+
+
+@pytest.mark.parametrize("matter", [True, False])
+def test_one_that_a_member_planned_and_left_behind(box, matter):  # noqa: F811
+    """In a thing of the family's the owner sees it, and has it now. A loose one is that member's own: what the owner
+    could not see does not come to them by this."""
+    conn = box[0].conn
+    internet(conn, source="person", creator="gone", matter=matter)
+    left(conn, "owner", "member")
+    assert payer(conn) == ("owner" if matter else "gone")
+
+
+def test_it_falls_back_when_core_starts(make_config):
+    """Not at the next morning's line: a summary may come first."""
+    from klepa_core import app, db
+
+    cfg = make_config()
+    app.init_layout(cfg)
+    conn = db.connect(cfg.core_db_path)
+    item = internet(conn, matter=False)
+    matters.update_item(conn, item, NOW, payer="gone")
+    app.init_layout(cfg)
+    assert payer(conn) == "owner"
+    conn.close()
