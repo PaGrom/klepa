@@ -2,7 +2,8 @@ import asyncio
 from types import SimpleNamespace
 
 from helpers import BASE_CONFIG, channel_host
-from klepa_core import app
+from klepa_core import app, db
+from klepa_core.events import EventLog
 from klepa_core.host import standins
 from klepa_core.host.gateway import LaunchdGateway
 from klepa_core.host.runtime import adapter_sha256
@@ -823,3 +824,22 @@ async def test_old_searches_go_with_the_days_retention(core_db):
     with pytest.raises(AttributeError):  # a store without its folder
         await app._voice_retention(cfg, SimpleNamespace(conn=conn, events=events), None, "2026-01-01")
     assert [row[0] for row in conn.execute("SELECT query FROM web_search_log")] == ["bus times"]
+
+
+def test_the_card_of_a_new_version_knows_its_surroundings(make_config):
+    """#1267: a pause and a running upgrade, and what an earlier run had asked for is over."""
+    cfg = make_config()
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    events = EventLog(conn)
+    conn.execute("INSERT INTO news_unit(kept_at, lines, state, queued_at) VALUES (1, '[]', 'queued', 1)")
+    upgrading = [False]
+    bot = SimpleNamespace(offer_release=lambda *_, **__: True, upgrading=lambda: upgrading[0], card=None)
+    supervisor = SimpleNamespace(paused=False)
+    card = app._release_card(cfg, conn, bot, events, supervisor)
+    assert bot.card is card
+    assert conn.execute("SELECT state FROM news_unit").fetchone()[0] == "failed"
+    assert (card.paused(), card.busy()) == (False, False)
+    supervisor.paused = upgrading[0] = True
+    assert (card.paused(), card.busy()) == (True, True)
+    assert not app._release_card(cfg, conn, bot, events, None).paused()

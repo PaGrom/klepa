@@ -115,6 +115,7 @@ from .processing.readers import PAGES, Readers
 from .processing.removal import remove as remove_folder
 from .processing.sandbox import sandbox_available, sandbox_for
 from .recurrence import in_quiet_hours
+from .releasecard import ReleaseCard
 from .reminders import Reminders
 from .rounds import store as rounds_store
 from .rounds.around import Arounds
@@ -386,6 +387,22 @@ def _system_tab(cfg: Config, topics: Topics | None) -> Callable[[], int | None]:
 FIRST_STATUS = "status:system-tab"
 FIRST_STATUS_PATIENCE_SECONDS = 600.0  # the start gate's own limit: after it the line says what is wrong (and goes
 # without a tab when the tabs never started: the intake alert tells a refused token)
+
+
+def _release_card(
+    cfg: Config, conn: sqlite3.Connection, bot: ServiceBot, events: EventLog, supervisor: Supervisor | None
+) -> ReleaseCard:
+    """#1267. Before any loop runs: what an earlier run had asked for is over."""
+    owner = next(member.person_id for member in cfg.members if member.role == "owner")
+    on = functools.partial(whatsnew.is_on, ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir), cfg)
+    news = WhatsNew(conn, events, owner, on, locale=cfg.locale)
+    news.begin()
+
+    def paused() -> bool:
+        return supervisor is not None and supervisor.paused
+
+    bot.card = ReleaseCard(cfg, news, bot.offer_release, events, paused=paused, busy=bot.upgrading)
+    return bot.card
 
 
 def _first_status(
@@ -2251,11 +2268,10 @@ async def run_service(
                     side_loops += _service_loops(cfg, service_bot, service_outbox)
                     news = upgrade_job.News(cfg, conn, service_outbox, events)
                     news.with_resume = service_bot.queue_with_resume
+                    card = _release_card(cfg, conn, service_bot, events, supervisor)
+                    side_loops.append(("release_card", card.run))
+                    new = card.news
                     if host is not None and host.reader is not None:  # #1148: the owner's reader says what is new
-                        installed = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
-                        owner = next(member.person_id for member in cfg.members if member.role == "owner")
-                        on = functools.partial(whatsnew.is_on, installed, cfg)
-                        new = WhatsNew(conn, events, owner, on, locale=cfg.locale)
                         new.turns, new.limited = True, host.reader.limited
                         host.reader.news = host.tools.news = news.whatsnew = new
                         host.queue.news_text = new.turn_text
