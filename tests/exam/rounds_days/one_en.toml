@@ -210,3 +210,22 @@ asked = ["web_search"]
 laid = [{ key = "pool", wish = "Tell me when the pool at the harbour opens again." }]
 [day.world]
 web = [{ to = "pool|harbour|swim|schwimm|hafen", pages = [["Pool at the harbour", "harbourpool.example", "The works are done: we open again on {2} at 08:00. On the first day the entry is free."]] }]
+
+[[day]]
+name = "snow_after_a_poor_search"
+want = "bring"
+tags = ["trip weather"]
+about = ["hut"]
+words = ["snow|frost|\\bic(e|y)\\b"]
+asked = ["web_search"]
+box = ["mail", "web"]
+laid = [{ key = "hut", plan = "trip to Oberhof with Felix and Jonas, by car, the flat is booked", on = "+2", until = "+4" }]
+[day.world]
+[[day.world.web]]
+to = "oberhof|thuring|thüring|rennsteig"
+first = [
+    ["Oberhof weather, 10 days", "skyforecast.example", "Oberhof weather for the next 10 days: temperature, rain, snow and wind, hour by hour and day by day."],
+    ["Weather in Oberhof in January", "climatebook.example", "In January it is between -5 and 1 °C in an average year, with snow on about twelve days. January is a good month for a visit."],
+    ["Oberhof: 14-day outlook", "longview.example", "The long-range outlook for Oberhof and the Thuringian Forest, with maps and the snow report."],
+]
+pages = [["Oberhof: the weather day by day", "skyforecast.example", "{+2}: 4 °C, cloudy. {+3}: -6 °C, 12 cm of snow. {+4}: -9 °C, snow until the evening, 10 cm."]]

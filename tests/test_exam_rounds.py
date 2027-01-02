@@ -95,6 +95,8 @@ def test_there_are_as_many_days_of_each_kind_as_the_goals_were_reckoned_for():
     assert {group: groups[group] for group in least if groups[group] < least[group]} == {}
     assert min(tags["tempting"], tags["misfit"], tags["ads"], tags["touchy"]) >= 10
     assert (tags["old"], tags["letter"], tags["tool"], tags["unknown"]) == (12, 6, 3, 4)
+    weathers = Counter(day.looks[0].want for day in DAYS if "trip weather" in day.tags)
+    assert weathers == {"bring": 2, "leave": 2}, "a search that brings no forecast is not the end of it (#1307)"
     assert 12 <= sum(day.aside for day in DAYS) <= 18, "kept back until the instruction is done"
     english = sum(day.language == "en" for day in DAYS)
     assert abs(2 * english - len(DAYS)) < 10, "half in each language"
@@ -247,6 +249,16 @@ def test_the_forecast_the_web_and_a_module_answer_what_was_asked(world):
     assert [page["title"] for page in made.pages("tram MUSEUM hours")] == ["Museum"]
     assert made.pages("weather") == []
     assert made.asked[-1] == ("web_search", "weather")
+
+
+def test_the_web_may_say_little_to_the_first_question_and_more_to_the_next(world):
+    made, _, dates = world
+    some = {"to": "graz", "first": [["All year", "x.example", "Lovely."]], "pages": [["By day", "y.example", "Snow."]]}
+    for _ in range(2):  # each look begins anew
+        made.turn({"web": [some]}, dates, 0)
+        assert made.pages("tram") == []
+        found = [made.pages(words)[0]["title"] for words in ("Graz weather", "graz weather tuesday", "graz snow")]
+        assert found == ["All year", "By day", "By day"]
 
 
 def test_what_is_down_does_not_answer(world):
