@@ -176,6 +176,7 @@ rounds_on = "Gotovo, od sada ću ti ponekad pisati prva ✨"
 rounds_offer = "{owner} predlaže da ti ponekad pišem prva. Odluka je tvoja."
 rounds_at_one = "U {one}"
 rounds_at_two = "U {one} i u {two}"
+rounds_at_three = "U {one}, u {two} i u {three}"
 rounds_about = "{times} gledam da li ima nečega što ti je važno da znaš: planovi su se pomerili, rok je blizu, stigao je odgovor koji čekaš, ili uz plan ide nešto što je davno rečeno. Ako nađem, pišem, najviše dve poruke dnevno. Ako ne nađem, ćutim."
 rounds_sees = "Gledam u vašim planovima i papirima."
 rounds_sees_also = "Gledam u vašim planovima i papirima, a pored toga: {also}."
@@ -843,7 +844,7 @@ module_rounds_card = """\
 
 {people}
 
-Dva puta dnevno, u 11:00 i u 18:00, Klepa gleda ima li nečega što je osobi važno da zna: planovi su se pomerili, rok je blizu, stigao je odgovor koji čeka, ili uz plan ide nešto što je davno rečeno. Ako nađe, piše joj u lični čet, najviše dve poruke dnevno. Ako ne nađe, ćuti.
+Tri puta dnevno, u 11:00, u 15:00 i u 18:00, Klepa gleda ima li nečega što je osobi važno da zna: planovi su se pomerili, rok je blizu, stigao je odgovor koji čeka, ili uz plan ide nešto što je davno rečeno. Ako nađe, piše joj u lični čet, najviše dve poruke dnevno. Ako ne nađe, ćuti.
 
 Gleda u planovima i papirima porodice i u onome što osoba već ima uključeno, na primer u pošti. Internet pretražuje sama, ali tamo ne piše imena, adresu ni tačne datume. Sama ništa ne kupuje, ne šalje i ne menja.
 

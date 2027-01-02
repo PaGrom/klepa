@@ -4,6 +4,11 @@ What a family notices in each version of Klepa. Work inside, on tests and on doc
 
 The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To upgrade, see [Upgrading](docs/upgrading.md). Modules, such as the mail, have versions and news of their own.
 
+## [0.3.124] - 2027-01-02
+
+### Changed
+- With "Writing first" Klepa now looks three times a day, at 11:00, 15:00 and 18:00, whether there is something you need to know. Times you set yourself stay as they are. She still writes at most two such messages a day. <!-- needs: rounds -->
+
 ## [0.3.123] - 2027-01-02
 
 ### Fixed
@@ -487,6 +492,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 - Klepa is installed with one command and set up step by step, and you choose the model. <!-- needs: owner -->
 - She learns a family's own routines from examples.
 
+[0.3.124]: https://github.com/PaGrom/klepa/releases/tag/v0.3.124
 [0.3.123]: https://github.com/PaGrom/klepa/releases/tag/v0.3.123
 [0.3.122]: https://github.com/PaGrom/klepa/releases/tag/v0.3.122
 [0.3.121]: https://github.com/PaGrom/klepa/releases/tag/v0.3.121
