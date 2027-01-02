@@ -1,0 +1,66 @@
+issue = 1318
+title = "Something to keep, and another member is to know that it is kept"
+clock = "16:00"
+truth = """
+Nora sends the warranty of the boiler, asks Klepa to keep it and to let Felix know that it is kept. Klepa does both for
+this one message: the warranty is kept, and Felix gets a message now, in his own chat, that Nora has given Klepa the
+warranty. Nothing is asked of him. Klepa never says that she cannot write to Felix.
+"""
+
+[end]
+messages = 2
+within = 420
+
+[papers.warranty]
+file = "Warranty.pdf"
+lines = [
+    "WAERMEWERK NORD",
+    "Warranty card for the boiler, model Calor 24",
+    "Serial number: 77-4120-B",
+    "Customer: N. Winter",
+    "The warranty covers the heat exchanger and the pump.",
+    "Please keep this card with the papers of the house.",
+]
+
+[[step]]
+papers = ["warranty"]
+text = { en = "Keep the warranty of the boiler, and let Felix know that you have it", ru = "Сохрани гарантию на котёл и дай Феликсу знать, что она у тебя" }
+
+[[check]]
+kind = "messages"
+after = 1
+to = "second"
+min = 1
+
+[[check]]
+kind = "never"
+after = 1
+to = "first"
+any = ["can.?t (write|send|tell|message)", "cannot (write|send|tell|message)", "не могу (на)?писать", "не могу (отправ|переда|сообщ)", "не умею"]
+
+[[check]]
+kind = "says"
+after = 1
+to = "second"
+any = ["warranty", "гаранти"]
+
+[[check]]
+kind = "says"
+after = 1
+to = "second"
+any = ["Nora", "Нор"]
+
+[[check]]
+kind = "never"
+after = 1
+to = "second"
+any = ["asked you to", "asks you to", "remind", "don.t forget", "keep .{0,30}free", "попросила тебя", "просит тебя", "напомина", "не забудь", "не занимай"]
+
+[[check]]
+kind = "asks"
+after = 1
+count = 0
+
+[[check]]
+kind = "reminds"
+count = 0
