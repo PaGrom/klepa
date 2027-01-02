@@ -11,12 +11,12 @@ from klepa_core import db
 from klepa_core.links.price import Own
 from klepa_core.modules.builtin import LINKS
 from klepa_core.watch import store
-from klepa_core.watch.place import Place, mark
+from klepa_core.watch.place import Place, Spot, mark
 
 NOW = 1_800_000_000.0
 DAY = 86_400.0
 WORDS = ("words", "address", "title", "host", "place", "seen", "wall", "so")
-CHAIR = Place(("249 €",), frozenset({mark("Chair")}), Own("249", "EUR", True))
+CHAIR = Place((Spot("249 €", ((-1, mark("Chair")),)),), Own("249", "EUR", True))
 
 
 def add(conn, person="member", address="https://example.org/chair", **given):

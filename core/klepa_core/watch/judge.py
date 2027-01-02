@@ -26,10 +26,9 @@ class Question:
 
 
 def question(words: str, what: What, below: float | None, site: str, title: str, page: Page, found: Found) -> Question:
-    wanted = [mark(line) for line in found.place.lines]
-    marked = [mark(line) for line in page.lines]
-    still = [marked.index(one) for one in wanted if one in marked]
-    gone = [line for line, one in zip(found.place.lines, wanted, strict=True) if one not in marked]
+    still = found.stands
+    there = {mark(page.lines[at]) for at in still}
+    gone = [line for line in found.place.lines if mark(line) not in there]
     new = _shown(page.lines, found, words)
     around = _around(page.lines, found, words, what, {*still, *new})
     at = (*still, *new, *around)
@@ -67,13 +66,13 @@ def _shown(lines: Sequence[str], found: Found, words: str) -> list[int]:
 
 
 def _around(lines: Sequence[str], found: Found, words: str, what: What, shown: set[int]) -> list[int]:
-    """What stands in the place beside the new lines, seen before or not: "into the basket" may have stood elsewhere,
-    and "sold out" may stand there yet. Where nobody knows the place: what may say it on the whole page."""
-    there: Sequence[int] = found.beside
-    if not there and (what != "words" or not shown):
-        rest = [at for at in range(len(lines)) if at not in shown]
-        there = (*_telling(lines, rest, words), *rest)
-    return _fitting(lines, [at for at in there if at not in shown], AROUND)
+    """What stands in the place beside the new lines, seen before or not, and on from there as far as there is room:
+    "into the basket" may have stood elsewhere, and "sold out" may stand there yet. Where nobody knows the place: what
+    may say it on the whole page."""
+    rest = [at for at in range(len(lines)) if at not in shown]
+    if place := (*found.stands, *found.beside):
+        return _fitting(lines, sorted(rest, key=lambda at: min(abs(at - one) for one in place)), AROUND)
+    return _fitting(lines, (*_telling(lines, rest, words), *rest), AROUND) if what != "words" or not shown else []
 
 
 def _telling(lines: Sequence[str], of: Sequence[int], words: str) -> list[int]:

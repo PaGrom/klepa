@@ -21,6 +21,7 @@ from ..aio import sleep_or_stop
 from ..db import transaction
 from ..events import EventLog
 from ..links.look import Look, look
+from ..links.price import Own
 from ..links.reader import Accept
 from ..recurrence import in_quiet_hours, place, quiet_end
 from .judge import question, wrong
@@ -173,7 +174,7 @@ class Watching:
         if found.kind == "ask":
             return await self._judge(row, found, page, known, digest)
         if found.kind == "so":
-            return self._first(row, found.place, page, known)
+            return self._first(row, found.place.lines, found.place.own, page, known)
         self._read(watch, place=found.place.kept(), seen=json.dumps(known), asks_at=None, next_at=self._next(watch))
         return found.kind
 
@@ -185,11 +186,14 @@ class Watching:
         return {one: today if one in there else day for one, day in known.items() if one in there or day >= since}
 
     # ---- is it so ----------------------------------------------------------------------------------------------------
-    def _first(self, row: sqlite3.Row, now: Place, page: Page, known: Mapping[str, str], *, data: bool = True) -> str:
-        """It is so, and must be so once more. The place stays the one it was until then."""
-        was, own = Place.read(str(row["place"])), now.own if data else None
+    def _first(
+        self, row: sqlite3.Row, lines: tuple[str, ...], own: Own | None, page: Page, known: Mapping[str, str]
+    ) -> str:
+        """It is so, and must be so once more. The place stays the one it was until then. `own`: of the page's data,
+        when Core says so by itself."""
+        was = Place.read(str(row["place"]))
         so = {
-            "lines": now.lines,
+            "lines": lines,
             "was": was.lines,
             "price": own.price if own is not None else None,
             "before": was.own.price if own is not None and was.own is not None else None,
@@ -259,9 +263,9 @@ class Watching:
         named = [asked.at[one - 1] for one in numbers]
         if state == "so":
             lines = tuple(page.lines[at] for at in named)
-            return self._first(row, Place(lines, frozenset(), None), page, known, data=False)
+            return self._first(row, lines, None, page, known)
         left = any(mark(page.lines[at]) not in known for at in found.new)
-        now = after(found, page, named, what).kept()
+        now = after(found, page, named, what, asked.at).kept()
         asks_at = waits if left else None
         self._read(watch, place=now, seen=json.dumps(known), asks_at=asks_at, next_at=self._next(watch))
         return "not yet"

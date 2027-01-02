@@ -80,8 +80,8 @@ class Stand:
         if isinstance(answer, str):
             return answer, ""
         state, *wanted = answer
-        numbered = dict(line.split(". ", 1)[::-1] for line in text.split("\n") if line.split(". ")[0].isdigit())
-        lines = [int(numbered[line]) for line in wanted]
+        numbered = [line.split(". ", 1)[1] for line in text.split("\n") if line.split(". ")[0].isdigit()]
+        lines = [numbered.index(line) + 1 for line in wanted]
         assert len(numbered) == count
         assert accept(state, lines) is None, accept(state, lines)
         return "ok", json.dumps([state, lines])
@@ -364,7 +364,7 @@ async def test_not_yet_without_a_line_keeps_what_still_stands(stand):
     assert Place.read((await stand.next(watch))["place"]).lines == ("249 €",)
     stand.pages[ADDRESS] = seen("Armchair Oslo", "Into the basket")
     place = Place.read((await stand.next(watch))["place"])
-    assert (place.lines, place.times) == (("249 €",), (0,))  # where it was, for whatever comes there
+    assert place.lines == ("249 €",)  # where it was, for whatever comes there
     await stand.next(watch)
     assert len(stand.asked) == 2
 
@@ -373,16 +373,18 @@ async def test_a_stock_that_turned_in_the_data_is_asked_for_once(stand):
     lamp = ("Lamp", "Sold out")
     watch = stand.add(lines=lamp, own=eur("20", False), chosen=(1,), what="stock", below=None)
     stand.pages[ADDRESS] = seen(*lamp, own=eur("20", True))
-    stand.answers = [("not_yet", "Sold out"), ("so",)]
-    await stand.next(watch)
-    await stand.next(watch)
-    assert len(stand.asked) == 1
-    stand.pages[ADDRESS] = seen(*lamp, own=eur("20", False))
-    stand.answers.insert(0, ("not_yet", "Sold out"))
-    await stand.next(watch)
-    stand.pages[ADDRESS] = seen(*lamp, own=eur("20", True))
-    while (row := await stand.next(watch))["so_at"] is None:  # the day has no third run
-        assert row["asks_at"] is not None
+    stand.answers = [("not_yet", "Sold out")]
+    for there in (True, True, False, True, False, True):  # by turns, and each was judged once
+        stand.pages[ADDRESS] = seen(*lamp, own=eur("20", there))
+        await stand.next(watch)
+    assert (len(stand.asked), stand.answers) == (1, [])
+
+
+async def test_a_stock_by_the_data_alone_must_stand_there_twice(stand):
+    lamp = ("Lamp", "Sold out")
+    watch = stand.add(lines=lamp, own=eur("20", False), chosen=(1,), what="stock", below=None)
+    stand.pages[ADDRESS], stand.answers = seen(*lamp, own=eur("20", True)), [("so",)]
+    assert (await stand.next(watch))["so_at"] is not None
     stand.pages[ADDRESS] = seen(*lamp, own=eur("20", False))  # sold out again, ten minutes later
     row = await stand.next(watch)
     assert (row["so_at"], row["tell"]) == (None, None)
@@ -417,6 +419,67 @@ async def test_a_run_that_failed_is_done_again_at_the_next_look(stand, ending):
     assert (row["runs"], row["so_at"], row["asks_at"]) == (1, None, stand.now)
     assert row["next_at"] > stand.now + 3600
     assert (await stand.next(watch))["so_at"] == stand.now
+
+
+# --- pages that are never the same: a look costs nothing once all of it was judged ---
+
+NOTES = ("Delivery 4,95 €", "Free delivery from 50 €", "Today: 5 € off with the app")
+DETAILS = tuple(f"Detail {n}" for n in range(12))
+ROW = (("Cushion", "19,99 €"), ("Rug", "24,99 €"), ("Vase", "19,99 €"), ("Lamp", "29,99 €"))
+SOME = (("Cushion", "Sold out"), ("Rug", "Into the basket"))
+
+
+@pytest.mark.parametrize(
+    ("page", "chosen", "what", "below", "data", "most"),
+    [
+        (lambda n: ("Chair", "Of oak", "249 €", NOTES[n % 3], "Into the basket"), 2, "price", 236.55, None, 2),
+        (lambda n: ("Chair", "Of oak", "249 €", NOTES[n % 3], "Into the basket"), 2, "price", 236.55, "249", 2),
+        (lambda n: ("Throw", "19,99 €", "Buy", *DETAILS, "Others", *ROW[n % 4], *ROW[(n + 1) % 4]), 1, "price", 18.99,
+         None, 0),
+        (lambda n: ("Throw", "19,99 €", "Buy", *DETAILS, "Others", *ROW[n % 4], *ROW[(n + 1) % 4]), 1, "price", 18.99,
+         "19.99", 0),
+        (lambda n: ("Throw", "Sold out", *DETAILS, "Others", *SOME[n % 2]), 1, "stock", None, None, 0),
+        (lambda n: ("Chair", "Of oak", "199 € with the club card", NOTES[n % 3], "Buy"), 2, "price", 200.5, None, 3),
+        (lambda n: ("Chair", "249 €", f"Order in {n % 24} h {n * 7 % 60} min", "Buy"), 1, "price", 236.55, None, 6),
+        (lambda n: ("Chair", "249 €", f"Order in {n % 24} h {n * 7 % 60} min", "Buy"), 1, "price", 236.55, "249", 6),
+        (lambda n: ("Lamp", "Sold out", f"{n * 13} people wait", "Buy"), 1, "stock", None, None, 3),
+        (lambda n: ("Festival", "The dates follow", f"{300 - n} days to go"), 1, "words", None, None, 3),
+        (lambda n: ("Chair", "199 € with the club card", f"{n * 13} people look", "Buy"), 1, "price", 200.5, None, 6),
+        (lambda n: ("Chair", ("Only today", "Much loved")[n % 2], "Into the basket"), 1, "stock", None, None, 3),
+    ],
+)  # fmt: skip
+async def test_a_row_that_turns_is_judged_a_few_times_and_then_no_more(stand, page, chosen, what, below, data, most):
+    own = eur(data) if data else None
+    watch = stand.add(lines=page(0), own=own, chosen=(chosen,), what=what, below=below)
+    stand.answers = [("not_yet",)] * 90
+    for number in range(1, 41):
+        stand.pages[ADDRESS] = seen(*page(number), own=own)
+        await stand.next(watch)
+    assert len(stand.asked) <= most
+
+
+async def test_her_own_button_and_anothers_turn_at_the_same_look(stand):
+    """As many lines say "sold out" as before."""
+    watch = stand.add(
+        lines=("Lamp Nora", "Sold out", *DETAILS, "Lamp Vera", "Buy"), chosen=(1,), what="stock", below=None
+    )
+    stand.pages[ADDRESS] = seen("Lamp Nora", "Buy", *DETAILS, "Lamp Vera", "Sold out")
+    stand.answers = [("so", "Buy")]
+    assert (await stand.next(watch))["so_at"] is not None
+
+
+@pytest.mark.parametrize("button", ["Sold out", "Tell me"])
+async def test_cheaper_and_the_button_far_below_says_something_that_stood_elsewhere(stand, button):
+    """Core says it alone only when nothing else on the page is another one; and the run is shown the button."""
+    page = ("Chair", "249 €", *DETAILS, "Buy", "Others", "Stool", button)
+    watch = stand.add(lines=page, own=eur("249", None), chosen=(1,))
+    now = ("Chair", "199 €", *DETAILS, button, "Others", "Stool", button)
+    stand.pages[ADDRESS], stand.answers = seen(*now, own=eur("199", None)), [("not_yet", "199 €")]
+    assert (await stand.next(watch))["so_at"] is None
+    assert stand.asked[0].count(f". {button}") == 2
+    for _ in range(4):
+        assert (await stand.next(watch))["so_at"] is None
+    assert len(stand.asked) == 1
 
 
 # --- the bounds ---

@@ -8,11 +8,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections import Counter
 from collections.abc import Iterable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
-from typing import Literal, NamedTuple
+from typing import Literal
 
 from ..links.price import Own
 from ..payments import written_numbers
@@ -21,6 +20,9 @@ What = Literal["price", "stock", "words"]
 Nothing = Literal["no price", "no stock"]  # why a page gives a watch nothing to hold on to
 NEAR = 5  # lines before and after a line of the place
 MOST_LINES = 3
+JUDGED = 50  # surroundings that are remembered
+TICKS = 3  # a line of the same words with so many other numbers, all judged, is a clock or a counter
+MOST_TICKS = 200
 _NUMBER = re.compile(r"\d(?:[\d.,'\u2019\u00a0\u202f ]*\d)?")
 _PERCENT = re.compile(r"[-+\u2212]?\s?\d+(?:[.,]\d+)?\s?%")
 
@@ -32,43 +34,78 @@ class Page:
 
 
 @dataclass(frozen=True)
-class Place:
-    """`lines`: what says how it stands, none when the page says nothing of it yet. `around`: the marks of the lines
-    beside them. `own`: the data's price, only when one of the lines gives it too; of a stock, the data's word alone.
-    `times`: how often each line stood on the page, 0 when it stands there no more and nothing else says it. `stood`:
-    the marks of what stood near, further than beside: no such line has come there since."""
+class Spot:
+    """A line that says how it stands, and by what it is found again where it stood: its neighbours, each by how many
+    lines after it (before it: below 0) and by its mark. Those are kept that stand on the page once, if any do."""
 
-    lines: tuple[str, ...] = field(repr=False)
-    around: frozenset[str] = field(repr=False)
-    own: Own | None
-    times: tuple[int, ...] = ()
+    line: str = field(repr=False)
+    beside: tuple[tuple[int, str], ...] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Place:
+    """`spots`: none when the page says nothing of it yet. `own`: the data's price, only when the line gives it too; of
+    a stock, the data's word alone. `near`: the marks of what stood near at the last look, further than beside; `stood`:
+    of all that ever did, which was judged or meant nothing. `judged`: the surroundings a run has said "not yet" of.
+    `ticks`: by a line's words without its numbers, how many such lines were judged. `rest`: the mark of the whole page
+    but for the place's own lines."""
+
+    spots: tuple[Spot, ...] = ()
+    own: Own | None = None
+    near: frozenset[str] = field(default=frozenset(), repr=False)
     stood: frozenset[str] = field(default=frozenset(), repr=False)
+    judged: tuple[str, ...] = field(default=(), repr=False)
+    ticks: tuple[tuple[str, int], ...] = field(default=(), repr=False)
+    rest: str = field(default="", repr=False)
+
+    @property
+    def lines(self) -> tuple[str, ...]:
+        return tuple(spot.line for spot in self.spots)
 
     def kept(self) -> str:
-        own = None if self.own is None else [self.own.price, self.own.currency, self.own.there]
-        kept = {"around": sorted(self.around), "stood": sorted(self.stood), "times": self.times, "own": own}
-        return json.dumps({"lines": self.lines, **kept}, ensure_ascii=False)
+        return json.dumps(
+            {
+                "spots": [[spot.line, spot.beside] for spot in self.spots],
+                "own": None if self.own is None else [self.own.price, self.own.currency, self.own.there],
+                "near": sorted(self.near),
+                "stood": sorted(self.stood),
+                "judged": self.judged,
+                "ticks": self.ticks,
+                "rest": self.rest,
+            },
+            ensure_ascii=False,
+        )
 
     @classmethod
     def read(cls, kept: str) -> Place:
         said = json.loads(kept)
-        own = None if said["own"] is None else Own(*said["own"])
-        near = frozenset(said["around"]), own, tuple(said["times"]), frozenset(said["stood"])
-        return cls(tuple(said["lines"]), *near)
+        return cls(
+            tuple(Spot(line, tuple((step, one) for step, one in beside)) for line, beside in said["spots"]),
+            None if said["own"] is None else Own(*said["own"]),
+            frozenset(said["near"]),
+            frozenset(said["stood"]),
+            tuple(said["judged"]),
+            tuple((form, times) for form, times in said["ticks"]),
+            said["rest"],
+        )
 
 
 @dataclass(frozen=True)
 class Found:
     """`moved`: nothing they wait for, but `place` is another one now. `ask`: `new` are the lines to judge, by their
     number on the page, those in the place first: the ones never seen before, and the ones that came there from
-    elsewhere. `beside`: the others that stand there now, none when nobody can say where it is."""
+    elsewhere. `stands`: the lines of the place that are there yet. `beside`: the others that stand there now, none when
+    nobody can say where it is. `digest`: of all that, so that the same is judged once."""
 
     kind: Literal["same", "moved", "so", "ask"]
     place: Place
     new: tuple[int, ...] = ()
     near: int = 0  # how many of them, the first ones, stand in the place
+    stands: tuple[int, ...] = ()
     beside: tuple[int, ...] = ()
     turned: bool = False  # the stock in the page's data is another one
+    digest: str = ""
+    below: float | None = None
 
 
 def mark(line: str) -> str:
@@ -98,76 +135,101 @@ def prices(line: str, about: float) -> set[str]:
 
 def place_of(page: Page, chosen: Sequence[int], what: What) -> Place | Nothing:
     """`chosen`: the lines that say how it stands now. A price or a stock that no line shows is not held on to, though
-    the page's data may have one."""
-    at = list(dict.fromkeys(chosen))[:MOST_LINES]
+    the page's data may have one. What stands around them now is known to be no news."""
+    at, own = list(dict.fromkeys(chosen))[:MOST_LINES], None
     if what == "stock":
         if not at:
             return "no stock"
-        there = None if page.own is None else page.own.there
-        return _place(page, at, None if there is None else Own("", "", there))
+        own = Own("", "", page.own.there) if page.own is not None and page.own.there is not None else None
     if what == "price":
         if not any(numbers(page.lines[one]) for one in at):
             return "no price"
         if page.own is not None and page.own.price:
-            for one in at:
-                if page.own.price in numbers(page.lines[one]):
-                    return _place(page, [one], page.own)
-    return _place(page, at, None)
+            giving = [one for one in at if page.own.price in numbers(page.lines[one])]
+            at, own = (giving[:1], page.own) if giving else (at, None)
+    return _judged(_place(page, at, own), page, None)
 
 
-def after(found: Found, page: Page, named: Sequence[int], what: What) -> Place:
+def after(found: Found, page: Page, named: Sequence[int], what: What, shown: Sequence[int] | None = None) -> Place:
     """The place once a run has said "not yet": the lines it named, else those that stand there yet. When nothing says
     it any more, the place is where it was, and whatever comes there asks."""
-    place = found.place
     marked = [mark(line) for line in page.lines]
-    stands = [marked.index(one) for one in map(mark, place.lines) if one in marked]
-    for chosen in (named, stands):
-        if chosen and isinstance(now := place_of(page, chosen, what), Place):
-            return now
     there = frozenset(marked[at] for at in (*found.new[: found.near], *found.beside))
-    return replace(place, times=(0,) * len(place.lines), stood=place.stood | there)
+    ticks = dict(found.place.ticks)
+    forms = [_form(page.lines[at], found.below) for at in found.new]
+    for at, form in zip(found.new, forms, strict=True):  # a clock is one line at each look, a programme is many
+        if form is not None and forms.count(form) == 1 and (shown is None or at in shown):
+            ticks[form] = ticks.pop(form, 0) + 1
+    was = replace(
+        found.place,
+        stood=found.place.stood | there,
+        judged=(*found.place.judged, found.digest)[-JUDGED:],
+        ticks=tuple(ticks.items())[-MOST_TICKS:],
+    )
+    for chosen in (named, found.stands):
+        if chosen and isinstance(now := place_of(page, chosen, what), Place):
+            kept = [one for one in chosen if page.lines[one] in now.lines]
+            return _judged(_place(page, kept, now.own, was, found.below), page, found.below)
+    return _judged(was, page, found.below)
+
+
+def _judged(place: Place, page: Page, below: float | None) -> Place:
+    """The place, and what stands around it now is known to be no news."""
+    marked = [mark(line) for line in page.lines]
+    region = _region(place, marked, [spot_at(one, marked) for one in place.spots])
+    digest = _digest(page, _told(place, page, below), region)
+    return replace(place, judged=(*place.judged, digest)[-JUDGED:])
 
 
 def compare(what: What, place: Place, seen: AbstractSet[str], page: Page, below: float | None) -> Found:
     """`seen`: the marks of the lines that were judged before. `below`: a price under this is what they wait for."""
     marked = [mark(line) for line in page.lines]
-    count = Counter(marked)
-    wanted = [mark(line) for line in place.lines]
-    stands = [at for at, one in enumerate(marked) if one in wanted]
-    lost = any(count[one] < times for one, times in zip(wanted, place.times, strict=False))
-    region = _region(place, marked, stands, lost)
-    unseen = [at for at, one in enumerate(marked) if one not in seen]
-    # a low price was there already and did not count, or nothing says how it stands: then all that changes there may
-    open_ = what != "words" and bool(place.lines) and (not stands or _low(what, place, below))
+    own_marks = {mark(line) for line in place.lines}
+    place = replace(place, stood=place.stood & seen)  # of a line never seen it says nothing
+    spots = [spot_at(spot, marked) for spot in place.spots]
+    stands = tuple(at for at in spots if at is not None)
+    lost = None in spots
+    region = _region(place, marked, spots)
+    there = sorted(region or ())
+    told = _told(place, page, below)
+    unseen = [at for at, one in enumerate(marked) if one not in seen and told[at] == one]
+    low = _low(what, place, below)
     came = [
         at
-        for at in sorted(region or ())
-        if marked[at] not in place.around | place.stood | {*wanted}
+        for at in there
+        if marked[at] not in place.stood | own_marks
         and marked[at] in seen
-        and (open_ or lost or (what == "price" and sums(page.lines[at])))
+        and told[at] == marked[at]
+        and (lost or low or (what == "price" and sums(page.lines[at])))
     ]
     near = sorted([*came, *(at for at in unseen if region is None or at in region)])
-    new = (*near, *(at for at in unseen if at not in near))
-    beside = tuple(at for at in sorted(region or ()) if at not in near and at not in stands)
-    turned = (
-        what != "words"
-        and place.own is not None
-        and page.own is not None
-        and page.own.there is not None
-        and place.own.there is not None
-        and page.own.there != place.own.there
+    data = page.own is not None and place.own is not None
+    turned = data and None not in (page.own.there, place.own.there) and page.own.there != place.own.there  # type: ignore[union-attr]
+    asks = Found(
+        "ask",
+        place,
+        (*near, *(at for at in unseen if at not in near)),
+        len(near),
+        stands,
+        tuple(at for at in there if at not in near and at not in stands),
+        turned and what != "words",
+        _digest(page, told, region),
+        below,
     )
-    asks = Found("ask", place, new, len(near), beside, turned)
-    went = open_ and bool(stands) and not place.around <= count.keys()
+    judged = asks.digest in place.judged
+    # a low price was there already and did not count: then whatever changes around it may be what was missing
+    stirred = low and not judged
     if what == "price" and place.own is not None and region is not None:
-        held = Held(place, place.own, below)
-        if (found := _by_data(held, page, stands, near, beside, asks)) is not None and not (
-            went and found.kind == "same"
-        ):
+        found = _by_data(place, place.own, page, marked, asks, below)
+        if found is not None and not (stirred and found.kind == "same"):
             return found
-    if lost or near or went or (what == "stock" and turned) or (what == "words" and new):
+    if near or (what == "words" and unseen):
         return asks
-    return Found("same", _place(page, stands, place.own) if stands else place)
+    if (lost or stirred or (what == "stock" and turned)) and not judged:
+        return asks
+    if lost or not stands:
+        return Found("same", place)
+    return Found("same", _place(page, stands, place.own, place, below))
 
 
 def _low(what: What, place: Place, below: float | None) -> bool:
@@ -177,44 +239,39 @@ def _low(what: What, place: Place, below: float | None) -> bool:
     return any(float(number) < below for line in place.lines for number in prices(line, below))
 
 
-class Held(NamedTuple):
-    place: Place
-    own: Own
-    below: float | None
-
-    def cheap(self, own: Own) -> bool:
-        return self.below is not None and float(own.price) < self.below
-
-
 def _by_data(
-    held: Held, page: Page, stands: Sequence[int], near: Sequence[int], beside: Sequence[int], asks: Found
+    place: Place, held: Own, page: Page, marked: Sequence[str], asks: Found, below: float | None
 ) -> Found | None:
-    """Of a page whose own price a line gave at the last look; None when the two do not agree now, or Core cannot tell.
-    It says "so" alone only when the number in that line is another one and nothing else is, on the whole page."""
-    own, place = page.own, held.place
-    if own is None or not own.price or own.currency != held.own.currency:
+    """Of a page whose own price the line gave at the last look; None when the two do not agree now, or Core cannot
+    tell. It says "so" alone only when the number in that line is another one and nothing else is, on the whole page."""
+
+    def cheap(own: Own) -> bool:
+        return below is not None and float(own.price) < below
+
+    own, near = page.own, asks.new[: asks.near]
+    if own is None or not own.price or own.currency != held.currency:
         return None
     if any(prices(page.lines[at], float(own.price)) - {own.price} for at in near):
         return None
-    there_again = held.own.there is False and own.there is not False and held.cheap(own)
-    if stands:
-        if own.price != held.own.price:
+    there_again = held.there is False and own.there is not False and cheap(own)
+    if asks.stands:
+        if own.price != held.price:
             return None
-        now = _place(page, stands, own)
-        if there_again or (held.cheap(own) and near):
+        if there_again or (cheap(own) and near):
             return asks
-        return Found("same" if now.lines == place.lines and own == held.own else "moved", now)
-    giving = [at for at in near if own.price in numbers(page.lines[at])]
+        now = _place(page, asks.stands, own, place, below)
+        return Found("same", now) if own == held else Found("moved", _judged(now, page, below))
+    came = [at for at in (*near, *asks.beside) if marked[at] not in place.near]
+    giving = [at for at in came if own.price in numbers(page.lines[at])]
     as_before = {_but_numbers(line) for line in place.lines}
     if not giving or any(
         numbers(page.lines[at]) != {own.price} or _but_numbers(page.lines[at]) not in as_before for at in giving
     ):
         return None
-    now = _place(page, giving[:1], own)
-    if not held.cheap(own) or own.there is False:
-        return Found("moved", now)
-    alone = len(marks(page.lines[at] for at in asks.new)) == 1 and place.around <= marks(page.lines)
-    if there_again or held.cheap(held.own) or not alone:
+    now = _place(page, giving[:1], own, place, below)
+    if not cheap(own) or own.there is False:
+        return Found("moved", _judged(now, page, below))
+    if there_again or cheap(held) or now.rest != place.rest:
         return asks
     return Found("so", now)
 
@@ -225,25 +282,76 @@ def _but_numbers(line: str) -> str:
     return "".join(char for char in line if not char.isspace() and char not in "()[]")
 
 
-def _region(place: Place, marked: Sequence[str], stands: Sequence[int], lost: bool) -> set[int] | None:
-    """The numbers of the lines in the place: beside its lines that stand, and when one went, beside the lines that
-    stood around. None: nothing says where it is. A line that stands there twice says nothing."""
-    found = {at + step for at in stands for step in range(-NEAR, NEAR + 1)}
-    if lost or not stands:
-        known = [at for at, one in enumerate(marked) if one in place.around and marked.count(one) == 1]
-        found |= {at + step for at in known for step in range(-NEAR, NEAR + 1)}
+def spot_at(spot: Spot, marked: Sequence[str]) -> int | None:
+    """Where the line stands now, if it does where it stood: with half of its neighbours, each on its side of it and not
+    far, for a line may have come between, and none on the other side. The same words may stand under another thing."""
+    own = mark(spot.line)
+    stands = {at: _beside_it(spot, marked, at) for at, one in enumerate(marked) if one == own}
+    best = max(stands, key=lambda at: stands[at], default=None)
+    return best if best is not None and stands[best] >= 0 and 2 * stands[best] >= len(spot.beside) else None
+
+
+def _beside_it(spot: Spot, marked: Sequence[str], at: int) -> int:
+    """How many of its neighbours are where they were; below 0 when one is on the other side of it now."""
+    before, behind = set(marked[max(0, at - 2 * NEAR) : at]), set(marked[at + 1 : at + 1 + 2 * NEAR])
+    sides = [(before, behind) if step < 0 else (behind, before) for step, _ in spot.beside]
+    if any(one in other and one not in own for (own, other), (_, one) in zip(sides, spot.beside, strict=True)):
+        return -1
+    return sum(one in own for (own, _), (_, one) in zip(sides, spot.beside, strict=True))
+
+
+def _region(place: Place, marked: Sequence[str], spots: Sequence[int | None]) -> set[int] | None:
+    """The numbers of the lines in the place: around its lines that stand, and where one went, around where each of its
+    neighbours says it was. None: nobody says where."""
+    places = {at for at in spots if at is not None}
+    for spot, stands in zip(place.spots, spots, strict=True):
+        if stands is None:
+            places |= {marked.index(one) - step for step, one in spot.beside if marked.count(one) == 1}
+    found = {at + step for at in places for step in range(-NEAR, NEAR + 1)}
     return {at for at in found if 0 <= at < len(marked)} or None
 
 
-def _place(page: Page, at: Sequence[int], own: Own | None) -> Place:
-    """A line that stands there often has as many places: nobody knows which of them is the thing's."""
-    lines = tuple(dict.fromkeys(page.lines[one] for one in at))[:MOST_LINES]
+def _form(line: str, below: float | None) -> str | None:
+    """A line's words without its numbers, for a clock and a counter. Apart when it gives a price they would wait for.
+    None: it has no number, or hardly a word."""
+    words = _but_numbers(line)
+    if _NUMBER.search(line) is None or sum(char.isalpha() for char in words) < 4:
+        return None
+    cheap = below is not None and any(float(number) < below for number in prices(line, below))
+    return mark(words + (" cheap" if cheap else ""))
+
+
+def _told(place: Place, page: Page, below: float | None) -> list[str]:
+    """The marks of the page's lines; of one that ticks, and is none of the place's own, without its numbers."""
+    ticking = {form for form, times in place.ticks if times >= TICKS} - {_form(line, below) for line in place.lines}
+    if below is not None:  # the line that gives the price, with a lower one
+        ticking -= {mark(_but_numbers(line) + " cheap") for line in place.lines}
+    return [form if (form := _form(line, below)) in ticking and form else mark(line) for line in page.lines]
+
+
+def _digest(page: Page, told: Sequence[str], region: set[int] | None) -> str:
+    data = "" if page.own is None else f"{page.own.price} {page.own.currency} {page.own.there}"
+    return mark(" ".join([data, *(told[at] for at in sorted(region or range(len(told))))]))
+
+
+def _place(
+    page: Page, at: Sequence[int], own: Own | None, was: Place | None = None, below: float | None = None
+) -> Place:
     marked = [mark(line) for line in page.lines]
-    own_marks = marks(lines)
-    at = [one for one, its in enumerate(marked) if its in own_marks]
+    firsts = list({marked[one]: one for one in reversed(at)}.values())[::-1][:MOST_LINES]
+    own_marks = {marked[one] for one in firsts}
 
-    def near(steps: int) -> frozenset[str]:
-        there = {one for each in at for one in range(max(0, each - steps), min(len(marked), each + steps + 1))}
-        return frozenset(marked[one] for one in there) - own_marks
+    def around(one: int, steps: int) -> list[tuple[int, str]]:
+        numbers = range(max(0, one - steps), min(len(marked), one + steps + 1))
+        return [(number - one, marked[number]) for number in numbers if marked[number] not in own_marks]
 
-    return Place(lines, near(NEAR), own, tuple(marked.count(mark(line)) for line in lines), near(2 * NEAR))
+    spots = []
+    for one in firsts:
+        beside = around(one, NEAR)
+        once = [each for each in beside if marked.count(each[1]) == 1]
+        spots.append(Spot(page.lines[one], tuple(once or beside)))
+    near = frozenset(each for one in firsts for _, each in around(one, 2 * NEAR))
+    stood, judged, ticks = (was.stood, was.judged, was.ticks) if was is not None else (frozenset[str](), (), ())
+    place = Place(tuple(spots), own, near, near | stood, judged, ticks)
+    told = _told(place, page, below)
+    return replace(place, rest=mark(" ".join(told[one] for one, its in enumerate(marked) if its not in own_marks)))

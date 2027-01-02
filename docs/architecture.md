@@ -4188,7 +4188,12 @@ flowchart TD
 ```
 
 - **When.** Four looks a day, spread over the hours outside the quiet ones (9, 13, 17 and 21 o'clock where these are from 23 to 8), each watch up to 45 minutes later by its number. One missed while the Mac slept is made up for once. The pages are opened one after the other. These looks have no row in `link_look`, so they use up none of a person's own.
-- **The place, not the page.** A page always changes somewhere. Kept are up to three lines that said how it stood, how often each stood on the page, the marks (short hashes) of the lines around them, and the marks of the lines that were judged. For a price or a stock Core asks when a line of the place is gone or stands there less often, when a line never seen stands beside it, when a price that stood elsewhere comes there, or when the stock in the page's data turned; for words also when a line never seen stands anywhere. Where a low price stood already and did not count ("with the club card", "sold out"), anything that changes around it asks. When a run finds that nothing says it any more, the place is kept where it was, and whatever comes there asks.
+- **The place, not the page.** A page always changes somewhere. Kept are up to three lines that said how it stood, each with the marks (short hashes) of the lines beside it, by which it is found again: the same words under another thing are not it. A line stands where it stood while half of its neighbours are near, each on its own side. Kept too are the marks of what stood in the place, of the lines that were judged, and of the surroundings a run said "not yet" of. Then
+  - for a price or a stock Core asks when a line of the place is gone, when a line never seen stands beside it, when a price that never stood in the place comes there, or when the stock in the page's data turned; for words also when a line never seen stands anywhere;
+  - where a low price stood already and did not count ("with the club card", "sold out"), anything that changes around it asks;
+  - the same surroundings are judged once, so a row of offers that turns costs a few runs and then none;
+  - a clock or a counter ("order within 3 h", "42 people look at this") is no news once three numbers of it were judged, but for a price they would wait for; the place's own line is never taken for one, nor are many such lines on one page;
+  - when a run finds that nothing says it any more, the place is kept where it was, and whatever comes there asks.
 - **The data against the text.** The price a page gives for programs may be old, so Core never says "cheaper" from it alone. It says so without the model only when the price was too high before, the line of it now has the data's price in place of the old number, and nothing else on the page is new, neither there nor further down:
 
 | The page's data | Its text | What happens |
@@ -4196,13 +4201,13 @@ flowchart TD
 | 199 | still 249 | nothing: the lines are as they were |
 | still 249 | 199 | a run judges the line |
 | 199 | the same line with 199 in it, and nothing else new on the page | Core says it by itself |
-| 199 | "199 instead of 249", "from 199", "199 with the club card", or "Sold out" anywhere | a run judges the lines |
+| 199 | "199 instead of 249", "from 199", "199 with the club card", or any other change on the page, as "Sold out" far below | a run judges the lines |
 | in stock again, at a price that is low enough | whatever it says | a run judges it, with the lines around the price |
 
 - **The stock** is never said by Core alone. A price or a stock that no line of the page shows cannot be watched: `place_of` gives that as a reason of its own.
-- **The run that judges** is one of the page reader's lane, with a tool of its own, `klepa__judge_lines {state, lines}`. It gets the person's sentence, the lines of before, up to 6,000 characters of new ones, those beside the place first, and up to 3,000 of what else stands there now, seen before or not. For a price Core looks itself whether a line it names gives a price below the one agreed. A line counts as seen only when a run that answered was shown it, so what had no room comes with the next one.
+- **The run that judges** is one of the page reader's lane, with a tool of its own, `klepa__judge_lines {state, lines}`. It gets the person's sentence, the lines of before, up to 6,000 characters of new ones, those beside the place first, and up to 3,000 of what else stands there now and on from there, seen before or not. For a price Core looks itself whether a line it names gives a price below the one agreed. A line counts as seen only when a run that answered was shown it, so what had no room comes with the next one.
 - **A person goes first.** A judging run starts only when no page of a person's turn waits, and is let go at once when one comes, also when it has answered and only its end is waited for. One that had not answered is done again ten minutes later and not counted. One that failed counts.
-- **Bounds:** two runs a day for a watch, six for a person, and the watch that has waited longest for one goes first. A page that turned out to be a wall or something else is not judged again while its lines are the same, and does not count as read: with a line that is another one each time it is a wall all the same.
+- **Bounds:** two runs a day for a watch, six for a person, and the watch that has waited longest for one goes first. A page that turned out to be a wall or something else is not judged again while its lines are the same, and does not count as read: with a line that is another one each time it is a wall all the same, and costs a run at each look, two a day and after three days one.
 - **Looks while there was no internet** do not count as failed.
 
 ```mermaid

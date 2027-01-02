@@ -3,7 +3,7 @@
 import pytest
 
 from klepa_core.links.price import Own
-from klepa_core.watch.judge import SHOWN, question, wrong
+from klepa_core.watch.judge import AROUND, SHOWN, question, wrong
 from klepa_core.watch.place import Page, compare, marks, place_of
 
 CHAIR = ["Armchair Oslo", "249 €", "Into the basket"]
@@ -85,11 +85,10 @@ def test_of_a_page_built_anew_what_counts_comes_first():
     noise = [f"Some words of no use to anybody here, number {n}, and on they go" for n in range(300)]
     now = ["Festival", *noise, "12 June 2027", "Tickets 30 €", "The festival opens"]
     said = asked(before, now, what="words", below=None, words="when are the dates of the festival known?")
-    assert len(said.text) < SHOWN + 500
+    assert len(said.text) < SHOWN + AROUND + 500
     for line in ("12 June 2027", "Tickets 30 €", "The festival opens"):
         assert line in said.text
-    assert list(said.at[:-1]) == sorted(said.at[:-1])  # in the page's order
-    assert said.at[-1] == 0  # what stands around it
+    assert 0 in said.at  # what stands around it
     assert len(said.at) < len(now) - 1
     shown = [line.partition(". ")[2] for line in said.text.split("\n") if line[:1].isdigit()]
     assert [now[at] for at in said.at] == shown
