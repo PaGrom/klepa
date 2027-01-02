@@ -1,6 +1,7 @@
 """#638: what a look of one person may read, how it is shown, and what of it marks the look."""
 
 import json
+import re
 
 import pytest
 
@@ -57,6 +58,13 @@ async def test_without_modules_or_search_only_the_familys_own_things_are_left(lo
     assert looking.told.tools == [*OWN, *ENDS]
     assert looking.told.instruction == look_instruction("English")
     assert "no modules" in await looking.refused("module", tool="demo_look", args="{}")
+
+
+def test_a_search_that_shows_no_forecast_is_not_the_end_of_it():
+    """A search brings the titles of ten-day pages and the average of a month. One look at them, and a trip in snow was
+    left (#1307)."""
+    outside = look_instruction("English").partition("Asking outside")[2].partition("\n\n")[0]
+    assert {"trip", "forecast", "once"} <= set(re.findall(r"\w+", outside))
 
 
 @pytest.mark.parametrize("out", ["demo", "web_search"])
