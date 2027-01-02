@@ -191,6 +191,24 @@ async def test_an_answer_that_is_no_list_of_results_proves_nothing(museum):
     assert await refused(museum, **{"from": "museum.example"})
 
 
+def traces(home):
+    rows = home.conn.execute("SELECT data FROM event_log WHERE kind = 'look_found' ORDER BY id")
+    return [json.loads(row[0]) for row in rows]
+
+
+async def test_how_much_a_search_brought_is_noted_and_no_word_of_it(museum):
+    """The answer itself is kept nowhere, so a silence after it could not be explained (#1307)."""
+    two = json.dumps({"results": [{"url": "https://a.example", "title": "Hours"}, {"url": "https://b.example"}]})
+    for text in (two, json.dumps({"results": []}), "no list at all"):
+        await search(museum, text)
+    number = museum.conn.execute("SELECT MAX(id) FROM round").fetchone()[0]
+    assert traces(museum) == [
+        {"look": number, "results": 2, "chars": len(two)},
+        {"look": number, "results": 0, "chars": 15},
+        {"look": number, "results": 0, "chars": 14},
+    ]
+
+
 async def test_a_letter_does_not_answer_for_what_a_site_says(boat):
     boat.steps.found(boat.message, boat.run, PAGE)
     text = "The boat of 14 January is off. On 2 January the museum opens at 12:30."
