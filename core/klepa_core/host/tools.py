@@ -289,7 +289,7 @@ class Tool:
         schema = {
             "type": "object",
             "properties": self.properties,
-            "required": list(self.required),
+            **({"required": list(self.required)} if self.required else {}),  # an empty one says nothing, in each prompt
             "additionalProperties": False,
         }
         return {"name": self.name, "description": self.description, "inputSchema": schema}

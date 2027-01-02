@@ -3641,10 +3641,7 @@ PLAN_TOOL = Tool(
         "night": {"type": "boolean"},
         "remind": {"type": "array", "items": REMIND_ENTRY},
         "nudge": {"type": "boolean", "description": "A bill: 2 days before, each morning till paid"},
-        "payer": {
-            "type": "string",
-            "description": "me: they say that they pay this bill, not another member; none: they take that back",
-        },
+        "payer": {"type": "string", "description": "me: they pay this bill, not another member; none: no more"},
         "in_summary": {"type": "boolean", "description": "false only when they ask"},
         "summaries_of": {"type": "string", "description": "me (default), a member, all"},
         "period": {
