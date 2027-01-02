@@ -5612,7 +5612,7 @@ flowchart LR
 Code: `klepa_core/nudges.py` (`Nudges`: queue, the turn's message and write, send, the ✅, the loop), the nudge turn in `klepa_core/host/reader.py`, `write_nudge` in `klepa_core/host/tools.py`, `bill_person` in `klepa_core/matters.py`; design `2026-12-21-klepa-bills-and-summaries-design.md` (R3.1, R3.4, R4.4, R4.5, the owner's choices of 2026-12-21). Bills PR 2b, schema 49 (`bill_nudge`, `bill_nudge_line`).
 
 - **Whose bill.** A nudged bill reminds one person (`matters.bill_person`): a household bill (shared) the owner, or the member who took it over; a personal one its member. Its notices go to the same person, and so does its payment question, but for a receipt that is private to another (#1311).
-- **Taken over** (#1250; `matters.take_over`). Whoever says "I pay this" has the bill: `plan` takes `payer: me`, and `item.payer` (schema 75; empty: by the rule above) keeps the member. Everybody says it for themself alone. Nobody puts a bill on another, and Klepa says who has to say it. The owner gets one back by saying that they pay it. A filing says nothing of it, and neither can the turn that read a letter or a page. It is of a shared bill with a morning line; of anything else it is asked whom its reminders are for. In the same transaction:
+- **Taken over** (#1250; `matters.take_over`). Whoever says "I pay this" has the bill: `plan` takes `payer: me`, and `item.payer` (schema 75; empty: by the rule above) keeps the member. Everybody says it for themself alone. Nobody puts a bill on another, and Klepa says who has to say it. Nor is it noted of them: the model writes "she pays it" in the same step in which the bill is refused her, before it has read why, so a fact of that turn that names both the member and the bill gets the same refusal (`ToolBox.noted_as_payer`). What else the message said is kept. The owner gets one back by saying that they pay it. A filing says nothing of it, and neither can the turn that read a letter or a page. It is of a shared bill with a morning line; of anything else it is asked whom its reminders are for. In the same transaction:
   - who paid it until now is told once, after the quiet hours ("… pays this from now on"), for their mornings end: else both might pay, or neither. They are not asked, for a word takes it back; a line that still waits is withdrawn when it is no longer true;
   - the morning line goes to the new payer from the next morning on, and one that waits to go to the other leaves the bill out. The button of one that went still closes its periods: who paid until now may have paid this one;
   - the new payer's [summaries](#month-and-week-summaries) tell it, whatever another said of those (their own word about themself stays), the others' say that they do this, and the word about the others' summaries is theirs from now on (`on_whom`).
@@ -5629,7 +5629,7 @@ Code: `klepa_core/nudges.py` (`Nudges`: queue, the turn's message and write, sen
 ```mermaid
 flowchart TD
     S["“I pay the internet”"] --> W{"about whom?"}
-    W -->|"another member"| R["nothing changed:<br/>only they can say it"]
+    W -->|"another member"| R["nothing changed, nothing noted:<br/>only they can say it"]
     W -->|"themself"| B{"a shared bill with<br/>a morning line?"}
     B -->|no| A["refused: whom its<br/>reminders are for"]
     B -->|yes| H{"theirs already?"}

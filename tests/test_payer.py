@@ -78,6 +78,62 @@ def test_nobody_puts_it_on_another(box, chat, name):  # noqa: F811
     assert box[0].conn.execute("SELECT text FROM item").fetchone()[0] == "Internet"
 
 
+def refused_and_noted(box, *facts, item="i1", words="Member pays the internet now, not me"):  # noqa: F811
+    """The model asks for the bill to be another's and notes it in one step, so it cannot have read the refusal."""
+    from test_memory_tools import call, turn
+
+    run = f"notes-{next(RUNS)}"
+    turn(box, OWNER, run, words, 500 + next(RUNS))
+    with pytest.raises(ToolRefused, match="only Member can"):
+        call(box, "plan", {"id": item, "payer": "Member"}, run)
+    return [lambda fact=fact: call(box, "remember", fact, run) for fact in facts]
+
+
+NOTED = {"statement": "Member pays the internet bill now", "quote": "Member pays the internet now", "about": "internet"}
+
+
+def noted(box):  # noqa: F811
+    return [row[0] for row in box[0].conn.execute("SELECT statement FROM fact ORDER BY rowid")]
+
+
+@pytest.mark.parametrize("more", [{}, {"private": True}, {"for_everyone": True}])
+def test_nor_is_it_noted_of_them_in_the_same_turn(box, more):  # noqa: F811
+    """Played on the real model: the bill stayed the owner's, and she "remembered" that the other pays it."""
+    internet(box[0].conn)
+    [note] = refused_and_noted(box, NOTED | more)
+    with pytest.raises(ToolRefused, match=r"only Member can .* do not say or note that Member pays it"):
+        note()
+    assert noted(box) == []
+
+
+def test_what_else_they_said_is_noted(box):  # noqa: F811
+    internet(box[0].conn)
+    size = {"statement": "Member's shoe size is 38", "quote": "Member's shoe size is 38"}
+    mine = {"statement": "Owner pays the internet until spring", "quote": "I pay the internet until spring"}
+    room = {"statement": "Member's room in the flat is blue", "quote": "Member's room in the flat is blue"}
+    words = ". ".join(["Member pays the internet now", *(fact["quote"] for fact in (size, mine, room))])
+    for note in refused_and_noted(box, size, mine, room, words=words):
+        assert note()["status"] == "remembered"
+    assert noted(box) == [size["statement"], mine["statement"], room["statement"]]
+
+
+def test_a_later_turn_may_note_it(box):  # noqa: F811
+    from test_memory_tools import call, turn
+
+    internet(box[0].conn)
+    refused_and_noted(box)
+    says(box, MEMBER, "I pay the internet", **PAID_BY_ME)
+    turn(box, MEMBER, "later", "Member pays the internet now", 900)
+    assert call(box, "remember", NOTED, "later")["status"] == "remembered"
+
+
+def test_a_bill_they_may_not_see_is_not_told_by_a_refused_note(box):  # noqa: F811
+    """The note is taken as if there were no such bill: a refusal would tell of it."""
+    internet(box[0].conn, space="personal:member", creator="member", matter=False)
+    [note] = refused_and_noted(box, NOTED)
+    assert note()["status"] == "remembered"
+
+
 @pytest.mark.parametrize("nudge", [0, 1])
 def test_only_a_bill_has_one(box, nudge):  # noqa: F811
     internet(box[0].conn, nudge=0)

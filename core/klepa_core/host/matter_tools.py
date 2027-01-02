@@ -61,7 +61,7 @@ from ..week import taken_off
 from . import family_list, one_space, out_of_sight, tools
 from .messages import session_start
 from .served import AWAITED, EXPECTED, clean
-from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, record_to_build_on
+from .tools import REPEAT_SCHEMA, Caller, NotPayer, Tool, ToolBox, ToolRefused, record_to_build_on
 from .turns import JOB_PREFIX
 
 KINDS = {"m": "a matter", "i": "an item", "p": "a period"}
@@ -699,8 +699,20 @@ def _pays_themself(box: ToolBox, caller: Caller, params: dict[str, Any]) -> None
     except ToolRefused as exc:
         raise ToolRefused(str(exc).replace(FOR_WHOM, "payer is me: ")) from None
     if meant != [caller.person_id]:
-        others = [who for who in meant if who != caller.person_id]
-        raise ToolRefused(ONLY_THEY_TAKE_IT.format(who=", ".join(_reminders(box).names(others))))
+        names = _reminders(box).names([who for who in meant if who != caller.person_id])
+        why = ONLY_THEY_TAKE_IT.format(who=", ".join(names))
+        box.not_payer(caller, NotPayer(names, _called_so(box, caller, params), why))
+        raise ToolRefused(why)
+
+
+def _called_so(box: ToolBox, caller: Caller, params: dict[str, Any]) -> list[str]:
+    """What the bill is called, as far as this person may see it: a refusal tells of no other. Not its thing, for much
+    else is said of a flat than who pays its internet."""
+    said = [str(params["text"])] if "text" in params else []
+    try:
+        return [*said, str(_item_row(box, caller, params["id"])["text"])] if "id" in params else said
+    except ToolRefused:
+        return said
 
 
 def _take_over(box: ToolBox, caller: Caller, item: int, params: dict[str, Any]) -> str:
