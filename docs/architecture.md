@@ -1416,6 +1416,38 @@ flowchart TD
     U -->|"nothing worth it"| P
     U -->|written| M["one message: the plain sentence<br/>and Klepa's words; the version is marked"]
 ```
+- **"What is new?" at any time (#1267).** Code: `newsdesk.py`, the entry `NEWS` in `modules/builtin.py`. Every person's
+  prompt has the line `klepa_news(days: number): What is new in Klepa. A month is 30.` among the modules, and the model calls it through
+  `klepa__module` when somebody asks about Klepa herself. Core reads the changelog that came with it and answers with
+  the lines of that many days back (1 to 366), by the day a version came out and not the day it was installed here,
+  newest first and repairs last in a version. Two thirds of the lines are repairs, and a month has over a hundred: so all
+  that is new is given, up to 100 lines and 12,000 characters, repairs only while there are fewer than 40 in all, and how many are left out. A
+  version that is not installed is no part of it. With nothing in those days it gives the newest version that has something for this person. How to tell them
+  (two to four that matter to this person, the next few when they ask for the rest) stands in the answer, so it costs no
+  prompt anything; before the lines and once more after them, for after them alone the model told of twenty at once.
+  - Each person gets what is for them (`newsdesk.has`): what a line needs must be on for this very person, while the news
+    after an upgrade ask whether anybody here has it. A member never hears of something that is off for them, nor that
+    somebody else has it. The owner also gets the lines with `owner or ...`.
+  - A line that needs something says whether they have it now, for "off until you turn it on" was true on the day it was
+    written: "on for them", or to the owner "off for them" and which card of `modules_card` is for it. Reactions have none.
+  - The owner hears of a newer version whose offer still waits for a press in the service chat (`ServiceBot.offer_waits`).
+  - Buttons and modules stand in the lines by the names of the chat, as above. When the changelog cannot be read
+    (`news_unread`), she says that she cannot tell now.
+
+```mermaid
+flowchart TD
+    A["somebody asks what is new:<br/>klepa_news, days back"] --> B{"can the shipped<br/>changelog be read?"}
+    B -->|no| N["she cannot tell now"]
+    B -->|yes| V["the lines of versions<br/>up to the installed one"]
+    V --> W{"has this person<br/>what the line needs?"}
+    W -->|"no, and it is not for the owner"| X[left out]
+    W -->|"no, but it is for the owner"| O["off for them, and the card for it"]
+    W -->|"yes, or it needs nothing"| T[told]
+    O --> D{"any in those days?"}
+    T --> D
+    D -->|yes| L["what is new, and repairs<br/>while there is room"]
+    D -->|no| F["the newest version<br/>with something for them"]
+```
 - **Pruning.** Only the old and the new venv are kept, and the last two copies aside. In the unnamed install's root,
   `PROGRAMS_HOME`, nothing but `venv` and `venv-<d>.<d>.<d>` is touched. Instance names have no dots, so an
   instance's folder never matches. A failure here is only logged: the owner was told the upgrade is done.
@@ -4084,7 +4116,7 @@ flowchart TD
 - **A page's words are somebody else's.** They come last, under the same heading as a module's answer, and count into the turn's share of outside text. What they may not do is what a letter may not ([Modules](#modules)): in the rest of that turn nothing is closed, removed, silenced or forgotten, and what is saved stays; a reminder for another member waits for a press. The order of the calls decides, not the turn: what ran before the text came was asked for by the person alone, so the model is told to do the rest first, or in the same step. A look that brought no text bars nothing. `module_call` keeps the look with its bytes and the link's number.
 - **What a page may still bring about,** as a letter may, if the model does what it says: an entry on the person's own list; an item of theirs moved to a far day (#1054); and a web search or a module's `query` in the rest of that turn. The rules of a search stop names, addresses and long numbers, not the meaning of plain words, so words of the family's or of the page may leave in one. The question about a page goes to its reader alone, never to the site.
 - **When the turn is cut.** If the gateway is started anew, the turn runs again and looks again: nothing of the page was kept. If Core alone is, the call fails, and the answer comes without the look.
-- **The numbers** follow the message as it was sent: a photo's caption and a text that came with it count together, a repeat counts again, and a bare name like `readme.md` does not count beside a full address. If the links of any part are not known, no number means anything.
+- **The numbers** follow the message as it was sent: a photo's caption and a text that came with it count together, a repeat counts again, and a bare name like `readme.md` does not count beside a full address. The prompt does not say so: the answer of `links_look` begins with which link of how many it was and with that rule, and so does the refusal of a number that is too high. If the links of any part are not known, no number means anything.
 - **Whose links.** Of the person's own message, one they forwarded too. Of a message they answer, as it is now, if they changed it since. A reply to a message of Klepa's lends no link.
 - **The last look's link** is meant only while no newer message of theirs has a link, or has links Core does not know: after a link that was refused, "how much is it?" is not about the one before.
 - **What is kept** (`link_look`, schema 60): who, the message, the number, when, how it ended, for 30 days. The question is never written down; the address goes after a day (cleared every hour), and until then "how much is it?" can mean it. A snapshot holds the addresses of its day for as long as it is kept, up to a year, those only asked about too.
@@ -4193,7 +4225,7 @@ flowchart LR
     MP <--> DT[("modules/&lt;id&gt;/data/&lt;person&gt;")]
 ```
 
-**An entry of Core's own.** `links` (#737) stands among the modules and has no folder, no process and no row in `module`: `modules/builtin.py` declares it, `module_builtin_person` (schema 60) says who has it, and Core answers its calls itself, so its answers are no outside text. It is offered only where the sandbox works and Core answers for it; it counts in the same 10,000 tokens, and no module may take its name. There is no command yet that gives it to anybody.
+**An entry of Core's own.** `links` (#737) stands among the modules and has no folder, no process and no row in `module`: `modules/builtin.py` declares it, `module_builtin_person` (schema 60) says who has it, and Core answers its calls itself, so its answers are no outside text. It is offered only where the sandbox works and Core answers for it; it counts in the same 10,000 tokens, and no module may take its name. There is no command yet that gives it to anybody. `klepa_news` (#1267, [above](#upgrade)) is another, which everybody has without being given it.
 
 **One tool for all.** Every member's agent has `klepa__module {tool, args}` always, so installing a module or turning one on restarts nothing. What a person has is said in their turn's instruction, one line a tool, after Core's. All of it, with Core's tools and web search, stays within the person's 10,000 tokens: an install or a turning on that would pass them is refused, and the card says by how much.
 

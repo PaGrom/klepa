@@ -1,5 +1,6 @@
 """Core with modules (#635): what it ends at its start, what it runs, and what it leaves behind when it stops."""
 
+import dataclasses
 import json
 import subprocess
 import time
@@ -126,13 +127,16 @@ def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
             intake=intake,
             turns=SimpleNamespace(),
             boots=SimpleNamespace(boot_id="boot-1"),
+            searchers=set(),
         ),
         supervisor=SimpleNamespace(paused=False, answers=True, channel=SimpleNamespace(is_open=True)),
         queue=SimpleNamespace(held=lambda chat: False),
         reader=None,
     )
     family = SimpleNamespace(api=SimpleNamespace(delete_message=None), enqueue_text=None)
+    waits = []
     bot = SimpleNamespace(on_module=None, conn=conn, owner=SimpleNamespace(person_id="owner"))
+    bot.offer_waits = lambda: waits[0] if waits else None
     loops = dict(app._modules(cfg, conn, host, family, bot, None, EventLog(conn)))
     hub = host.tools.modules
     assert host.adapter.modules is hub
@@ -143,7 +147,19 @@ def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
     looks = loops["links"].__self__
     assert loops["links"] == looks.run
     desk = loops["module_desk"].__self__
-    assert hub.builtins == {"links_look": looks.ask, "modules_card": desk._asked}
+    news = hub.builtins["klepa_news"].__self__
+    assert hub.builtins == {"links_look": looks.ask, "modules_card": desk._asked, "klepa_news": news.ask}
+    assert (news.owner, news.locale, str(news.zone), news.card()) == ("owner", cfg.locale, cfg.timezone, True)
+    assert news.offer() is None
+    waits.append("99.0.0")
+    assert news.offer() == "99.0.0"
+    assert [news.has(person, "links") for person in ("member", "owner")] == [True, False]
+    assert not news.has("member", "web-search")
+    assert not news.has("member", "reactions")
+    with_them = dataclasses.replace(cfg, host=SimpleNamespace(reactions=True))
+    assert app._news_desk(with_them, host, hub, bot, EventLog(conn)).has("member", "reactions")
+    host.adapter.searchers.add("member")  # the running set: the setup card changes it without a restart
+    assert news.has("member", "web-search")
     assert bot.on_modules == desk.list_pressed
     assert bot.on_own == desk.own_pressed  # the button beside the status (#1112)
     hub.sandboxed = True  # Linux has no sandbox, and so no modules

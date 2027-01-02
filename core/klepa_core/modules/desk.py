@@ -46,7 +46,7 @@ from ..servicebot import (
 from ..signing import canonical_json
 from ..upgrade_job import running as upgrade_running
 from .budget import TOKEN_BUDGET, accounts_room, module_lines, modules_part, person_cost
-from .builtin import BUILTINS, LINKS, MODULES_CARD, NO_LINKS, builtin_lines
+from .builtin import BUILTINS, LINKS, MODULES_CARD, NEWS, NO_LINKS, builtin_lines
 from .bundle import ID, Bundle, BundleRefused, copy_bundle, digest, pinned, read_bundle
 from .card import PROVIDERS, Before, Card, fits, log_page, own_does
 from .hub import ModuleHub
@@ -1206,6 +1206,7 @@ class ModuleDesk:
             own = [line for one in sorted(entries) for line in builtin_lines(BUILTINS[one])]
             if person_id == self._by_word:
                 own += builtin_lines(MODULES_CARD)
+            own += builtin_lines(NEWS)
             part = modules_part([modules[one] for one in sorted(modules)], own=own)
             part += accounts_room(modules.values())
             told = self._by_word not in (None, person_id) and self.bot.on_own is not None

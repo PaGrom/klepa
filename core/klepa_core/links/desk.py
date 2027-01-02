@@ -36,6 +36,8 @@ ASK = (
     "Say so in your one answer. If they save the link, save it, and ask in the same answer for two or three words on "
     "what it is."
 )
+# told here, not in every prompt (#1267): only who looks needs it, and sees from it that it was another link
+BARE = "a bare name beside a full address is not counted."
 ONE_TIME = "This link looks as if it was made for one person or one use, so Klepa does not open it."
 _ENDED = {  # no site's name: of a forwarded link it is a stranger's words, and these count as none
     "nothing": "Nothing can be seen there without a sign-in, or nothing that says what it is.",
@@ -107,7 +109,8 @@ class LinkDesk:
             raise ToolRefused(
                 "You have looked at this link in this turn. Answer from what you were told.", reason="link again"
             )
-        address = self._address(person_id, chat_id, row_id, link)
+        address, links = self._address(person_id, chat_id, row_id, link)
+        which = f"Link {link} of {links}; {BARE}"
         look_id = self._open(person_id, chat_id, row_id, link, address)
         if run is None:
             run = self._runs[attempt] = _Run(self.clock() + LOOK_SECONDS)
@@ -117,23 +120,24 @@ class LinkDesk:
         ending, said = "stopped", Said("")
         try:
             ending, outside = await self._looked(look_id, person_id, address, question, run.until)
-            said = Said(SAVING, outside) if ending == "ok" else Said(f"{_ENDED[ending]} {ASK}")
+            said = Said(f"{which} {SAVING}", outside) if ending == "ok" else Said(f"{which} {_ENDED[ending]} {ASK}")
         finally:  # also when the turn was cut
             self._end(look_id, ending)
         return said
 
-    def _address(self, person_id: str, chat_id: int, row_id: int, link: int) -> Address:
+    def _address(self, person_id: str, chat_id: int, row_id: int, link: int) -> tuple[Address, int]:
+        """Which address the number means, and how many there are."""
         links = self.asked.of(person_id, self.people[person_id], chat_id, row_id)
         if not links:
             raise ToolRefused(f"Core knows no link in this message. {ASK}", reason="link none")
         if link > len(links):
-            raise ToolRefused(f"There is no link {link}: Core knows of {len(links)}.", reason="link number")
+            raise ToolRefused(f"There is no link {link}: Core knows of {len(links)}; {BARE}", reason="link number")
         address = read(links[link - 1])
         if address is None or address.host in {host.lower().removesuffix(".") for host in self.forbidden}:
             raise ToolRefused(f"Klepa does not open this address. {ASK}", reason="link refused")
         if one_time(address):
             raise ToolRefused(f"{ONE_TIME} {ASK}", reason="link one time")
-        return address
+        return address, len(links)
 
     def _open(self, person_id: str, chat_id: int, row_id: int, link: int, address: Address) -> int:
         """The look's row: the message's own from before, when its turn runs again."""
