@@ -8,7 +8,8 @@ import pytest
 from helpers import MEMBER, OWNER
 from klepa_core.host.tools import ToolRefused
 from klepa_core.modules import desk as desk_module
-from klepa_core.modules.builtin import MODULES_CARD, builtin_lines
+from klepa_core.modules.budget import modules_part
+from klepa_core.modules.builtin import MODULES_CARD, NEWS, builtin_lines
 from klepa_core.modules.bundle import digest, read_bundle
 from klepa_core.modules.card import OWN_MODULES
 from klepa_core.modules.desk import SHIPPED
@@ -17,6 +18,7 @@ from test_links_card import new_hub
 from test_module_desk import LISTED, stand  # noqa: F401  the fixture
 from test_module_needs import build, install
 
+NEWS_PART = modules_part([], own=builtin_lines(NEWS))  # everybody has it
 pytestmark = pytest.mark.usefixtures("core_db")
 
 
@@ -341,7 +343,7 @@ async def test_nobody_is_sent_to_the_owner_where_the_owner_has_no_card(linked, h
 
 
 async def test_the_members_line_counts_only_where_they_get_it(linked, hub, monkeypatch):
-    bare = desk_module.person_cost(search="member" in linked.desk.searchers, modules="")
+    bare = desk_module.person_cost(search="member" in linked.desk.searchers, modules=NEWS_PART)
     monkeypatch.setattr(desk_module, "TOKEN_BUDGET", bare)
     assert "member" in linked.desk._over([], ["member"])
     linked.bot.on_own = None  # Core reads no links here

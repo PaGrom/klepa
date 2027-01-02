@@ -6,16 +6,18 @@ import hashlib
 import os
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
+import textwrap
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
-from klepa_core import __version__
+from klepa_core import __version__, releases
 from klepa_core.instance import RESERVED
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -408,8 +410,8 @@ def test_the_release_publishes_what_install_sh_downloads():
     workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
     assert 'tags: ["v*"]' in workflow
     assert 'git archive --prefix="klepa-$version/" -o "klepa-$version.tar.gz"' in workflow
-    assert 'sha256sum "klepa-$version.tar.gz" install.sh > SHA256SUMS' in workflow
-    assert '"klepa-$version.tar.gz" install.sh SHA256SUMS' in workflow
+    assert 'sha256sum "klepa-$version.tar.gz" install.sh CHANGELOG.md > SHA256SUMS' in workflow
+    assert '"klepa-$version.tar.gz" install.sh CHANGELOG.md SHA256SUMS' in workflow
     assert "needs: check" in workflow  # tests, the lock and main before anything is published
     assert "uv sync --locked" in workflow
     assert "merge-base --is-ancestor HEAD origin/main" in workflow
@@ -419,6 +421,23 @@ def test_the_release_publishes_what_install_sh_downloads():
     assert '"$base/$name.tar.gz"' in text
     assert '"$base/SHA256SUMS"' in text
     assert 'name="klepa-$KLEPA_VERSION"' in text
+
+
+@pytest.mark.skipif(shutil.which("sha256sum") is None, reason="the release is built on Linux")
+def test_the_release_has_a_sum_for_the_changelog_as_it_is_read_later(tmp_path):
+    """The step itself, in a small repository: the card of a new version (#1267) reads the file by this sum."""
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+    step = workflow.partition("name: Build the assets\n        run: |\n")[2].partition("\n      - name:")[0]
+    (tmp_path / "install.sh").write_text("echo\n")
+    (tmp_path / "CHANGELOG.md").write_bytes((ROOT / "CHANGELOG.md").read_bytes())
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "x"]):
+        subprocess.run([*git, *command], cwd=tmp_path, check=True)
+    env = {**os.environ, "TAG": "v9.9.9"}
+    subprocess.run(["bash", "-e", "-c", textwrap.dedent(step)], cwd=tmp_path, env=env, check=True, capture_output=True)
+    found = releases.sums((tmp_path / "SHA256SUMS").read_text())
+    assert set(found) == {"klepa-9.9.9.tar.gz", "install.sh", "CHANGELOG.md"}
+    assert found["CHANGELOG.md"] == hashlib.sha256((ROOT / "CHANGELOG.md").read_bytes()).hexdigest()
 
 
 def test_the_agents_python_is_read_without_macos_tools(home):

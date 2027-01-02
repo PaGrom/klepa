@@ -1245,8 +1245,10 @@ flowchart LR
 ### Bootstrap and releases
 
 Code: `install.sh`, `.github/workflows/release.yml`. A tag `v<version>` on a commit of main, once the tests pass and `uv.lock` is current, publishes a release with
-three assets: the
-source tarball (`git archive`), `install.sh` and `SHA256SUMS` over both, also in the release notes. The workflow
+four assets: the
+source tarball (`git archive`), `install.sh`, `CHANGELOG.md` and `SHA256SUMS` over the three, also in the release notes.
+The changelog is an asset of its own so that an installed Klepa can read what a new version brings before anybody presses
+"Upgrade" (#1267), without the tarball. The workflow
 refuses a tag whose version differs from `pyproject.toml`, `klepa_core.__version__` or `install.sh`'s
 `KLEPA_VERSION`, so a script from release X installs X. It also refuses a version of which `CHANGELOG.md` says nothing:
 that version's part (`.github/changelog_part.py`) opens the release notes, before the install command. The part is written
@@ -1267,7 +1269,7 @@ sequenceDiagram
     participant I as install.sh
     participant K as ~/Library/Application Support/Klepa
     M->>GH: tag v0.2.0 (release.yml: versions match)
-    GH-->>GH: klepa-0.2.0.tar.gz, install.sh, SHA256SUMS
+    GH-->>GH: klepa-0.2.0.tar.gz, install.sh, CHANGELOG.md, SHA256SUMS
     I->>GH: install.sh (latest), then its own v0.2.0's tarball and SHA256SUMS
     I->>K: uv/0.10.2/uv (pinned SHA-256)
     I->>I: tarball SHA-256 == SHA256SUMS?
@@ -1282,12 +1284,53 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
 - **The offer.** Once a day, at `schedule.release_check_at`, the service bot reads GitHub's latest release. Drafts and
   pre-releases are skipped. A version newer than Core's is offered once, with «Upgrade» and «Not now» buttons that
   stay valid for 14 days. That the offer was made is kept in `alert_state` as `release_offer:<version>`, so «Not
-  now» waits for the next version. The offer names the version and links the release's page. The release's notes are
-  not quoted: they are English and say how to install by hand (#223).
+  now» waits for the next version. The offer names the version, says what is new in it, and links the release's page.
+- **What is new, before the press (#1267).** Code: `releasecard.py`. The text of a version that is not installed is not
+  on this Mac. The daily look only leaves the release in memory; the loop `release_card` fetches `SHA256SUMS` and
+  `CHANGELOG.md` of that release (1 MiB each at most), checks the sum, and keeps the lines of the versions after the
+  installed one and up to the offered one that hold to the authors' rules (`whatsnew.check`) and are for this family. The
+  owner's reader words them in one turn, as after an upgrade, with an instruction that says that the version is not
+  installed yet. The sum shows that the file is the one the release was published with, not who published it; that is the trust
+  `install.sh` has too. The text of the release's page is not used.
+  - The card waits for the words for three minutes, and the other daily jobs not at all. When nothing is worth telling,
+    or no line is for this family, it says so; with a line under Security, that the version makes Klepa safer. But when a
+    line was left out for breaking the rules (`release_lines_left_out`), it says where to read the news instead: this
+    Klepa cannot know that there is nothing.
+  - Without words (paused, no reader, the usage limit, a turn that failed or came late, no such file, GitHub away) an
+    English card shows the first three lines, if they were read, and one in another language says where they can be
+    read in English. After a wrong sum (`release_notes_refused`) the card says nothing of news.
+  - A look that is caught up in the quiet hours, or less than three minutes before them, is held until they end, unless
+    `release_check_at` itself lies in them; so is a card whose words came only after they began, and none comes while an
+    upgrade runs. What waits is in memory alone: after a restart the next look finds it again,
+    and `WhatsNew.begin` ends a unit that the last run had queued.
+  - Who pressed «Check for updates» gets the same card at any hour, and it takes the place of a daily one that
+    waits, which comes after all when theirs could not be sent. After eight seconds without the words Klepa says that she
+    is looking, after a minute the card goes without them, and once an upgrade runs nobody waits for it. Words that came
+    once serve every later card of that version until Core stops.
+  - A card that told the news, or that there are none, leaves `offered:<version>` in `news_told`, and «Upgrade» under it
+    `read:<version>`. Then the word that the upgrade is done goes without them, for three days from the card. An upgrade
+    from the Terminal tells them. A card leaves no mark when a line was left out, or when an earlier upgrade could not
+    tell its own news (`WhatsNew.owes`): then the word after this upgrade tells all of them, the card's once more.
+
+```mermaid
+flowchart TD
+    D["the daily look found a version"] --> Q{"quiet now, or<br/>in three minutes?"}
+    Q -->|"yes: held"| Q
+    Q -->|no| F
+    A["the owner pressed «Check for updates»"] --> F["SHA256SUMS and CHANGELOG.md<br/>of that release"]
+    F -->|wrong sum| T["the card without a word of news"]
+    F -->|"not there, or GitHub away"| W
+    F -->|right sum| L{"lines for this family?"}
+    L -->|none| N["the card: nothing they would notice"]
+    L -->|some| R["the owner's reader, write_news"]
+    R -->|written| C["the card with Klepa's words"]
+    R -->|nothing worth it| N
+    R -->|"failed or too late"| W["English: the first three lines;<br/>else: where to read it"]
+```
 - **The look when the owner asks (#1293).** «Check for updates» stands under the status, wherever Core can start an
   upgrade, so not in the HOLD of a restore. A press reads GitHub's latest release at once, beside the other presses,
-  for 20 seconds at most, and always gets one answer: the same offer, also for a version that was offered before or put
-  off; that nothing newer is out, with the installed version; that GitHub could not be asked; or that an upgrade is
+  for 20 seconds at most, and always gets an answer: the same offer, also for a version that was offered before or put
+  off, and then it may take a minute more until what is new is worded, with a word before it that she is looking (above); that nothing newer is out, with the installed version; that GitHub could not be asked; or that an upgrade is
   running. Presses while the look is under way, or within ten seconds of its answer, are the same question. The button
   installs nothing. What it offers is marked in `alert_state` like a daily offer, so the daily look does not offer that
   version again, and the button can, as often as it is pressed.
@@ -1406,13 +1449,47 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    K["upgrade_news.json: it is done"] --> L{"lines of versions after the last told<br/>that this family has?"}
+    K["upgrade_news.json: it is done"] --> H{"«Upgrade» was pressed under a card of this<br/>version that told its news, in three days?"}
+    H -->|yes| P
+    H -->|no| L{"lines of versions after the last told<br/>that this family has?"}
     L -->|none| P["the plain sentence, at once;<br/>the version is marked"]
     L -->|"some, but Klepa is paused, no reader runs,<br/>the limit is used up, or it is 3 minutes late"| Q["the plain sentence, at once;<br/>the lines stay new"]
     L -->|some| U["news_unit queued:<br/>the owner's reader, write_news"]
     U -->|"failed, or 3 minutes over"| Q
     U -->|"nothing worth it"| P
     U -->|written| M["one message: the plain sentence<br/>and Klepa's words; the version is marked"]
+```
+- **"What is new?" at any time (#1267).** Code: `newsdesk.py`, the entry `NEWS` in `modules/builtin.py`. Every person's
+  prompt has the line `klepa_news(days: number): What is new in Klepa. A month is 30.` among the modules, and the model calls it through
+  `klepa__module` when somebody asks about Klepa herself. Core reads the changelog that came with it and answers with
+  the lines of that many days back (1 to 366), by the day a version came out and not the day it was installed here,
+  newest first and repairs last in a version. Two thirds of the lines are repairs, and a month has over a hundred: so all
+  that is new is given, up to 100 lines and 12,000 characters, repairs only while there are fewer than 40 in all, and how many are left out. A
+  version that is not installed is no part of it. With nothing in those days it gives the newest version that has something for this person. How to tell them
+  (two to four that matter to this person, the next few when they ask for the rest) stands in the answer, so it costs no
+  prompt anything; before the lines and once more after them, for after them alone the model told of twenty at once.
+  - Each person gets what is for them (`newsdesk.has`): what a line needs must be on for this very person, while the news
+    after an upgrade ask whether anybody here has it. A member never hears of something that is off for them, nor that
+    somebody else has it. The owner also gets the lines with `owner or ...`.
+  - A line that needs something says whether they have it now, for "off until you turn it on" was true on the day it was
+    written: "on for them", or to the owner "off for them" and which card of `modules_card` is for it. Reactions have none.
+  - The owner hears of a newer version whose offer still waits for a press in the service chat (`ServiceBot.offer_waits`).
+  - Buttons and modules stand in the lines by the names of the chat, as above. When the changelog cannot be read
+    (`news_unread`), she says that she cannot tell now.
+
+```mermaid
+flowchart TD
+    A["somebody asks what is new:<br/>klepa_news, days back"] --> B{"can the shipped<br/>changelog be read?"}
+    B -->|no| N["she cannot tell now"]
+    B -->|yes| V["the lines of versions<br/>up to the installed one"]
+    V --> W{"has this person<br/>what the line needs?"}
+    W -->|"no, and it is not for the owner"| X[left out]
+    W -->|"no, but it is for the owner"| O["off for them, and the card for it"]
+    W -->|"yes, or it needs nothing"| T[told]
+    O --> D{"any in those days?"}
+    T --> D
+    D -->|yes| L["what is new, and repairs<br/>while there is room"]
+    D -->|no| F["the newest version<br/>with something for them"]
 ```
 - **Pruning.** Only the old and the new venv are kept, and the last two copies aside. In the unnamed install's root,
   `PROGRAMS_HOME`, nothing but `venv` and `venv-<d>.<d>.<d>` is touched. Instance names have no dots, so an
@@ -1449,7 +1526,8 @@ sequenceDiagram
     participant O as owner (service bot)
     alt once a day
         S->>GH: releases/latest
-        S->>O: «Klepa X is out» [Upgrade] [Not now], once per version
+        S->>GH: SHA256SUMS and CHANGELOG.md of vX
+        S->>O: «Klepa X is out», what is new, [Upgrade] [Not now], once per version
     else the owner asks
         O->>S: Check for updates
         S->>GH: releases/latest, at once
@@ -4082,7 +4160,7 @@ flowchart TD
 - **A page's words are somebody else's.** They come last, under the same heading as a module's answer, and count into the turn's share of outside text. What they may not do is what a letter may not ([Modules](#modules)): in the rest of that turn nothing is closed, removed, silenced or forgotten, and what is saved stays; a reminder for another member waits for a press. The order of the calls decides, not the turn: what ran before the text came was asked for by the person alone, so the model is told to do the rest first, or in the same step. A look that brought no text bars nothing. `module_call` keeps the look with its bytes and the link's number.
 - **What a page may still bring about,** as a letter may, if the model does what it says: an entry on the person's own list; an item of theirs moved to a far day (#1054); and a web search or a module's `query` in the rest of that turn. The rules of a search stop names, addresses and long numbers, not the meaning of plain words, so words of the family's or of the page may leave in one. The question about a page goes to its reader alone, never to the site.
 - **When the turn is cut.** If the gateway is started anew, the turn runs again and looks again: nothing of the page was kept. If Core alone is, the call fails, and the answer comes without the look.
-- **The numbers** follow the message as it was sent: a photo's caption and a text that came with it count together, a repeat counts again, and a bare name like `readme.md` does not count beside a full address. If the links of any part are not known, no number means anything.
+- **The numbers** follow the message as it was sent: a photo's caption and a text that came with it count together, a repeat counts again, and a bare name like `readme.md` does not count beside a full address. The prompt does not say so: the answer of `links_look` begins with which link of how many it was and with that rule, and so does the refusal of a number that is too high. If the links of any part are not known, no number means anything.
 - **Whose links.** Of the person's own message, one they forwarded too. Of a message they answer, as it is now, if they changed it since. A reply to a message of Klepa's lends no link.
 - **The last look's link** is meant only while no newer message of theirs has a link, or has links Core does not know: after a link that was refused, "how much is it?" is not about the one before.
 - **What is kept** (`link_look`, schema 60): who, the message, the number, when, how it ended, for 30 days. The question is never written down; the address goes after a day (cleared every hour), and until then "how much is it?" can mean it. A snapshot holds the addresses of its day for as long as it is kept, up to a year, those only asked about too.
@@ -4191,7 +4269,7 @@ flowchart LR
     MP <--> DT[("modules/&lt;id&gt;/data/&lt;person&gt;")]
 ```
 
-**An entry of Core's own.** `links` (#737) stands among the modules and has no folder, no process and no row in `module`: `modules/builtin.py` declares it, `module_builtin_person` (schema 60) says who has it, and Core answers its calls itself, so its answers are no outside text. It is offered only where the sandbox works and Core answers for it; it counts in the same 10,000 tokens, and no module may take its name. There is no command yet that gives it to anybody.
+**An entry of Core's own.** `links` (#737) stands among the modules and has no folder, no process and no row in `module`: `modules/builtin.py` declares it, `module_builtin_person` (schema 60) says who has it, and Core answers its calls itself, so its answers are no outside text. It is offered only where the sandbox works and Core answers for it; it counts in the same 10,000 tokens, and no module may take its name. There is no command yet that gives it to anybody. `klepa_news` (#1267, [above](#upgrade)) is another, which everybody has without being given it.
 
 **One tool for all.** Every member's agent has `klepa__module {tool, args}` always, so installing a module or turning one on restarts nothing. What a person has is said in their turn's instruction, one line a tool, after Core's. All of it, with Core's tools and web search, stays within the person's 10,000 tokens: an install or a turning on that would pass them is refused, and the card says by how much.
 
@@ -5718,7 +5796,7 @@ flowchart TD
 - **Forgetting a find** (`forget.py`). It goes out of use, and nothing is erased: the message stays in the chat, in the talk's transcript and in the outbox. No later turn is told of it (`no_longer.py`), no later look sees it, its press or the questions that were put outside for it, and `show` lists it no more; one that has not left yet never does. A find is forgotten by itself, by the id that stands in the turn's own list (`forget` with `find:12`): then what it was about is muted too, so she does not come back to it, and `undo` takes both back. And it goes with what it was about: whenever the journal of what was forgotten or kept has moved on, or an hour has passed, Core looks at the finds, the questions and the looks that were put off, and takes those out of use whose matter is gone. A wish it was found for stands until they end it. Words that somebody asks to forget end the wishes of theirs that hold them. What a person set, "nothing from this sender", stays until they undo it.
 - **A trip that somebody keeps to themselves** is in nobody's lines, and neither is any line of a paper of which anybody keeps something. In the keeper's own looks its days have no town; in the others' looks nothing shows that there is anything.
 - **An agent of their own.** The steps and the look are units of the [background reader](#background-work) on their person's reader peer. A small step has one tool to answer with (`places`, `pick`, `when_it_matters`) and sees no space. They run on the agent `rounds`, with a workspace of its own and without a memory search: on `main` the other jobs' tools were four fifths of the first request. Its sign-in is main's, as a member's agent has it.
-- **The look** (`look.py`) has 5 minutes, 25 calls, 10 questions outside and 15,000 tokens of text from outside. A web search counts as 1,500 of them, whatever it found: a look that searched ten times reads no paper after that. It is not begun again when it was cut: nothing counts as looked at then, and the next one looks again. What it reads is nobody's own turn: it opens nothing in the person's session, and moves none of their marks of what is new.
+- **The look** (`look.py`) has 5 minutes, 25 calls, 10 questions outside and 15,000 tokens of text from outside. A web search counts as 1,500 of them, whatever it found: a look that searched ten times reads no paper after that. It is not begun again when it was cut: nothing counts as looked at then, and the next one looks again. What it reads is nobody's own turn: it opens nothing in the person's session, and moves none of their marks of what is new. What a search brought is written down nowhere, only how much: the event `look_found` has the look's number, how many results there were and how many characters. So a silence after a search can be told from a search that found nothing (#1307).
 - **The box** (`box.py`) is put together at each look: Core's own `matters`, `recall`, `remembered` (what was once said), `search` and `get`; every tool of a module this person has linked whose class is `read` or `query`; the web search, if they have it; and nothing they took out. A new module is in it with its installation. A tool that changes something never is. The agent is shown the tools of everybody's boxes, so being shown one decides nothing: Core asks at each call whether it is in this person's.
 - **What it is told of the family's things** is told as in the picture: own words as words, the rest as fields, under the picture's numbers. It may open a field by its number, or ask for a word that only stands in what is hidden; then it gets the words, and the look is marked. What another member keeps, or the family forgot, is not there, and no count and no "[not told here]" says that something is missing. A password is in none of it. Saved links are not in the box yet.
 - **The mark** (`mark.py`). A stranger's text in view and a free question outside do not go together: the page could write the question. From the mark on she can choose no words, only a matter and a tool. Core sets it when it lets a call go, not when the answer comes, so an answer nobody reported leaves nothing open: a reading marks at once, a question outside from the model's next step on, for the questions of one step were all written before any answer. The plugin counts the model's requests of the run and signs each call with the count; a call without one, with 0, or with a lower one than was seen, counts as after the mark. The mark holds for every later attempt of the look too.

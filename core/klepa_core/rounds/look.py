@@ -309,9 +309,12 @@ class Look:
         return self._module(turn, params) if name == "module" else self._ask_outside(turn, params)
 
     def found(self, turn: Turn, text: str) -> None:
-        """What a search of the web brought, as the plugin hands it over before the model reads it."""
+        """What a search of the web brought, as the plugin hands it over before the model reads it. Only how much it was
+        is noted for good: enough to tell a search that found nothing from a look that made nothing of it (#1307)."""
         if not self.marks.over(turn.number):
-            self.shown.put(turn.number, of_search(text))
+            piece = of_search(text)
+            self.shown.put(turn.number, piece)
+            self.events.log("look_found", {"look": turn.number, "results": piece.results, "chars": len(text)})
 
     async def _module(self, turn: Turn, params: Mapping[str, Any]) -> Outside:
         tool, found = str(params["tool"]), {} if self.hub is None else self.hub.for_round(
