@@ -6,6 +6,7 @@ import importlib.util
 import json
 import ssl
 import sys
+import time
 import tracemalloc
 import zlib
 from contextlib import asynccontextmanager
@@ -30,6 +31,27 @@ def told(html, *, words=1500, header="text/html"):
     return page.read_page(html if isinstance(html, bytes) else html.encode(), header, words)
 
 
+def lines(html, **more):
+    return told(html, **more)["lines"]
+
+
+def offers(html):
+    return [list(one) for one in told(f"<title>T</title>{html}")["offers"]]
+
+
+def data(*things):
+    return "".join(f'<script type="application/ld+json">{json.dumps(one)}</script>' for one in things)
+
+
+def offer(price, stock="InStock", **more):
+    return {
+        "@type": "Offer",
+        "price": price,
+        "priceCurrency": "EUR",
+        "availability": f"https://schema.org/{stock}",
+    } | more
+
+
 # --- what it makes of a page ---
 
 
@@ -38,15 +60,17 @@ def test_title_and_description_in_their_order():
       title </title><meta name="description" content="plain"><meta name="twitter:title" content="bird">
       <meta property="og:description" content="a &quot;tall&quot; one"><meta property="og:title" content="Open">
       <meta property="og:title" content="second"></head></html>"""
-    assert told(both) == {"title": "Open", "description": 'a "tall" one', "text": ""}
+    assert told(both) == {"title": "Open", "description": 'a "tall" one', "lines": [], "offers": []}
     assert told(both.replace("og:", "x:"))["title"] == "bird"
     assert told("<title>Plain\n title</title><meta property='og:title' content=' '>x")["title"] == "Plain title"
 
 
 def test_what_is_long_is_cut():
     html = f"<title>{'t' * 300}</title><meta name=description content='{'d' * 900}'><p>{'w' * 9000}"
-    assert [len(part) for part in told(html).values()] == [200, 500, 1500]
-    assert len(told(html, words=6000)["text"]) == 6000
+    seen = told(html)
+    assert (len(seen["title"]), len(seen["description"])) == (200, 500)
+    assert [len(line) for line in seen["lines"]] == [300] * 5
+    assert sum(map(len, lines(html, words=6100))) == 6100
 
 
 def test_hidden_parts_are_no_words():
@@ -54,7 +78,125 @@ def test_hidden_parts_are_no_words():
       an hour.<script>var x = "<p>s2</p>";</script><div hidden>h2<div>h3</div>h4</div><span aria-hidden="true">h5</span>
       <input hidden><noscript>n3</noscript><svg><title>v1</title></svg><template>t1</template>
       <li>Eat.<footer>f1</footer>"""
-    assert told(html) == {"title": "T", "description": "", "text": "Bake slowly for an hour. Eat."}
+    assert told(html) == {
+        "title": "T",
+        "description": "",
+        "lines": ["Bake slowly", "for an hour.", "Eat."],
+        "offers": [],
+    }
+
+
+def test_a_line_is_what_stands_together_on_the_page():
+    html = """<div><span>249</span><sup>.00</sup> <b>&euro;</b></div><div>In
+      <a href=x>stock</a> since <time>May</time></div><table><tr><td>Mon<td>10:00</table>x<br>y<img>z<hr><p> </p>"""
+    assert lines(html) == ["249.00 \u20ac", "In stock since May", "Mon", "10:00", "x", "y z"]
+
+
+def test_a_button_says_how_it_stands():
+    """ "Sold out" often stands nowhere else."""
+    assert lines("<p>A lamp<button>Sold <b>out</b></button>White<nav><button>Menu</button></nav>") == [
+        "A lamp",
+        "Sold out",
+        "White",
+    ]
+
+
+def test_a_long_line_is_cut_between_words():
+    long = " ".join(f"word{n}" for n in range(200))
+    found = lines(f"<p>{long}", words=60_000)
+    assert " ".join(found) == long
+    assert all(250 < len(line) <= 300 for line in found[:-1])
+
+
+def test_as_many_lines_as_are_read_and_no_more():
+    found = lines("<p>a" * 5000, words=60_000)
+    assert found == ["a"] * 3000
+
+
+def test_a_page_of_one_endless_line_is_read_in_time():
+    began = time.monotonic()
+    assert sum(map(len, lines("<p>" + "w" * (4 << 20), words=60_000))) == 60_000
+    assert lines("<p>" + "a b" * (1 << 20), words=10) == ["a ba ba ba"]
+    assert time.monotonic() - began < 5
+
+
+# --- what its data says of a price ---
+
+
+def test_the_offer_of_a_product():
+    product = {"@type": "Product", "name": "A chair", "offers": offer("199.00")}
+    assert offers(data({"@graph": [{"@type": "WebSite"}, product]})) == [
+        ["199.00", "EUR", "https://schema.org/InStock"]
+    ]
+
+
+def test_a_price_struck_through_is_none():
+    struck = {"price": "59.99", "priceCurrency": "EUR", "priceType": "https://schema.org/StrikethroughPrice"}
+    now = {"price": 49.99, "priceCurrency": "EUR"}
+    assert offers(data({"offers": offer("19.99", priceSpecification=struck)})) == [
+        ["19.99", "EUR", "https://schema.org/InStock"]
+    ]
+    bare = {"@type": "Offer", "availability": "InStock", "priceSpecification": [now, struck]}
+    assert offers(data({"offers": bare})) == [["49.99", "EUR", "InStock"]]
+
+
+def test_all_the_offers_there_are():
+    both = [offer(20), offer("30", "SoldOut")]
+    assert [row[0] for row in offers(data({"offers": both}))] == ["20", "30"]
+    span = {"@type": "AggregateOffer", "lowPrice": 5, "highPrice": "9", "priceCurrency": "EUR"}
+    assert offers(data({"offers": span})) == [["5", "EUR", ""], ["9", "EUR", ""]]
+    assert [row[0] for row in offers(data({"offers": {**span, "offers": both}}))] == ["5", "9", "20", "30"]
+
+
+def test_what_else_a_shop_shows_is_not_the_pages_own():
+    others = {"itemListElement": [{"item": {"offers": offer(1)}}]}
+    chair = {"@type": "Product", "offers": offer(200), "isRelatedTo": {"offers": offer(2)}, "isSimilarTo": [others]}
+    assert [row[0] for row in offers(data(others, chair))] == ["200"]
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<meta property='product:price:amount' content=' 99.99 '><meta property='product:price:currency' content=EUR>",
+        "<meta property='og:price:amount' content='99.99'><meta property='og:price:currency' content=EUR>",
+        "<p style='display: none;'><meta itemprop=priceCurrency content=EUR><meta itemprop=price content='99.99'></p>",
+    ],
+)
+def test_a_price_in_the_metas(html):
+    assert offers(html) == [["99.99", "EUR", ""]]
+    assert offers(data({"offers": offer(5)}) + html)[0][0] == "5"  # the product's own offer comes first
+    assert offers(data({"@type": "WebSite"}) + html)[0][0] == "99.99"
+
+
+def test_the_stock_in_the_metas():
+    assert offers("<meta property='product:availability' content='oos'>") == [["", "", "oos"]]
+    html = "<meta itemprop=price content=5><link itemprop=availability href='https://schema.org/InStock'>"
+    assert offers(html) == [["5", "", "https://schema.org/InStock"]]
+
+
+def test_two_prices_in_the_metas_are_two():
+    html = "<meta itemprop=price content=5><meta itemprop=price content=6><meta itemprop=priceCurrency content=EUR>"
+    assert [row[:2] for row in offers(html)] == [["5", "EUR"], ["6", "EUR"]]
+
+
+@pytest.mark.parametrize(
+    "broken", ["{", "[" * 100_000, '"x"', "5", "null", '{"offers": 5}', '{"offers": [null, "x"]}', ""]
+)
+def test_data_that_is_none(broken):
+    good = data({"offers": offer(5)})
+    html = f'<script type="application/ld+json">{broken}</script>'
+    assert offers(html) == []
+    assert offers(html + good)[0][0] == "5"
+
+
+def test_a_page_full_of_offers_says_so_in_short():
+    found = offers(data({"offers": [offer(f"{n}{'9' * 500}", "x" * 500) for n in range(900)]}))
+    assert len(found) == 20
+    assert all(len(part) <= 60 for row in found for part in row)
+
+
+def test_a_script_is_never_a_line():
+    assert lines(f"<p>a{data({'offers': offer(5)})}<script>var x</script>b") == ["ab"]
 
 
 @pytest.mark.parametrize(
@@ -71,7 +213,7 @@ def test_hidden_parts_are_no_words():
     ],
 )
 def test_what_is_hidden_ends_where_a_browser_ends_it(hidden):
-    assert told(f"{hidden}seen")["text"] == "seen"
+    assert told(f"{hidden}seen")["lines"] == ["seen"]
 
 
 def test_control_and_direction_characters_are_taken_out():
@@ -98,7 +240,7 @@ def test_a_page_is_readable_in_its_charset(data, header):
 
 
 def test_a_page_cut_in_the_middle_of_a_tag():
-    assert told("<title>T</title><p>first<p>second<a href='https://example.org/lo")["text"] == "first second"
+    assert told("<title>T</title><p>first<p>second<a href='https://example.org/lo")["lines"] == ["first", "second"]
 
 
 @pytest.mark.parametrize("html", ["", "<html><body><script>1</script></body></html>", "<title> </title>"])
@@ -113,7 +255,8 @@ def test_an_oembed_answer():
     assert told(author_name="Anna", title="A cat", html="<b>x</b>") == {
         "title": "Anna",
         "description": "A cat",
-        "text": "",
+        "lines": [],
+        "offers": [],
     }
     assert told(author_name="Anna", html="<p>A <b>cat</b></p>&mdash; Anna<script>x</script>")["description"] == (
         "A cat \u2014 Anna"
@@ -186,7 +329,7 @@ def http(body=b"", *headers, status="200 OK"):
 
 async def test_one_request_and_what_it_says(core_db):
     async with site(http("<title>\u0411</title>".encode(), HTML)) as (port, asked):
-        assert await ask(core_db, port) == {"title": "\u0411", "description": "", "text": ""}
+        assert await ask(core_db, port) == {"title": "\u0411", "description": "", "lines": [], "offers": []}
     [request] = asked
     first, *headers = request.strip().split("\r\n")
     assert first == "GET /a?b=1 HTTP/1.1"
@@ -219,8 +362,12 @@ async def test_a_redirect_in_letters_of_its_own(core_db):
     [
         (http(b"x", "Content-Type: image/png"), "file"),
         (http(b"%PDF", "Content-Type: application/pdf"), "file"),
-        (http(b"<title>Not found</title>", HTML, status="404 Not Found"), "nothing"),
-        (http(b"<title>Sign in</title>", HTML, status="403 Forbidden"), "nothing"),
+        (http(b"<title>Not found</title>", HTML, status="404 Not Found"), "gone"),
+        (http(b"<title>Not found</title>", HTML, status="410 Gone"), "gone"),
+        (http(b"<title>Sign in</title>", HTML, status="401 Unauthorized"), "shut"),
+        (http(b"<title>Sign in</title>", HTML, status="403 Forbidden"), "shut"),
+        (http(b"<title>Slowly</title>", HTML, status="429 Too Many Requests"), "shut"),
+        (http(b"<title>Not here</title>", HTML, status="451 Unavailable"), "shut"),
         (http(b"<title>Oops</title>", HTML, status="500 Oops"), "unreachable"),
         (http(b"", status="302 Found"), "unreachable"),
         (http(b"", HTML), "nothing"),
@@ -240,7 +387,7 @@ async def test_a_packed_page_cut_short_is_read(core_db):
     async with site(http(packed[:-500], HTML, "Content-Encoding: gzip", f"Content-Length: {len(packed)}")) as (port, _):
         answer = await ask(core_db, port)
     assert answer["title"] == "T"
-    assert answer["text"].startswith("0 1 2 3 ")
+    assert answer["lines"][0].startswith("0 1 2 3 ")
 
 
 async def test_a_page_without_an_end_is_left(core_db):
@@ -266,7 +413,7 @@ async def test_a_page_that_drips_is_left_in_time_with_what_came(core_db):
         async with asyncio.timeout(5):
             answer = await ask(core_db, port, seconds=1.0)
     assert answer["title"] == "T"
-    assert answer["text"].startswith("begins..")
+    assert answer["lines"][0].startswith("begins..")
 
 
 async def test_a_site_that_drips_its_headers_is_left_in_time(core_db):
@@ -291,7 +438,8 @@ async def test_the_certificate_must_be_the_sites_own(core_db, tmp_path):
         assert await ask(core_db, port, "https://example.org/", env=env) == {
             "title": "T",
             "description": "",
-            "text": "",
+            "lines": [],
+            "offers": [],
         }
         assert "Host: example.org\r\n" in asked[0]
         assert await ask(core_db, port, "https://example.org/") == {"end": "unreachable"}  # nobody vouches for it
