@@ -1,0 +1,138 @@
+"""`klepa_news` (#1267): "what is new?" at any time. It reads the changelog that came with this Klepa and gives each
+person what is for them. A member never hears of a thing that is off for them, nor that somebody else has it; the owner
+hears that it is off, with the card that turns it on."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Callable, Collection, Mapping
+from datetime import datetime, timedelta, tzinfo
+from itertools import groupby
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from . import __version__, changelog
+from .changelog import OWNER, REACTIONS, WEB_SEARCH, Line
+from .events import EventLog
+from .host.tools import ToolRefused
+from .links.desk import Said
+from .locale import Locale
+from .releases import newer
+from .whatsnew import REPAIRS, named, names_in
+
+if TYPE_CHECKING:
+    from .modules.store import ModuleStore
+
+DAYS = 366
+LINES = 40
+_CARDS = {"links": "links", "rounds": "rounds", WEB_SEARCH: "search"}  # what modules_card calls it; a module: all
+TELL = (
+    "Tell them the two to four of these that matter most to them, each in a sentence of your own words, in their "
+    "language. Then offer to tell the rest. Say only what stands here, and no versions or dates unless they ask. Where "
+    "it says that something is on for them, do not speak of turning it on. A name in quotes is what the chat shows."
+)
+UNREAD = "You cannot tell now what is new: the list could not be read. Say so."
+
+
+def has(store: ModuleStore, person: str, need: str, *, searchers: Collection[str], reactions: bool) -> bool:
+    """This person has what a line needs, and it is on. Of a name nobody knows: no."""
+    if need == REACTIONS:
+        return reactions
+    if need == WEB_SEARCH:
+        return person in searchers
+    if need == "rounds":  # given is not on: they may not have answered yet, or declined
+        sql = "SELECT 1 FROM round_pref WHERE person_id = ? AND on_since IS NOT NULL"
+        return store.conn.execute(sql, (person,)).fetchone() is not None
+    return person in store.people(need) or need in store.builtins_of(person)
+
+
+class NewsDesk:
+    def __init__(
+        self,
+        events: EventLog,
+        owner: str,
+        has: Callable[[str, str], bool],
+        *,
+        locale: Locale,
+        zone: tzinfo,
+        offer: Callable[[], str | None] = lambda: None,
+        card: Callable[[], bool] = lambda: False,
+        path: Path | None = None,
+        version: str = __version__,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.events, self.owner, self.has = events, owner, has
+        self.locale, self.zone = locale, zone
+        self.offer = offer  # the newer version whose card waits for the owner's press
+        self.card = card  # the owner can be sent a card that turns a thing on
+        self.path, self.version, self.clock = path, version, clock
+
+    async def ask(self, person_id: str, chat_id: int, row_id: int, attempt: str, args: dict[str, Any]) -> Said:
+        days = int(args["days"])
+        if not 1 <= days <= DAYS:
+            raise ToolRefused(f"days: a number from 1 to {DAYS}.", reason="news days")
+        try:
+            lines, names = await asyncio.to_thread(self._read)
+        except (OSError, ValueError) as exc:
+            self.events.log("news_unread", {"error": type(exc).__name__})
+            return Said(UNREAD)
+        return Said(self._answer(person_id, days, self.theirs(person_id, lines), names))
+
+    def _read(self) -> tuple[list[Line], Mapping[str, tuple[str, bool]]]:
+        lines = changelog.read(self.path)
+        if self.locale.code == "en":
+            return lines, {}
+        try:
+            return lines, names_in(self.locale)
+        except Exception as exc:  # the lines go all the same
+            self.events.log("news_names_failed", {"error": type(exc).__name__})
+            return lines, {}
+
+    def theirs(self, person: str, lines: list[Line] | None = None) -> list[Line]:
+        """What is for this person, of the versions up to this one: the newest first, a repair last in its version."""
+        found = [
+            line
+            for line in (changelog.read(self.path) if lines is None else lines)
+            if not newer(line.version, self.version) and line.is_for(lambda need: self._on(person, need))
+        ]
+        return [
+            line
+            for _, those in groupby(found, key=lambda line: line.version)
+            for line in sorted(those, key=lambda line: line.kind in REPAIRS)
+        ]
+
+    def _on(self, person: str, need: str) -> bool:
+        return person == self.owner if need == OWNER else self.has(person, need)
+
+    def _answer(self, person: str, days: int, lines: list[Line], names: Mapping[str, tuple[str, bool]]) -> str:
+        first = (datetime.fromtimestamp(self.clock(), self.zone).date() - timedelta(days=days)).isoformat()
+        found = [line for line in lines if line.day >= first]
+        if found:
+            head = f"What is new for them in the last {days} days, by the version it came with:"
+        elif lines:
+            found = [line for line in lines if line.version == lines[0].version]
+            head = f"Nothing new for them in the last {days} days. The newest before that:"
+        else:
+            return "Nothing new for them."
+        parts = [head]
+        for (version, day), those in groupby(found[:LINES], key=lambda line: (line.version, line.day)):
+            listed = (f"- {named(line.text, names)}{self._stands(person, line)}" for line in those)
+            parts.append("\n".join([f"{version}, {day}", *listed]))
+        if len(found) > LINES:
+            parts.append(f"And {len(found) - LINES} more, older ones of those days: ask for fewer days to see less.")
+        if person == self.owner and (waiting := self.offer()) is not None:
+            parts.append(f"Version {waiting} is out and not installed yet: its card waits in their service chat.")
+        return "\n\n".join([*parts, TELL])
+
+    def _stands(self, person: str, line: Line) -> str:
+        """Whether they have what the line speaks of now: "off until you turn it on" was true on the day it came."""
+        needs = [names - {OWNER} for names in line.needs if names != {OWNER}]
+        if not needs:
+            return ""
+        off = [name for names in needs if not any(self._on(person, one) for one in names) for name in sorted(names)]
+        if not off:
+            return " (on for them)"
+        if off[0] == REACTIONS or not self.card():
+            return " (off for them)"
+        return f" (off for them; modules_card {_CARDS.get(off[0], 'all')} sends the card for it)"

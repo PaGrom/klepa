@@ -20,7 +20,20 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db, filing, keeping, next_value, periods, restore, retention, searchsetup, upgrade_job, whatsnew
+from . import (
+    botapi,
+    db,
+    filing,
+    keeping,
+    newsdesk,
+    next_value,
+    periods,
+    restore,
+    retention,
+    searchsetup,
+    upgrade_job,
+    whatsnew,
+)
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
@@ -85,7 +98,7 @@ from .links.desk import forget_old as forget_old_looks
 from .links.reader import LinkReader
 from .modules import keeper, link, mailserver
 from .modules.bills import Bills
-from .modules.builtin import LINKS, ROUNDS
+from .modules.builtin import LINKS, MODULES_CARD, NEWS, ROUNDS
 from .modules.desk import ModuleDesk, forbidden_hosts
 from .modules.hub import ModuleHub
 from .modules.link import Linking
@@ -93,6 +106,7 @@ from .modules.opener import Opener
 from .modules.process import end_leftovers
 from .modules.store import RUNNING, ModuleStore
 from .modules.whose import Whose
+from .newsdesk import NewsDesk
 from .notices import Notices
 from .nudges import NUDGE_AT, Nudges
 from .privacy import PrivacyJournal, PrivacyJournalError, mirror_pending
@@ -851,6 +865,20 @@ def _modules(
             loops.append(("search_setup", search.run))
         desk.offer_by_word(hub)
         loops.append(("module_desk", desk.run))
+    hub.builtins[f"{NEWS.id}_news"] = NewsDesk(  # #1267: "what is new?", of everybody
+        events,
+        next(member.person_id for member in cfg.members if member.role == "owner"),
+        functools.partial(
+            newsdesk.has,
+            store,
+            searchers=host.adapter.searchers,
+            reactions=cfg.host is not None and cfg.host.reactions,
+        ),
+        locale=cfg.locale,
+        zone=hub.zone,
+        offer=lambda: None if bot is None else bot.offer_waits(),
+        card=lambda: f"{MODULES_CARD.id}_card" in hub.builtins,
+    ).ask
     return loops
 
 

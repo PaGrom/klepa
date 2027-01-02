@@ -396,6 +396,26 @@ async def test_later_press_waits_for_the_next_release(running, service_tg, servi
     assert bot.offer_release(Release("99.0.1", "u"))
 
 
+async def test_which_offer_still_waits_for_a_press(running, service_tg, service_api):
+    """#1267: asked what is new, Klepa can tell the owner that a card waits."""
+    bot, outbox, _, now = running
+    assert bot.offer_waits() is None
+    bot.offer_release(NEWER)
+    bot.offer_release(Release("99.0.10", "u"))
+    bot.offer_release(Release("99.0.9", "u"))
+    assert bot.offer_waits() == "99.0.10"
+    await outbox.send_due()
+    offer = service_tg.sent[-2]
+    service_tg.press(OWNER, offer["message"], offer["params"]["reply_markup"]["inline_keyboard"][0][1]["callback_data"])
+    await deliver(service_api, bot)
+    assert bot.offer_waits() == "99.0.9"  # put off is no longer waiting
+    bot.version = "99.0.9"
+    assert bot.offer_waits() is None
+    bot.version = __version__
+    now[0] += RELEASE_BUTTON_TTL_SECONDS
+    assert bot.offer_waits() is None
+
+
 async def test_a_job_that_cannot_start_is_reported(running, service_tg, service_api):
     bot, outbox, _, _ = running
 

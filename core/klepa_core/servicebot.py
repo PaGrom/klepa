@@ -20,7 +20,7 @@ from .events import EventLog, utc_now_iso
 from .gatekeeper.outbox import GONE, Outbox
 from .health import Check, Health, Probe
 from .host.supervisor import GatewayState, Supervisor
-from .releases import Release, newer
+from .releases import Release, newer, parse_version
 from .statuscard import StatusCard
 from .telegram.client import (
     Ambiguous,
@@ -594,6 +594,15 @@ class ServiceBot:
         if queued:
             self.events.log("release_offered", {"version": release.version, "asked": asked is not None})
         return queued
+
+    def offer_waits(self) -> str | None:
+        """The newest version whose offer still has its buttons, when it is newer than this Core (#1267)."""
+        rows = self.conn.execute(
+            "SELECT action FROM button_action WHERE used_at IS NULL AND expires_at > ? AND action LIKE ?",
+            (self.clock(), _UPGRADE_ACTION + "%"),
+        )
+        offered = [str(row["action"]).removeprefix(_UPGRADE_ACTION) for row in rows]
+        return max((one for one in offered if newer(one, self.version)), key=parse_version, default=None)
 
     async def check_releases(self, day: str, *, latest: Callable[[], Release | None] = releases.latest) -> None:
         """The daily look at GitHub's latest release; a failure waits for the next day."""

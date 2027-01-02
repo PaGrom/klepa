@@ -37,7 +37,7 @@ LINKS = Builtin(
     "Links",
     "links_look: when the message is only a link, when a link is saved without words about it, or when they ask about "
     "it. Not for a link inside another request. Look before you save it, but do all else they ask first, or in "
-    "the same step. A bare name without https:// does not count beside a full one.",
+    "the same step.",
     {
         "look": {
             "class": "builtin",
@@ -127,6 +127,21 @@ MODULES_CARD = Builtin(
                 "properties": {"which": {"type": "string", "enum": ["all", "links", "rounds", "search"]}},
                 "required": ["which"],
             },
+        }
+    },
+)
+
+# Of everybody, given to nobody (#1267): what is new in Klepa herself (newsdesk.py).
+NEWS = Builtin(
+    "klepa",
+    "Klepa",
+    "",
+    {
+        "news": {
+            "class": "builtin",
+            "description": "What is new in Klepa.",
+            "logged": ("days",),
+            "schema": {"type": "object", "properties": {"days": {"type": "integer"}}, "required": ["days"]},
         }
     },
 )
