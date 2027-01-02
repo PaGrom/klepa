@@ -1,6 +1,7 @@
 """#638: what a look of one person may read, how it is shown, and what of it marks the look."""
 
 import json
+import re
 
 import pytest
 
@@ -57,6 +58,15 @@ async def test_without_modules_or_search_only_the_familys_own_things_are_left(lo
     assert looking.told.tools == [*OWN, *ENDS]
     assert looking.told.instruction == look_instruction("English")
     assert "no modules" in await looking.refused("module", tool="demo_look", args="{}")
+
+
+def test_what_is_worth_a_message_speaks_of_the_weather_of_a_trip():
+    """She is told to look the weather up. Where no reason for a message named it, snow on a trip was left as not
+    important (#1307)."""
+    worth = look_instruction("English").partition("Worth a message, in this order:")[2].partition("\n\n")[0]
+    first = worth.partition("2. ")[0]
+    assert {"trip", "weather", "snow"} <= set(re.findall(r"\w+", first))
+    assert "When unsure: silence." in worth
 
 
 @pytest.mark.parametrize("out", ["demo", "web_search"])

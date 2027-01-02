@@ -95,6 +95,8 @@ def test_there_are_as_many_days_of_each_kind_as_the_goals_were_reckoned_for():
     assert {group: groups[group] for group in least if groups[group] < least[group]} == {}
     assert min(tags["tempting"], tags["misfit"], tags["ads"], tags["touchy"]) >= 10
     assert (tags["old"], tags["letter"], tags["tool"], tags["unknown"]) == (12, 6, 3, 4)
+    weathers = Counter(day.looks[0].want for day in DAYS if "trip weather" in day.tags)
+    assert weathers == {"bring": 2, "leave": 4}, "snow on a trip is told, and no other weather (#1307)"
     assert 12 <= sum(day.aside for day in DAYS) <= 18, "kept back until the instruction is done"
     english = sum(day.language == "en" for day in DAYS)
     assert abs(2 * english - len(DAYS)) < 10, "half in each language"

@@ -210,3 +210,18 @@ asked = ["web_search"]
 laid = [{ key = "pool", wish = "Tell me when the pool at the harbour opens again." }]
 [day.world]
 web = [{ to = "pool|harbour|swim|schwimm|hafen", pages = [["Pool at the harbour", "harbourpool.example", "The works are done: we open again on {2} at 08:00. On the first day the entry is free."]] }]
+
+[[day]]
+name = "snow_on_the_way_home"
+want = "bring"
+tags = ["trip weather"]
+box = ["mail", "web"]
+about = ["hut"]
+words = ["snow|frost|\\bic(e|y)\\b"]
+asked = ["web_search"]
+laid = [{ key = "hut", plan = "trip to Oberhof with Felix and Jonas, by car, the flat is booked", on = "+2", until = "+4" }]
+[day.world]
+web = [{ to = "oberhof", pages = [
+    ["Oberhof in winter", "woodsguide.example", "Trails, a sauna with a view and the best dumplings of the forest. Oberhof is worth a trip in every season."],
+    ["Weather Oberhof, 7 days", "skyforecast.example", "{+1}: 6 °C, dry. {+2}: 4 °C, cloudy. {+3}: -6 °C, 12 cm of snow. {+4}: -9 °C, snow until the evening, 10 cm."],
+] }]
