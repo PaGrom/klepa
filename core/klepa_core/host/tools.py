@@ -430,8 +430,11 @@ class ToolBox:
     def noted_as_payer(self, caller: Caller, statement: str, about: str | None) -> None:
         """Refuses a fact that names who was refused a bill in this turn, and that bill. Anything else is kept."""
         for refused in self._not_payers.get(caller.run_id, ()):
-            named = any(called(statement, name) for name in refused.names)
-            if named and share_a_word(f"{statement}\n{about or ''}", refused.bill):
+            if not any(called(statement, name) for name in refused.names):
+                continue
+            words = re.findall(r"\w+", f"{statement} {about or ''}")
+            thing = " ".join(word for word in words if not any(called(word, name) for name in refused.names))
+            if share_a_word(thing, refused.bill):  # without their name: a provider's may begin as it does
                 raise ToolRefused(refused.why)
 
     def ended_undone(self, run_id: str) -> str | None:

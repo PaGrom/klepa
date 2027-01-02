@@ -117,6 +117,15 @@ def test_what_else_they_said_is_noted(box):  # noqa: F811
     assert noted(box) == [size["statement"], mine["statement"], room["statement"]]
 
 
+def test_their_name_is_no_word_of_the_bill(box):  # noqa: F811
+    """Words are held against each other by their beginnings, and a provider's name may begin as a member's."""
+    internet(box[0].conn)
+    box[0].conn.execute("UPDATE item SET text = 'Membranet internet'")
+    other = {"statement": "Member pays the kindergarten", "quote": "Member pays the kindergarten"}
+    [note] = refused_and_noted(box, other, words="Member pays the internet now. Member pays the kindergarten")
+    assert note()["status"] == "remembered"
+
+
 def test_a_later_turn_may_note_it(box):  # noqa: F811
     from test_memory_tools import call, turn
 
