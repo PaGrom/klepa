@@ -37,9 +37,9 @@ def site(monkeypatch, core_db):
                 raise answer
             return answer
 
-        async def look(self, url, question=None):
+        async def look(self, url, question=None, **more):
             return await look(
-                url, question=question, events=self.events, forbidden={"api.telegram.org", "Klepa.Example.org."}
+                url, question=question, events=self.events, forbidden={"api.telegram.org", "Klepa.Example.org."}, **more
             )
 
     found = Site()
@@ -176,6 +176,13 @@ async def test_a_program_that_says_more_than_it_may_is_cut(site):
     site.answers["https://example.org/"] = {**PAGE, "lines": words}
     text = (await site.look("https://example.org/", question="money?")).text
     assert "money" not in text
+
+
+async def test_all_lines_of_a_page_that_is_watched(site):
+    """#1125: also beside a description, and as many as a question may choose from."""
+    lines = [f"Line {n}" for n in range(1600)]
+    site.answers["https://example.org/"] = {**PAGE, "description": "A shop", "lines": lines}
+    assert (await site.look("https://example.org/", whole=True)).text.split("\n") == lines
 
 
 async def test_of_a_long_page_what_is_asked_about(site):

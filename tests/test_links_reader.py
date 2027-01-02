@@ -562,3 +562,118 @@ async def test_nothing_of_the_page_is_told(stand, caplog):
 
 def test_how_long():
     assert module.LAUNCH_SECONDS == 60.0
+
+
+# --- the runs of the pages that are watched (#1125): a person's question goes first ---
+
+
+def judge(stand, text="1. 199 €", count=3, seconds=60.0, accept=lambda state, lines: None):
+    run = asyncio.ensure_future(stand.reader.judge("member", text, count, stand.now + seconds, accept))
+    stand.asked.append(("judge", run))
+    return run
+
+
+async def test_a_run_that_judges_gets_the_text_and_answers_with_lines(stand):
+    judge(stand)
+    await stand.steps()
+    [(message, text, known)] = stand.launched
+    assert (text, known, stand.reader.judges(message)) == ("1. 199 €", True, True)
+    stand.reader.judged(message, "so", [2, 1, 2])
+    assert await stand.ends() == [("judge", "ok", '["so", [2, 1]]')]
+
+
+async def test_what_it_answers_is_checked(stand):
+    judge(stand, accept=lambda state, lines: "None names a price under 200." if state == "so" else None)
+    await stand.steps()
+    for state, lines, why in [
+        ("maybe", [], "state"),
+        ("not_yet", [4], "1 to 3"),
+        ("not_yet", [0], "1 to 3"),
+        ("not_yet", [True], "1 to 3"),
+        ("so", [1], "under 200"),
+    ]:
+        with pytest.raises(ToolRefused, match=why):
+            stand.reader.judged(stand.job, state, lines)
+    assert await stand.ends() == []
+    stand.reader.judged(stand.job, "not_here", [1])
+    assert await stand.ends() == [("judge", "ok", '["not_here", [1]]')]
+
+
+async def test_four_lines_are_too_many(stand):
+    judge(stand, count=9)
+    await stand.steps()
+    with pytest.raises(ToolRefused, match="three"):
+        stand.reader.judged(stand.job, "so", [1, 2, 3, 4])
+
+
+async def test_each_run_answers_in_its_own_way(stand):
+    judge(stand)
+    await stand.steps()
+    assert str(stand.refused("It is cheaper!")) == "this run judges lines: judge_lines"
+    stand.reader.judged(stand.job, "not_yet", [])
+    stand.reader.on_end(stand.job, True)
+    stand.take()
+    await stand.steps()
+    assert not stand.reader.judges(stand.job)
+    with pytest.raises(ToolRefused, match="link_text"):
+        stand.reader.judged(stand.job, "so", [1])
+
+
+async def test_a_persons_question_ends_a_run_that_judges_and_starts_at_once(stand):
+    judge(stand)
+    await stand.steps()
+    judging = stand.job
+    stand.take()
+    await stand.steps()
+    assert await stand.ends() == [("judge", "later", "")]
+    assert len(stand.launched) == 2
+    assert stand.launched[1][1] == page_text(SEEN, None)
+    with pytest.raises(ToolRefused, match="over"):
+        stand.reader.judged(judging, "so", [1])
+    stand.now += 5
+    await stand.steps()
+    assert stand.deleted == [link_key(judging)]
+
+
+async def test_a_run_that_judges_waits_until_no_person_does(stand):
+    stand.up = False
+    judge(stand)
+    await asyncio.sleep(0)
+    stand.take()
+    stand.up = True
+    await stand.steps()
+    assert [text for _, text, _ in stand.launched] == [page_text(SEEN, None)]
+    stand.reader.say(stand.job, "A bookcase.")
+    stand.reader.on_end(stand.job, True)
+    await stand.steps()
+    assert [text for _, text, _ in stand.launched][1:] == ["1. 199 €"]
+
+
+async def test_a_person_whose_reader_is_not_there_yet_is_waited_for_too(stand):
+    peers, stand.queue.peers = stand.queue.peers, type(stand.queue.peers)(b"key")
+    stand.take()
+    judge(stand)
+    await stand.steps()
+    assert stand.launched == []
+    stand.queue.peers = peers
+    await stand.steps()
+    assert len(stand.launched) == 1
+
+
+async def test_one_that_judges_lets_no_other_go(stand):
+    judge(stand)
+    await stand.steps()
+    judge(stand, text="2")
+    await stand.steps()
+    assert (len(stand.launched), await stand.ends()) == (1, [])
+
+
+async def test_sessions_of_an_earlier_core_go_also_where_only_pages_are_watched(stand):
+    stand.conn.execute("DELETE FROM link_look")
+    stand.conn.execute("DELETE FROM host_message")
+    stand.conn.execute(
+        "INSERT INTO watch(person_id, message_id, what, state, until_at, ok_at, made_at) "
+        "VALUES ('member', 1, 'price', 'on', 1, 1, 1)"
+    )
+    await stand.steps()
+    assert stand.tidied == 1

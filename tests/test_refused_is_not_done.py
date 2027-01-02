@@ -17,10 +17,10 @@ from test_plan_tools import box, remind  # noqa: F401  (box is a fixture)
 
 # What tells of itself, looks, or writes words that Core sends; a module's tool says what came of its own call
 OTHERS = {
-    "ask_outside", "ask_town", "bring", "drop_note_lines", "get", "leave", "link_text", "look_again", "matters",
-    "module", "name_sentences", "offer_answers", "pick", "places", "questions", "recall", "remembered", "save_text",
-    "say_filed", "say_reminder", "search", "view_draft", "view_page", "week", "when_it_matters", "write_news",
-    "write_nudge", "write_week",
+    "ask_outside", "ask_town", "bring", "drop_note_lines", "get", "judge_lines", "leave", "link_text", "look_again",
+    "matters", "module", "name_sentences", "offer_answers", "pick", "places", "questions", "recall", "remembered",
+    "save_text", "say_filed", "say_reminder", "search", "view_draft", "view_page", "week", "when_it_matters",
+    "write_news", "write_nudge", "write_week",
 }  # fmt: skip
 
 

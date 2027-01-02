@@ -32,6 +32,7 @@ from ..buttons import (
     MAIL_ACTION,
     ROUNDS_ACTION,
     SERVER_ACTION,
+    WATCH_ACTION,
     callback_data,
     used_lately,
 )
@@ -133,6 +134,7 @@ class Attachments:
         self.whose_pressed: Callable[[sqlite3.Row, str | None], bool] | None = None  # #986: a paper out of a mail
         self.find_pressed: Callable[[sqlite3.Row, str | None], bool] | None = None  # #638: under what she wrote first
         self.rounds_pressed: Callable[[sqlite3.Row, str | None], bool] | None = None  # and whether she may
+        self.watch_pressed: Callable[[sqlite3.Row, str | None], bool] | None = None  # #1125: a watched page's
         self.answers: QuickAnswers | None = None  # quick answers under the model's question (the owner, 2026-12-04)
         # the channel's: a file sent in the chat and topic before this message has no batch yet (host/intake.py)
         self.coming: Callable[[int, int, int | None], bool] = lambda chat, message, thread: False
@@ -482,6 +484,12 @@ class Attachments:
                 and self.rounds_pressed(row, c.person_id)
             ):
                 answer = None  # #638: she may write first, or not now
+            elif (
+                action.startswith(WATCH_ACTION)
+                and self.watch_pressed is not None
+                and self.watch_pressed(row, c.person_id)
+            ):
+                answer = None  # #1125: the pages are watched on after a restore, or not
             elif action.startswith(_GONE):  # bills PR 2a: the digest's offers and the fact-change question are gone
                 self._gone(row)
             elif (

@@ -35,6 +35,7 @@ class Asked:
     text: str = field(repr=False)  # what the run reads
     until: float
     result: asyncio.Future[tuple[str, str]] = field(repr=False)  # its text is in what a future shows of itself
+    patient: bool = field(default=False, kw_only=True)  # nobody sits waiting: it goes after all others, and for them
 
     def end(self, ending: str, text: str = "") -> None:
         if not self.result.done():
@@ -94,7 +95,10 @@ class Lane[A: Asked]:
         self._clean = asyncio.Event()
 
     async def ask(self, asked: A) -> tuple[str, str]:
-        """How it ended, by its time at the latest, and what the run gave when that is "ok"."""
+        """How it ended, by its time at the latest, and what the run gave when that is "ok"; "later": its run was let
+        go, as a person asks."""
+        if not asked.patient:
+            self._go_first()
         self._waiting.append(asked)
         self._wake.set()
         self._clean.set()
@@ -103,6 +107,13 @@ class Lane[A: Asked]:
             return asked.result.result() if asked.result.done() else (self._stopped(asked.person_id) or "busy", "")
         finally:  # also when the turn was cut
             self._let_go(asked)
+
+    def _go_first(self) -> None:
+        for message, job in self._jobs.items():
+            if job.asked is not None and job.asked.patient:
+                patient, job.asked = job.asked, None
+                patient.end("later")
+                self._unheard(message, job)
 
     def _let_go(self, asked: A) -> None:
         """Nobody waits for it any more. Its run, if one is on, is ended by the gateway about now."""
@@ -174,11 +185,12 @@ class Lane[A: Asked]:
             await asyncio.sleep(0)
 
     def _ready(self) -> tuple[A, int] | None:
-        """The first whose reader's peer is there."""
+        """The first whose reader's peer is there; a patient one only when nobody else waits."""
         if not self._tried or not self.running() or self.boot() is None or not self.ready():
             return None
         peers = {space: peer for peer, space in self.queue.peers.reader_peers().items()}
-        for asked in self._waiting:
+        first = [asked for asked in self._waiting if not asked.patient]
+        for asked in first or self._waiting:
             peer = peers.get(f"personal:{asked.person_id}")
             if peer is not None:
                 return asked, peer
