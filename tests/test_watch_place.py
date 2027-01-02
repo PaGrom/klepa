@@ -501,6 +501,28 @@ def test_how_near_each_of_them_ever_stood():
     assert place.stood[mark("199 €")] == (1, 2)
 
 
+def test_a_price_that_comes_and_goes_where_the_line_was_is_judged_once():
+    """The line went, and no run named another one."""
+    far = [f"Line {n}" for n in range(3 * NEAR)]
+    lines = ["Chair", "249 €", "Of oak", "Buy", *far, "15 €"]
+    place, seen = place_of(page(*lines, own=None), [1], "price"), marks(lines)
+    came = []
+    for beside in (["15 €"], [], ["15 €", "Buy"], ["Buy", "15 €"]):
+        now = page("Chair", "Of oak", *beside, *far, own=None)
+        found = compare("price", place, seen, now, 236.55)
+        came.append((found.kind, len(found.new)))
+        if found.kind == "ask":
+            place = after(found, now, [], "price")
+    assert came == [("ask", 1), ("ask", 0), ("ask", 0), ("ask", 0)]
+
+
+def test_the_price_of_the_thing_beside_it_is_not_taken_for_its_own():
+    lines = ("Chair", "249 €", "Of oak", "Bed", "259 €")
+    place, seen = place_of(page(*lines), [1], "price"), marks(lines)
+    now = page("Chair", "Of oak", "Bed", "259 €", own=price("259"))
+    assert compare("price", place, seen, now, 236.55).kind == "ask"
+
+
 def test_what_has_long_been_gone_is_not_kept(chair):
     now = page(*CHAIR[:-1])
     found = look(chair, now, seen=marks(now.lines))
