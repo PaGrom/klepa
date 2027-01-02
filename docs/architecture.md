@@ -1282,11 +1282,47 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
 - **The offer.** Once a day, at `schedule.release_check_at`, the service bot reads GitHub's latest release. Drafts and
   pre-releases are skipped. A version newer than Core's is offered once, with «Upgrade» and «Not now» buttons that
   stay valid for 14 days. That the offer was made is kept in `alert_state` as `release_offer:<version>`, so «Not
-  now» waits for the next version. The offer names the version and links the release's page. The release's notes are
-  not quoted: they are English and say how to install by hand (#223).
+  now» waits for the next version. The offer names the version, says what is new in it, and links the release's page.
+- **What is new, before the press (#1267).** Code: `releasecard.py`. The text of a version that is not installed is not
+  on this Mac. The daily look only leaves the release in memory; the loop `release_card` fetches `SHA256SUMS` and
+  `CHANGELOG.md` of that release (1 MiB each at most), checks the sum, and keeps the lines of the versions after the
+  installed one and up to the offered one that hold to the authors' rules (`whatsnew.check`) and are for this family. The
+  owner's reader words them in one turn, as after an upgrade, with an instruction that says that the version is not
+  installed yet. The sum shows that the file is the one the release was published with, not who published it; that is the trust
+  `install.sh` has too. The text of the release's page is not used.
+  - The card waits for the words for three minutes, and the other daily jobs not at all. When nothing is worth telling,
+    or no line is for this family, it says so; with a line under Security, that the version makes Klepa safer.
+  - Without words (paused, no reader, the usage limit, a turn that failed or came late, no such file, GitHub away) an
+    English card shows the first three lines, if they were read, and one in another language says where they can be
+    read in English. After a wrong sum (`release_notes_refused`) the card says nothing of news.
+  - A look that is caught up in the quiet hours, or less than three minutes before them, is held until they end, unless
+    `release_check_at` itself lies in them. What waits is in memory alone: after a restart the next look finds it again,
+    and `WhatsNew.begin` ends a unit that the last run had queued.
+  - Who pressed «Check for updates» gets the same card at any hour, and it takes the place of a daily one that waits. After four
+    seconds without the words Klepa says that she is looking, after a minute the card goes without them. Words that came
+    once serve every later card of that version until Core stops.
+  - A card that told the news, or that there are none, leaves `offered:<version>` in `news_told`, and «Upgrade» under it
+    `read:<version>`. Then the word that the upgrade is done goes without them, for three days from the card. An upgrade
+    from the Terminal tells them.
+
+```mermaid
+flowchart TD
+    D["the daily look found a version"] --> Q{"quiet now, or<br/>in three minutes?"}
+    Q -->|"yes: held"| Q
+    Q -->|no| F
+    A["the owner pressed «Check for updates»"] --> F["SHA256SUMS and CHANGELOG.md<br/>of that release"]
+    F -->|wrong sum| T["the card without a word of news"]
+    F -->|"not there, or GitHub away"| W
+    F -->|right sum| L{"lines for this family?"}
+    L -->|none| N["the card: nothing they would notice"]
+    L -->|some| R["the owner's reader, write_news"]
+    R -->|written| C["the card with Klepa's words"]
+    R -->|nothing worth it| N
+    R -->|"failed or too late"| W["English: the first three lines;<br/>else: where to read it"]
+```
 - **The look when the owner asks (#1293).** «Check for updates» stands under the status, wherever Core can start an
   upgrade, so not in the HOLD of a restore. A press reads GitHub's latest release at once, beside the other presses,
-  for 20 seconds at most, and always gets one answer: the same offer, also for a version that was offered before or put
+  for 20 seconds at most, and always gets an answer: the same offer (with a word before it when what is new takes longer, above), also for a version that was offered before or put
   off; that nothing newer is out, with the installed version; that GitHub could not be asked; or that an upgrade is
   running. Presses while the look is under way, or within ten seconds of its answer, are the same question. The button
   installs nothing. What it offers is marked in `alert_state` like a daily offer, so the daily look does not offer that
@@ -1449,7 +1485,8 @@ sequenceDiagram
     participant O as owner (service bot)
     alt once a day
         S->>GH: releases/latest
-        S->>O: «Klepa X is out» [Upgrade] [Not now], once per version
+        S->>GH: SHA256SUMS and CHANGELOG.md of vX
+        S->>O: «Klepa X is out», what is new, [Upgrade] [Not now], once per version
     else the owner asks
         O->>S: Check for updates
         S->>GH: releases/latest, at once

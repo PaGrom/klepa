@@ -648,9 +648,11 @@ class AdapterServer:
             if kind == "nudge":  # bills PR 2b: the morning's bills to pay, in Klepa's words
                 return {"ok": True, "instruction": nudge_instruction(self.locale.code),
                         "tools_allow": list(NUDGE_TOOLS), "failure": ""}  # fmt: skip
-            if kind == "news":  # #1148: what is new after an upgrade
-                return {"ok": True, "instruction": news_instruction(self.locale.code), "tools_allow": list(NEWS_TOOLS),
-                        "failure": ""}  # fmt: skip
+            if kind == "news":  # #1148: what is new after an upgrade, or for the card of a version that is out (#1267)
+                news = None if self.reader is None else self.reader.news
+                out = news is not None and news.is_card(unit)
+                return {"ok": True, "instruction": news_instruction(self.locale.code, out=out),
+                        "tools_allow": list(NEWS_TOOLS), "failure": ""}  # fmt: skip
             if kind == "forget":  # #627: the lines of a forgotten thing in one member's notes
                 return {"ok": True, "instruction": forget_instruction(), "tools_allow": list(FORGET_TOOLS),
                         "failure": ""}  # fmt: skip

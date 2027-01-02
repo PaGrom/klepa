@@ -1,6 +1,6 @@
 # Upgrading Klepa
 
-When a new version is out, the service bot says so once, with «Upgrade» and «Not now». The press is all it takes.
+When a new version is out, the service bot says so once, with what is new in it, «Upgrade» and «Not now». The press is all it takes.
 To look at once, or to have a version offered again that you put off, press «Check for updates» under the status in the service chat.
 At the Mac, either command upgrades the Klepa named `family` to the latest release:
 

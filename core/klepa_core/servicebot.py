@@ -9,7 +9,7 @@ import secrets
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import __version__, releases, statuscard, upgrade_job
 from .aio import sleep_or_stop, until_stopped
@@ -34,12 +34,16 @@ from .telegram.client import (
 )
 from .upgrade_job import STARTING_KEY, UpgradeRunning
 
+if TYPE_CHECKING:
+    from .releasecard import ReleaseCard, Told
+
 BIND_CODE_BYTES = 16  # 128 bits
 RELEASE_BUTTON_TTL_SECONDS = 14 * 24 * 3600.0  # a release offer waits two weeks for the owner
 MODEL_GONE_SECONDS = 3600.0  # the offer of the account's models, at most once an hour
 _MODEL_ACTION = "model:"
 _UPGRADE_ACTION = "upgrade:"
 _LATER_ACTION = "upgrade_later:"
+_OFFER = "release_offer:"  # in alert_state, with the version: its card was sent
 OWN_ACTION = "own:"  # what is a part of Klepa (#1112): own:<entry> shows its card, own:<entry>:<on|off>:<person>
 SEARCH_ACTION = "search:"  # web search (#1238): its card, connect, and <on|off>:<person>
 MODULE_ACTION = "module:"  # a module's card (#635): module:<request>:<hash of what it showed>:<choice>
@@ -192,6 +196,7 @@ class ServiceBot:
         # A newer release (the installer design, section 6): offered once, and the owner's press starts the upgrade.
         self.on_upgrade: Callable[[str], None] | None = None
         self.latest: Callable[[], Release | None] = releases.latest  # what the owner's own look asks (#1293)
+        self.card: ReleaseCard | None = None  # what a new version brings, for its offer (#1267)
         self.asking: asyncio.Task[None] | None = None  # that look, while it is under way
         self.mono: Callable[[], float] = time.monotonic  # for these two: a clock set back opens no gap
         self._asked_at = float("-inf")  # when the last one was answered
@@ -433,13 +438,16 @@ class ServiceBot:
         rows: list[list[tuple[str, str]]] | None = None,
         alert: str | None = None,
         ttl: float = BUTTON_TTL_SECONDS,
+        also: Callable[[], None] | None = None,
     ) -> bool:
         """`rows` of (label, action); by default one row of the status actions. With `alert`, its class is marked sent
-        in the same transaction."""
+        in the same transaction, and `also` runs in it."""
         with transaction(self.conn):
             queued = self._queue_with_buttons(key, chat_id, text, reply_to, rows=rows, ttl=ttl)
             if queued and alert is not None:
                 self._mark_alert(alert)
+            if queued and also is not None:
+                also()
         return queued
 
     def _queue_with_buttons(
@@ -569,27 +577,38 @@ class ServiceBot:
             f"model_switching:{action_id}", chat_id, self.cfg.locale.service_text("model_switching", model=model)
         )
 
-    def offer_release(self, release: Release, asked: str | None = None) -> bool:
+    def offered(self, version: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM alert_state WHERE class=?", (_OFFER + version,)).fetchone() is not None
+
+    def offer_release(self, release: Release, asked: str | None = None, told: Told | None = None) -> bool:
         """A release newer than this Core, offered once per version with «upgrade» and «not now». `asked`: the key of
         the answer to the owner who asked, offered as often as they ask; the daily look then leaves that version out.
-        True when queued."""
+        `told`: the card with what is new in it (#1267). True when queued."""
         if not newer(release.version, self.version):
             return False
-        offered = f"release_offer:{release.version}"
-        known = self.conn.execute("SELECT 1 FROM alert_state WHERE class=?", (offered,)).fetchone() is not None
-        if known and asked is None:
+        offered = _OFFER + release.version
+        if asked is None and self.offered(release.version):
             return False
         chat_id = owner_service_chat(self.conn, self.cfg)
         if chat_id is None:
             return False
         locale = self.cfg.locale
-        text = locale.service_text("release_offer", version=release.version, url=release.url)
+        text = None if told is None else told.text
+        if text is None:
+            text = locale.service_text("release_offer", version=release.version, url=release.url)
+        news = None if self.card is None or told is None or not told.news else self.card.news
         row = [
             (locale.service_text("upgrade_button"), _UPGRADE_ACTION + release.version),
             (locale.service_text("upgrade_later_button"), _LATER_ACTION + release.version),
         ]
         queued = self._send_with_buttons(
-            asked or offered, chat_id, text, rows=[row], alert=offered, ttl=RELEASE_BUTTON_TTL_SECONDS
+            asked or offered,
+            chat_id,
+            text,
+            rows=[row],
+            alert=offered,
+            ttl=RELEASE_BUTTON_TTL_SECONDS,
+            also=None if news is None else lambda: news.offered(release.version),
         )
         if queued:
             self.events.log("release_offered", {"version": release.version, "asked": asked is not None})
@@ -602,8 +621,12 @@ class ServiceBot:
         except Exception as exc:  # the network, GitHub, its answer: none of it may stop the scheduler
             self.events.log("release_check_failed", {"error": type(exc).__name__})
             return
-        if release is not None:
+        if release is None or not newer(release.version, self.version) or self.offered(release.version):
+            return
+        if self.card is None:
             self.offer_release(release)
+        else:  # its loop sends the offer, with what is new: the jobs after this one do not wait for the words
+            self.card.take(release)
 
     def _ask_for_updates(self, key: str, chat_id: int) -> None:
         """The owner's press (#1293): a look at GitHub now, beside the other presses, which do not wait for it. A press
@@ -626,15 +649,23 @@ class ServiceBot:
                     text = say("updates_unknown" if daily else "updates_unknown_no_daily")
                 else:
                     if not self._upgrading():  # the owner may have pressed an older offer meanwhile
-                        if release is not None and newer(release.version, self.version):
-                            self.offer_release(release, asked=key)
-                            return
-                        text = say("updates_none", version=self.version)
+                        if release is None or not newer(release.version, self.version):
+                            text = say("updates_none", version=self.version)
+                        else:
+                            told = None if self.card is None else await self._told(self.card, release, key, chat_id)
+                            if not self._upgrading():
+                                self.offer_release(release, asked=key, told=told)
+                                return
             self.outbox.enqueue_text(key, chat_id, text)
         except Exception as exc:
             self.events.log("updates_not_told", {"error": type(exc).__name__})
         finally:
             self._asked_at = self.mono()
+
+    async def _told(self, card: ReleaseCard, release: Release, key: str, chat_id: int) -> Told:
+        """What the version brings; when that takes longer, they hear at once that she is looking (#1267)."""
+        looking = self.cfg.locale.service_text("release_looking", version=release.version)
+        return await card.asked(release, lambda: self.outbox.enqueue_text(f"{key}:looking", chat_id, looking))
 
     def _just_started(self) -> bool:
         """An upgrade was started a moment ago: its job may not hold the lock yet, and a second start would end it."""
@@ -677,6 +708,8 @@ class ServiceBot:
         if self._just_started():  # by an offer that was spent, before this one was made
             self.outbox.enqueue_text(f"upgrade_running:{action_id}", chat_id, locale.service_text("upgrade_running"))
             return
+        if self.card is not None:
+            self.card.news.pressed(version)
         # in the database before the job can stop Core, which withdraws it unsent; held until the job has started (#189)
         starting = f"{STARTING_KEY}{action_id}"
         text = locale.service_text("upgrade_starting", version=version)

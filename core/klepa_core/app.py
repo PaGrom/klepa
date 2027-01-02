@@ -101,6 +101,7 @@ from .processing.readers import PAGES, Readers
 from .processing.removal import remove as remove_folder
 from .processing.sandbox import sandbox_available, sandbox_for
 from .recurrence import in_quiet_hours
+from .releasecard import ReleaseCard
 from .reminders import Reminders
 from .rounds import store as rounds_store
 from .rounds.around import Arounds
@@ -2218,11 +2219,15 @@ async def run_service(
                     side_loops += _service_loops(cfg, service_bot, service_outbox)
                     news = upgrade_job.News(cfg, conn, service_outbox, events)
                     news.with_resume = service_bot.queue_with_resume
+                    installed = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
+                    owner = next(member.person_id for member in cfg.members if member.role == "owner")
+                    on = functools.partial(whatsnew.is_on, installed, cfg)
+                    new = WhatsNew(conn, events, owner, on, locale=cfg.locale)
+                    new.begin()
+                    paused = lambda: supervisor is not None and supervisor.paused  # noqa: E731
+                    service_bot.card = ReleaseCard(cfg, new, service_bot.offer_release, events, paused=paused)  # #1267
+                    side_loops.append(("release_card", service_bot.card.run))
                     if host is not None and host.reader is not None:  # #1148: the owner's reader says what is new
-                        installed = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
-                        owner = next(member.person_id for member in cfg.members if member.role == "owner")
-                        on = functools.partial(whatsnew.is_on, installed, cfg)
-                        new = WhatsNew(conn, events, owner, on, locale=cfg.locale)
                         new.turns, new.limited = True, host.reader.limited
                         host.reader.news = host.tools.news = news.whatsnew = new
                         host.queue.news_text = new.turn_text

@@ -4092,6 +4092,66 @@ async def test_channel_after_an_upgrade_one_message_says_what_is_new(stand_args,
         assert query(live.cfg, f"SELECT name FROM news_told WHERE name = '{__version__}'")
 
 
+async def test_channel_asked_for_updates_the_card_says_what_the_new_version_brings(
+    stand_args, fake_model, tmp_path, monkeypatch
+):
+    """#1267: the owner's press; the release's changelog, checked; the owner's reader, told that it is not installed;
+    and one card with its words and the buttons."""
+    import hashlib
+
+    from klepa_core import releasecard, releases
+
+    body = b"## [99.0.0] - 2026-01-01\n\n### Added\n- A photo of a paper is put to its older one.\n"
+    files = {"CHANGELOG.md": body, "SHA256SUMS": f"{hashlib.sha256(body).hexdigest()}  CHANGELOG.md\n".encode()}
+    monkeypatch.setattr(releases, "latest", lambda: releases.Release("99.0.0", "https://example.com/v99"))
+    get = lambda url: files[url.rpartition("/")[2]]  # noqa: E731
+    monkeypatch.setitem(releasecard.ReleaseCard.__init__.__kwdefaults__, "get", get)
+    seen = []
+
+    def script(request):
+        if "klepa__write_news" in request.human:
+            seen.append(request.system)
+            if not request.tool_results:
+                return fakemodel.Call("klepa__write_news", {"text": "NEWS: photos find their paper", "ids": ["n1"]})
+            return fakemodel.Say("done")
+        return fakemodel.Say("ANSWERED")
+
+    fake_model.script = script
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+
+        def cards():
+            sent = [each["params"] for each in live.alerts.sent]
+            return [each for each in sent if each.get("text", "").startswith("🆕")]
+
+        say = live.cfg.locale.service_text
+        live.alerts.add_text(OWNER, "/status")
+        await press_service(live, say("check_updates_button"))
+        await wait_until(cards, timeout=90)
+        [card] = cards()
+        news = say("release_new", news="NEWS: photos find their paper", url="https://example.com/v99")
+        assert card["text"] == say("release_card", version="99.0.0", news=news)
+        assert say("upgrade_button") in json.dumps(card["reply_markup"], ensure_ascii=False)
+        assert seen
+        assert all("not installed yet" in system for system in seen)
+        assert query(live.cfg, "SELECT name FROM news_told WHERE name = 'offered:99.0.0'")
+
+
+async def press_service(live, label):
+    """The owner presses the newest button with this label in the service bot's chat."""
+
+    def found():
+        for item in reversed(live.alerts.sent):
+            for row in (item["params"].get("reply_markup") or {}).get("inline_keyboard") or []:
+                for button in row:
+                    if button["text"] == label:
+                        return item["message"], button["callback_data"]
+        return None
+
+    await wait_until(found, timeout=120)
+    live.alerts.press(OWNER, *found())
+
+
 async def test_channel_an_imported_group_becomes_its_pdf_by_a_job(stand_args, fake_model, tmp_path):
     """#412: two photos the importer brought over, read, grouped: a job of the agent RPC with the arrange instruction
     calls make_pdf with both; Core builds the PDF with its real renderer, keeps it, and sends nothing."""
