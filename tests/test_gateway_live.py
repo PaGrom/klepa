@@ -3610,7 +3610,7 @@ async def test_channel_what_is_new_is_answered_to_each_from_the_shipped_changelo
             live.telegram.add_text(person, f"what is new in you? {word}")
             await wait_until(lambda count=count: live.sent().count("ANSWER") == count, timeout=120)
     for body, said in got.values():
-        assert "klepa_news(days: number): What is new in Klepa." in body
+        assert "klepa_news(days: number): What is new in Klepa. A month is 30." in body
         assert for_all in said
         assert TELL in said
     assert owners not in got["member"][1]

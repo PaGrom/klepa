@@ -1415,11 +1415,12 @@ flowchart TD
     U -->|written| M["one message: the plain sentence<br/>and Klepa's words; the version is marked"]
 ```
 - **"What is new?" at any time (#1267).** Code: `newsdesk.py`, the entry `NEWS` in `modules/builtin.py`. Every person's
-  prompt has the line `klepa_news(days: number): What is new in Klepa.` among the modules, and the model calls it through
+  prompt has the line `klepa_news(days: number): What is new in Klepa. A month is 30.` among the modules, and the model calls it through
   `klepa__module` when somebody asks about Klepa herself. Core reads the changelog that came with it and answers with
   the lines of that many days back (1 to 366), by the day a version came out and not the day it was installed here,
-  newest first and repairs last in a version, 40 at most, and how many more there are. A version that is not installed is
-  left out. With nothing in those days it gives the newest version that has something for this person. How to tell them
+  newest first and repairs last in a version. Two thirds of the lines are repairs, and a month has over a hundred: so all
+  that is new is given, up to 100 lines, repairs only while there are fewer than 40 in all, and how many are left out. A
+  version that is not installed is no part of it. With nothing in those days it gives the newest version that has something for this person. How to tell them
   (a few that matter to this person, the rest when they ask) stands in the answer, so it costs no prompt anything.
   - Each person gets what is for them (`newsdesk.has`): what a line needs must be on for this very person, while the news
     after an upgrade ask whether anybody here has it. A member never hears of something that is off for them, nor that
@@ -1441,7 +1442,7 @@ flowchart TD
     W -->|"yes, or it needs nothing"| T[told]
     O --> D{"any in those days?"}
     T --> D
-    D -->|yes| L["40 lines at most,<br/>and how many more"]
+    D -->|yes| L["what is new, and repairs<br/>while there is room"]
     D -->|no| F["the newest version<br/>with something for them"]
 ```
 - **Pruning.** Only the old and the new venv are kept, and the last two copies aside. In the unnamed install's root,

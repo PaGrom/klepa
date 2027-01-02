@@ -1,5 +1,6 @@
 """Core with modules (#635): what it ends at its start, what it runs, and what it leaves behind when it stops."""
 
+import dataclasses
 import json
 import subprocess
 import time
@@ -154,6 +155,9 @@ def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
     assert news.offer() == "99.0.0"
     assert [news.has(person, "links") for person in ("member", "owner")] == [True, False]
     assert not news.has("member", "web-search")
+    assert not news.has("member", "reactions")
+    with_them = dataclasses.replace(cfg, host=SimpleNamespace(reactions=True))
+    assert app._news_desk(with_them, host, hub, bot, EventLog(conn)).has("member", "reactions")
     host.adapter.searchers.add("member")  # the running set: the setup card changes it without a restart
     assert news.has("member", "web-search")
     assert bot.on_modules == desk.list_pressed

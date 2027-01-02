@@ -865,12 +865,18 @@ def _modules(
             loops.append(("search_setup", search.run))
         desk.offer_by_word(hub)
         loops.append(("module_desk", desk.run))
-    hub.builtins[f"{NEWS.id}_news"] = NewsDesk(  # #1267: "what is new?", of everybody
+    hub.builtins[f"{NEWS.id}_news"] = _news_desk(cfg, host, hub, bot, events).ask
+    return loops
+
+
+def _news_desk(cfg: Config, host: HostParts, hub: ModuleHub, bot: ServiceBot | None, events: EventLog) -> NewsDesk:
+    """#1267: "what is new?", of everybody."""
+    return NewsDesk(
         events,
         next(member.person_id for member in cfg.members if member.role == "owner"),
         functools.partial(
             newsdesk.has,
-            store,
+            hub.store,
             searchers=host.adapter.searchers,
             reactions=cfg.host is not None and cfg.host.reactions,
         ),
@@ -878,8 +884,7 @@ def _modules(
         zone=hub.zone,
         offer=lambda: None if bot is None else bot.offer_waits(),
         card=lambda: f"{MODULES_CARD.id}_card" in hub.builtins,
-    ).ask
-    return loops
+    )
 
 
 def _search_setup(

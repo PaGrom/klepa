@@ -19,7 +19,7 @@ from klepa_core.modules import desk as desk_module
 from klepa_core.modules.budget import modules_part, person_cost
 from klepa_core.modules.builtin import NEWS, builtin_lines
 from klepa_core.modules.bundle import BundleRefused, read_bundle
-from klepa_core.newsdesk import LINES, TELL, NewsDesk, has
+from klepa_core.newsdesk import LINES, NEW_LINES, PICK, TELL, NewsDesk, has
 from klepa_core.releases import newer
 from modules_kit import write_bundle
 
@@ -29,6 +29,7 @@ ROUNDS = "Klepa can write first. It is off until you turn it on."
 SEEN = "Klepa sees the reactions under her messages."
 MAIL = "Mail from three mailboxes is read together."
 OLD = "A reminder can come once."
+LINE = "klepa_news(days: number): What is new in Klepa. A month is 30."
 
 
 def log_of(*parts):
@@ -109,13 +110,38 @@ async def test_a_version_that_is_not_installed_is_no_news_yet(news):
     assert rows(await told(news)) == [PAPER]
 
 
-async def test_no_more_than_forty_lines_and_how_many_more_there_are(news):
+def many(kind, first, last, day="2026-06-30"):
+    return [(f"0.2.{n}", day, kind, f"{kind} {n} is here.", None) for n in range(first, last, -1)]
+
+
+async def test_repairs_of_last_week_push_out_nothing_new_of_the_month(news):
+    """A month has over a hundred lines, most of them repairs: cut by age alone it was the last eight days."""
     news.path.write_text(
-        log_of(*((f"0.2.{n}", "2026-06-30", "Added", f"Line {n} is here.", None) for n in range(50, 0, -1)))
+        log_of(*many("Fixed", 200, 140), *many("Added", 140, 110, "2026-06-10"), *many("Fixed", 110, 90, "2026-06-09"))
     )
+    found = rows(await told(news))
+    assert found == [f"Fixed {n} is here." for n in range(200, 190, -1)] + [
+        f"Added {n} is here." for n in range(140, 110, -1)
+    ]
+    assert len(found) == LINES
+    assert "Not shown here: 70 repairs of those days" in await told(news)
+
+
+async def test_what_is_new_is_cut_only_when_there_is_very_much_of_it(news):
+    news.path.write_text(log_of(*many("Changed", 130, 0), *many("Security", 0, -1)))
     text = await told(news)
-    assert rows(text) == [f"Line {n} is here." for n in range(50, 50 - LINES, -1)]
-    assert "10 more" in text
+    assert rows(text) == [f"Changed {n} is here." for n in range(130, 130 - NEW_LINES, -1)]
+    assert "Not shown here: 1 repairs and 30 older things of those days" in text
+
+
+async def test_all_is_shown_when_it_is_not_much(news):
+    assert "Not shown" not in await told(news)
+
+
+async def test_only_who_got_more_than_a_few_is_to_be_offered_the_rest(news):
+    assert (await told(news)).endswith(TELL)
+    news.path.write_text(log_of(*many("Added", 5, 0)))
+    assert (await told(news)).endswith(f"{PICK} {TELL}")
 
 
 async def test_with_nothing_in_those_days_the_newest_that_is_for_them_is_told(news):
@@ -207,6 +233,8 @@ async def test_the_owner_alone_hears_of_a_version_whose_card_waits(news):
     assert "0.3.11" in text
     assert "service chat" in text
     assert "0.3.11" not in await told(news)
+    news.path.write_text("")
+    assert "0.3.11" in await told(news, person="owner")
 
 
 # ---- the names of the chat -------------------------------------------------------------------------------------------
@@ -265,9 +293,9 @@ def stand(core_db, tmp_path, news):
 
 def test_everybody_has_it_without_being_given_it(stand):
     for person in ("owner", "member"):
-        assert stand.hub.part(person) == modules_part([], own=["klepa_news(days: number): What is new in Klepa."])
+        assert stand.hub.part(person) == modules_part([], own=[LINE])
     stand.install("member")
-    assert stand.hub.part("member").endswith("\nklepa_news(days: number): What is new in Klepa.")
+    assert stand.hub.part("member").endswith(f"\n{LINE}")
 
 
 def test_it_is_there_only_where_something_answers_and_the_modules_work(stand, core_db, tmp_path):
@@ -306,7 +334,8 @@ def test_the_desk_counts_its_line_for_everybody(stand, monkeypatch):
 
 def test_the_line_is_as_short_as_was_measured():
     [line] = builtin_lines(NEWS)
-    assert len(line.encode()) + 1 <= 49
+    assert line == LINE
+    assert len(line.encode()) + 1 <= 63  # as the sentence of the links that made room for it
 
 
 def test_the_shipped_changelog_has_something_for_a_member_without_anything(core_db):

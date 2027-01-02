@@ -25,12 +25,15 @@ if TYPE_CHECKING:
     from .modules.store import ModuleStore
 
 DAYS = 366
-LINES = 40
+LINES = 40  # as many, filled up with repairs; a month has over a hundred lines, two thirds of them repairs
+NEW_LINES = 100  # but all that is new, up to these: else the repairs of a week push out the new things of a month
 _CARDS = {"links": "links", "rounds": "rounds", WEB_SEARCH: "search"}  # what modules_card calls it; a module: all
+PICK = "Tell them the two to four of these that matter most to them, and then offer to tell the rest."
+FEW = 4
 TELL = (
-    "Tell them the two to four of these that matter most to them, each in a sentence of your own words, in their "
-    "language. Then offer to tell the rest. Say only what stands here, and no versions or dates unless they ask. Where "
-    "it says that something is on for them, do not speak of turning it on. A name in quotes is what the chat shows."
+    "Each in a sentence of your own words, in their language. Say only what stands here, and no versions or dates "
+    "unless they ask. Where it says that something is on for them, do not speak of turning it on. A name in quotes is "
+    "what the chat shows."
 )
 UNREAD = "You cannot tell now what is new: the list could not be read. Say so."
 
@@ -110,16 +113,27 @@ class NewsDesk:
             found = [line for line in lines if line.version == lines[0].version]
             head = f"Nothing new for them in the last {days} days. The newest before that:"
         else:
-            return "Nothing new for them."
-        parts = [head]
-        for (version, day), those in groupby(found[:LINES], key=lambda line: (line.version, line.day)):
+            head = "Nothing new for them."
+        parts, shown = [head], self._shown(found)
+        for (version, day), those in groupby(shown, key=lambda line: (line.version, line.day)):
             listed = (f"- {named(line.text, names)}{self._stands(person, line)}" for line in those)
             parts.append("\n".join([f"{version}, {day}", *listed]))
-        if len(found) > LINES:
-            parts.append(f"And {len(found) - LINES} more, older ones of those days: ask for fewer days to see less.")
+        if left := [line for line in found if line not in shown]:
+            repairs = sum(line.kind in REPAIRS for line in left)
+            older = f" and {len(left) - repairs} older things" if len(left) > repairs else ""
+            parts.append(
+                f"Not shown here: {repairs} repairs{older} of those days. A few days alone show their repairs."
+            )
         if person == self.owner and (waiting := self.offer()) is not None:
             parts.append(f"Version {waiting} is out and not installed yet: its card waits in their service chat.")
-        return "\n\n".join([*parts, TELL])
+        return "\n\n".join([*parts, f"{PICK} {TELL}" if len(shown) > FEW else TELL])
+
+    @staticmethod
+    def _shown(found: list[Line]) -> list[Line]:
+        """In their order: what is new, and the newest repairs while there is room."""
+        new = [line for line in found if line.kind not in REPAIRS][:NEW_LINES]
+        repairs = [line for line in found if line.kind in REPAIRS][: max(0, LINES - len(new))]
+        return [line for line in found if line in new or line in repairs]
 
     def _stands(self, person: str, line: Line) -> str:
         """Whether they have what the line speaks of now: "off until you turn it on" was true on the day it came."""

@@ -139,7 +139,7 @@ NEWS = Builtin(
     {
         "news": {
             "class": "builtin",
-            "description": "What is new in Klepa.",
+            "description": "What is new in Klepa. A month is 30.",
             "logged": ("days",),
             "schema": {"type": "object", "properties": {"days": {"type": "integer"}}, "required": ["days"]},
         }
