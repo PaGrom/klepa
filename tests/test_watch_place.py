@@ -351,6 +351,21 @@ def test_a_page_built_anew_has_no_place_to_look_at(chair):
     assert look(chair, page("Shop", "199 €", "Buy", own=price("199"))).kind == "ask"
 
 
+@pytest.mark.parametrize("own", [None, DATA])
+def test_a_price_that_stands_twice_has_two_places(own):
+    """At the top and above the basket: what stands beside the second one is no news either."""
+    far = [f"Line {n}" for n in range(6 * NEAR)]
+    lines = [*CHAIR, *far, "Your basket", "249 €", "Lamp 15 €", "Table 99 €"]
+    place, seen = place_of(page(*lines, own=own), [2], "price"), marks(lines)
+    assert look(place, page(*lines, own=own), seen=seen).kind == "same"
+    now = [line.replace("249", "199") for line in lines]
+    found = look(place, page(*now, own=own and price("199")), seen=seen)
+    assert found.kind == ("ask" if own is None else "so")
+    assert not {len(CHAIR) + 2 * NEAR, len(CHAIR) + 3 * NEAR} & {*found.new, *found.beside}  # between the two
+    one = look(place, page(*changed("249 €", "199 €").lines, *lines[len(CHAIR) :], own=own), seen=seen)
+    assert one.kind == "ask"
+
+
 def test_a_line_that_stands_often_says_not_where_the_place_was():
     lines = ["Buy", *CHAIR, *(f"Line {n}" for n in range(9)), "Buy", "Lamp"]
     place = place_of(page(*lines), [3], "price")

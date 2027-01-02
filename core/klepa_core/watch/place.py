@@ -213,8 +213,7 @@ def _by_data(
     now = _place(page, giving[:1], own)
     if not held.cheap(own) or own.there is False:
         return Found("moved", now)
-    marked = {mark(line) for line in page.lines}
-    alone = len(asks.new) == 1 and place.around <= marked
+    alone = len(marks(page.lines[at] for at in asks.new)) == 1 and place.around <= marks(page.lines)
     if there_again or held.cheap(held.own) or not alone:
         return asks
     return Found("so", now)
@@ -232,17 +231,19 @@ def _region(place: Place, marked: Sequence[str], stands: Sequence[int], lost: bo
     found = {at + step for at in stands for step in range(-NEAR, NEAR + 1)}
     if lost or not stands:
         known = [at for at, one in enumerate(marked) if one in place.around and marked.count(one) == 1]
-        if known:
-            found |= set(range(min(known) - NEAR, max(known) + NEAR + 1))
+        found |= {at + step for at in known for step in range(-NEAR, NEAR + 1)}
     return {at for at in found if 0 <= at < len(marked)} or None
 
 
 def _place(page: Page, at: Sequence[int], own: Own | None) -> Place:
+    """A line that stands there often has as many places: nobody knows which of them is the thing's."""
     lines = tuple(dict.fromkeys(page.lines[one] for one in at))[:MOST_LINES]
     marked = [mark(line) for line in page.lines]
+    own_marks = marks(lines)
+    at = [one for one, its in enumerate(marked) if its in own_marks]
 
     def near(steps: int) -> frozenset[str]:
         there = {one for each in at for one in range(max(0, each - steps), min(len(marked), each + steps + 1))}
-        return frozenset(marked[one] for one in there) - marks(lines)
+        return frozenset(marked[one] for one in there) - own_marks
 
     return Place(lines, near(NEAR), own, tuple(marked.count(mark(line)) for line in lines), near(2 * NEAR))
