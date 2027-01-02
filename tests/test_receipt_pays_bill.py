@@ -327,8 +327,9 @@ def test_the_button_then_stands_for_all_of_the_line(fb, morning):  # noqa: F811
 
 
 @pytest.mark.parametrize("fresh", [True, False])
-@pytest.mark.parametrize(("who", "private", "asked"),
-                         [("member", True, "member"), ("owner", True, "owner"), ("member", False, "owner")])  # fmt: skip
+@pytest.mark.parametrize(
+    ("who", "private", "asked"), [("member", True, "member"), ("owner", True, "owner"), ("member", False, "owner")]
+)
 def test_who_is_asked_about_a_receipt(fb, who, private, asked, fresh):  # noqa: F811
     """Of the family's the person the bill reminds, of a private one whose it is."""
     _, _, answer = doubted(fb, who=who, private=private, fresh=fresh)
