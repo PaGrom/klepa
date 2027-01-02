@@ -72,7 +72,7 @@ def test_nobody_puts_it_on_another(box, chat, name):  # noqa: F811
     if chat == MEMBER:
         says(box, MEMBER, "I pay the internet", **PAID_BY_ME)
     had = payer(box[0].conn)
-    with pytest.raises(ToolRefused, match=f"only {name} can"):
+    with pytest.raises(ToolRefused, match=f"only {name} can .* do not say or note that {name} pays it"):
         says(box, chat, f"{name} pays the internet", id="i1", payer=name, text="Internet and phone")
     assert payer(box[0].conn) == had
     assert box[0].conn.execute("SELECT text FROM item").fetchone()[0] == "Internet"
@@ -145,6 +145,7 @@ def test_who_paid_it_until_now_is_told_once(box):  # noqa: F811
     line = locale.text("bill_taken_by").format(who="Member", text="Internet")
     assert texts(conn, "bill_taken") == [(OWNER, line)]
     assert "Owner" in answer["say"]
+    assert "2 days before its day, on it, then each morning till paid" in answer["say"]  # not every morning before it
     again = says(box, MEMBER, "I pay the internet", **PAID_BY_ME)  # it is theirs already
     assert len(texts(conn, "bill_taken")) == 1
     assert "Owner" not in again["say"]

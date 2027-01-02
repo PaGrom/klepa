@@ -659,7 +659,7 @@ def _kept_as_before(box: ToolBox, caller: Caller, item: int) -> dict[str, Any]:
 
 ONLY_THEY_TAKE_IT = (
     "Nothing was changed: a bill is taken over by who pays it, so only {who} can do that, by telling Klepa that they "
-    "pay it. Say so; make any other change without payer"
+    "pay it. Say so, and until then do not say or note that {who} pays it; make any other change without payer"
 )
 NO_WORD_OF_THEIRS = (
     "Nothing was changed: no word of this person's has the bill, so there is none to take back; {who} pays it. Another "
@@ -670,7 +670,10 @@ STILL_PAYS = (
     "; by their word they also pay {things}, and still do: if that is the word they take back, call plan with that id "
     "and payer: none"
 )
-TAKEN_OVER = ". Its morning line comes to them from now on and to {who} no more; Core tells {who}"
+TAKEN_OVER = (
+    f". Its morning line comes to them from now on, {LEAD_DAYS} days before its day, on it, then each morning till "
+    "paid, and to {who} no more; Core tells {who}"
+)
 
 
 def _takes_back(params: dict[str, Any]) -> bool:
