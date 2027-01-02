@@ -368,6 +368,29 @@ def test_a_low_number_alone_is_never_a_counter():
     assert compare("price", place, seen, page(*lines, "199", own=None), 236.55).kind == "ask"
 
 
+@pytest.mark.parametrize(
+    ("words", "date"),
+    [
+        ("12{}", "12.06.2027"),
+        ("12:{}", "19:30"),
+        ("({})", "(12.06.2027)"),
+        ("12/{}", "12/06"),
+        ("3 January 20{}", "12 January 2027"),
+    ],
+)
+def test_a_date_alone_in_its_line_is_never_taken_for_a_counter(words, date):
+    lines = ("Festival", "The dates will follow")
+    place, seen = ticked(lines, [1], "words", words)
+    assert compare("words", place, seen, page(*lines, date, own=None), None).kind == "ask"
+
+
+@pytest.mark.parametrize("what", ["stock", "words"])
+def test_how_many_have_rated_it_is_no_news_to_any_watch(what):
+    lines = ("Lamp", "Sold out")
+    place, seen = ticked(lines, [1], what, "4,7 (12{})")
+    assert compare(what, place, seen, page(*lines, "4,7 (1299)", own=None), None).kind == "same"
+
+
 def test_a_programme_of_many_such_lines_is_no_counter():
     lines = ("Festival", "The dates follow")
     place, seen = place_of(page(*lines, own=None), [1], "words"), marks(lines)

@@ -13,6 +13,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
+from ..links.choose import names_a_day
 from ..links.price import Own
 from ..payments import written_numbers
 
@@ -337,14 +338,18 @@ def _region(place: Place, marked: Sequence[str], spots: Sequence[int | None]) ->
 
 def _form(line: str, below: float | None) -> str | None:
     """A line without its numbers, for a clock and a counter. Apart when it gives a price they would wait for. None: it
-    has no number, or it is hardly more than such a price."""
+    has no number, or it may be what they wait for: such a price alone, or, where they wait for no price, a day or a
+    time. There a line of hardly a word is a counter only with brackets, as after the stars of a thing."""
     if _NUMBER.search(line) is None:
         return None
+    shape = _shape(line)
+    worded = sum(char.isalpha() for char in shape) >= 4
+    if below is None:
+        return shape if (worded or "(" in shape) and not names_a_day(line) else None
     if not _gives_low(line, "price", below):
-        return _shape(line)
-    worded = sum(char.isalpha() for char in _shape(line)) >= 4
-    bare = _shape(line) != "#" and not any(written_numbers(line).values())
-    return _shape(line) + " cheap" if worded or bare else None
+        return shape
+    bare = shape != "#" and not any(written_numbers(line).values())
+    return shape + " cheap" if worded or bare else None
 
 
 def _shape(line: str) -> str:

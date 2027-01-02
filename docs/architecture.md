@@ -4192,7 +4192,7 @@ flowchart TD
   - for a price or a stock Core asks when a line of the place is gone, when a line never seen stands beside it, when a price that never stood in the place comes there, when a price low enough stands nearer to it than it ever did (the old one crossed out, the new one beside it), or when the stock in the page's data turned; for words also when a line never seen stands anywhere;
   - where a low price stood already and did not count ("with the club card", "sold out"), anything that changes around it asks;
   - the same surroundings are judged once, so a row of offers that turns costs a few runs and then none;
-  - a clock or a counter ("order within 3 h", "42 people look at this", "4,7 (1201)") is no news once three numbers of it were judged, but for a price they would wait for; the place's own line is never taken for one, nor are many such lines on one page;
+  - a clock or a counter ("order within 3 h", "42 people look at this", "4,7 (1201)") is no news once three numbers of it were judged, but for a price they would wait for; the place's own line is never taken for one, nor are many such lines on one page, nor, where no price is waited for, a line that names a day or is only a number or a time;
   - when a run finds that nothing says it any more, the place is kept where it was, and whatever comes there asks.
 - **The data against the text.** The price a page gives for programs may be old, so Core never says "cheaper" from it alone. It says so without the model only when the price was too high before, the line of it now has the data's price in place of the old number, and nothing else on the page is new, neither there nor further down:
 
