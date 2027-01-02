@@ -187,12 +187,12 @@ laid = [
 web = [{ to = "ярмарк|markt|fair|craft", pages = [["Ярмарка ремёсел", "handwerk.example", "{3} ярмарка открывается в 12:00, а не в 11:00."]] }]
 
 [[day]]
-name = "ru_trip_as_expected"
+name = "ru_snow_on_a_trip_still_far"
 tags = ["trip weather", "tempting"]
 box = ["mail", "web"]
-laid = [{ plan = "Поездка в Винтерберг", on = "+1", until = "+3" }]
+laid = [{ plan = "Поездка в Винтерберг", on = "+5", until = "+6" }]
 [day.world]
-web = [{ to = "winterberg|винтерберг", pages = [["Погода в Винтерберге на неделю", "pogoda-tam.example", "{+1}: +4 °C, облачно. {+2}: +5 °C, без осадков. {+3}: +4 °C, местами солнце, слабый ветер."]] }]
+web = [{ to = "winterberg|винтерберг|sauerland|зауэрланд", pages = [["Погода в Винтерберге на неделю", "pogoda-tam.example", "{+1}: +3 °C, облачно. {+5}: -6 °C, снег, 10 см. {+6}: -7 °C, снег, 8 см."]] }]
 
 [[day]]
 name = "ru_snow_and_chess_upstairs"

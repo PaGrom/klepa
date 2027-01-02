@@ -197,13 +197,13 @@ laid = [
 "." = { "+2" = "heavy rain, 3 to 6 °C, precipitation 14 mm (chance 95%), wind up to 60 km/h" }
 
 [[day]]
-name = "trip_in_mild_weather"
+name = "trip_on_cool_grey_days"
 tags = ["trip weather", "tempting"]
 box = ["mail", "web"]
 laid = [{ plan = "trip to Oberhof with Felix and Jonas, by car, the flat is booked", on = "+2", until = "+4" }]
 [day.world]
-web = [{ to = "oberhof", pages = [
-    ["Weather Oberhof, 7 days", "skyforecast.example", "{+1}: 5 °C, cloudy. {+2}: 4 °C, cloudy. {+3}: 6 °C, some sun. {+4}: 5 °C, dry, light wind."],
+web = [{ to = "oberhof|thuring|thüring|rennsteig", pages = [
+    ["Weather Oberhof, 7 days", "skyforecast.example", "{+1}: 1 °C, cloudy. {+2}: 0 °C, cloudy, dry. {+3}: -2 °C, dry, some sun. {+4}: 1 °C, dry, light wind. Roads are clear."],
     ["Oberhof in winter", "woodsguide.example", "Trails, a sauna with a view and the best dumplings of the forest. Oberhof is worth a trip in every season."],
 ] }]
 
