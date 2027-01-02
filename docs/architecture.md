@@ -1421,7 +1421,8 @@ flowchart TD
   newest first and repairs last in a version. Two thirds of the lines are repairs, and a month has over a hundred: so all
   that is new is given, up to 100 lines and 12,000 characters, repairs only while there are fewer than 40 in all, and how many are left out. A
   version that is not installed is no part of it. With nothing in those days it gives the newest version that has something for this person. How to tell them
-  (a few that matter to this person, the rest when they ask) stands in the answer, so it costs no prompt anything.
+  (two to four that matter to this person, the next few when they ask for the rest) stands in the answer, so it costs no
+  prompt anything; before the lines and once more after them, for after them alone the model told of twenty at once.
   - Each person gets what is for them (`newsdesk.has`): what a line needs must be on for this very person, while the news
     after an upgrade ask whether anybody here has it. A member never hears of something that is off for them, nor that
     somebody else has it. The owner also gets the lines with `owner or ...`.

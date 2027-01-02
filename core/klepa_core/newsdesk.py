@@ -29,14 +29,20 @@ DAYS = 366
 LINES = 40  # as many, filled up with repairs; a month has over a hundred lines, two thirds of them repairs
 NEW_LINES = 100  # but all that is new, up to these: else the repairs of a week push out the new things of a month
 _CARDS = {"links": "links", "rounds": "rounds", WEB_SEARCH: "search"}  # what modules_card calls it; a module: all
-PICK = "Tell them the two to four of these that matter most to them, and then offer to tell the rest."
-ALL = "Tell them these."
+# Said before the lines: after them alone the real model told of twenty things at once (played 2027-01-02).
+PICK = (
+    "Do not go through the list. Choose the two to four things that matter most to this person: a short point each, of "
+    "one line below and no more, without headings or groups. Then ask in one sentence whether to tell more. When they "
+    "ask for the rest, tell the next four or five in the same way, and ask again."
+)
+ALL = "Tell them each of these, shortly."
+AGAIN = "Now two to four short points, or the next four or five when they asked for the rest, and the question."
 FEW = 4
 AROUND_CHARS = 1_200  # of an answer, for what stands above and below the lines
 TELL = (
-    "Each in a sentence of your own words, in their language. Say only what stands here, and no versions or dates "
-    "unless they ask. Where it says that something is on for them, do not speak of turning it on. A name in quotes is "
-    "what the chat shows."
+    "Answer as in a talk, in their language and your own words. Say only what stands here, promise nothing beyond it, "
+    "and name no version, date or count unless they ask. Where it says that something is on for them, do not speak of "
+    "turning it on. A name in quotes is what the chat shows."
 )
 UNREAD = "You cannot tell now what is new: the list could not be read. Say so."
 
@@ -148,7 +154,9 @@ class NewsDesk:
             parts.append(left)
         if person == self.owner and (waiting := self.offer()) is not None:
             parts.append(f"Version {waiting} is out and not installed yet: its card waits in their service chat.")
-        return "\n\n".join([*parts, f"{PICK if len(shown) > FEW else ALL} {TELL}" if shown else TELL])
+        if len(shown) > FEW:
+            return "\n\n".join([f"{TELL} {PICK}", *parts, AGAIN])
+        return "\n\n".join([f"{TELL} {ALL}" if shown else TELL, *parts])
 
     @staticmethod
     def _shown(found: list[Line]) -> list[Line]:

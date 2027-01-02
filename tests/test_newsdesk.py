@@ -20,7 +20,7 @@ from klepa_core.modules.budget import modules_part, person_cost
 from klepa_core.modules.builtin import NEWS, builtin_lines
 from klepa_core.modules.bundle import BundleRefused, read_bundle
 from klepa_core.modules.hub import RESULT_CHARS
-from klepa_core.newsdesk import ALL, LINES, NEW_LINES, PICK, TELL, NewsDesk, has
+from klepa_core.newsdesk import AGAIN, ALL, LINES, NEW_LINES, PICK, TELL, NewsDesk, has
 from klepa_core.releases import newer
 from modules_kit import write_bundle
 
@@ -87,7 +87,7 @@ async def test_the_lines_of_those_days_stand_by_version_and_day_with_how_to_tell
     text = await told(news, 1)
     assert f"0.3.9, 2026-06-30\n- {MAIL}\n\n0.3.8, 2026-06-29\n- {PAPER}" in text
     assert OLD not in text
-    assert text.endswith(TELL)
+    assert text.startswith(TELL)
     assert OLD in await told(news, 2)
 
 
@@ -157,9 +157,13 @@ async def test_all_is_shown_when_it_is_not_much(news):
 
 
 async def test_only_who_got_more_than_a_few_is_to_be_offered_the_rest(news):
-    assert (await told(news)).endswith(f"{ALL} {TELL}")
+    few = await told(news)
+    assert few.startswith(f"{TELL} {ALL}\n\n")
+    assert AGAIN not in few
     news.path.write_text(log_of(*many("Added", 5, 0)))
-    assert (await told(news)).endswith(f"{PICK} {TELL}")
+    many_of_them = await told(news)
+    assert many_of_them.startswith(f"{TELL} {PICK}\n\n")
+    assert many_of_them.endswith(f"\n\n{AGAIN}")  # with forty lines between, the first words alone are not kept to
 
 
 async def test_with_nothing_in_those_days_the_newest_that_is_for_them_is_told(news):
