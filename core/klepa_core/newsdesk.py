@@ -67,7 +67,12 @@ def _left_out(found: list[Line], shown: list[Line]) -> str:
     said = " and ".join(f"{count} {name}{'s' if count > 1 else ''}" for count, name in counts if count)
     if not said:
         return ""
-    return f"Not shown here: {said} of those days. Ask for a few days alone to see more of them."
+    how = [f"Not shown here: {said} of those days."]
+    if repairs:
+        how.append("A few days alone show more repairs.")
+    if len(left) > repairs:  # the days always end today
+        how.append("The older things cannot be had here: fewer days do not show them.")
+    return " ".join(how)
 
 
 class NewsDesk:

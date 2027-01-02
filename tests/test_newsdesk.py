@@ -125,14 +125,17 @@ async def test_repairs_of_last_week_push_out_nothing_new_of_the_month(news):
         f"Added {n} is here." for n in range(140, 110, -1)
     ]
     assert len(found) == LINES
-    assert "Not shown here: 70 repairs of those days" in await told(news)
+    assert "Not shown here: 70 repairs of those days. A few days alone show more repairs." in await told(news)
 
 
 async def test_what_is_new_is_cut_only_when_there_is_very_much_of_it(news):
     news.path.write_text(log_of(*many("Changed", 130, 0), *many("Security", 0, -1)))
     text = await told(news)
     assert rows(text) == [f"Changed {n} is here." for n in range(130, 130 - NEW_LINES, -1)]
-    assert "Not shown here: 1 repair and 30 older things of those days" in text
+    assert (
+        "Not shown here: 1 repair and 30 older things of those days. A few days alone show more repairs. "
+        "The older things cannot be had here: fewer days do not show them."
+    ) in text
 
 
 async def test_long_lines_are_cut_before_the_answer_becomes_a_file(news):
@@ -146,7 +149,7 @@ async def test_long_lines_are_cut_before_the_answer_becomes_a_file(news):
     assert 30 < len(found) < NEW_LINES
     assert len(text) <= RESULT_CHARS
     assert found[0].startswith("Added 100 is here.")
-    assert f"Not shown here: {100 - len(found)} older things of those days" in text
+    assert f"Not shown here: {100 - len(found)} older things of those days. The older things cannot be had" in text
 
 
 async def test_all_is_shown_when_it_is_not_much(news):
