@@ -204,6 +204,7 @@ def before_the_table(conn):
         conn.execute(f"DROP TABLE {table}")
     for table in ("item", "reminder"):
         conn.execute(f"ALTER TABLE {table} DROP COLUMN text_at")
+    conn.execute("ALTER TABLE item DROP COLUMN payer")
     conn.execute("DELETE FROM schema_version WHERE version >= 64")
 
 
@@ -215,7 +216,7 @@ def test_what_stood_in_the_facts_is_held_after_the_migration(mem, state, door): 
     for step in steps:
         nora.do(step)
     before_the_table(mem[0].conn)
-    assert db.migrate(mem[0].conn) == 73
+    assert db.migrate(mem[0].conn) == 75
     nora.tells_again(door, KEPT | DAY | IN_OTHER_WORDS)
     assert the_family_knows(mem) == (
         set() if door.partition(" ")[2] in STATES[state][1] else {"Something awaits her in March"}

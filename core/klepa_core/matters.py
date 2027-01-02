@@ -338,12 +338,26 @@ def household_bill(item: sqlite3.Row) -> bool:
 
 
 def bill_person(item: sqlite3.Row, owner: str) -> str:
-    """The person a nudged bill reminds and asks (R2.0.1): the owner for the household's, its space's person for a
-    personal one, its creator for a person's own shared one (bills PR 2b)."""
-    if household_bill(item):
-        return owner
+    """The person a nudged bill reminds and asks (R2.0.1): its space's person for a personal one; of a shared one who
+    said that they pay it (#1250), else the owner for the household's, its creator for a person's own (bills PR 2b)."""
     space = str(item["space_id"])
-    return space.removeprefix("personal:") if space.startswith("personal:") else str(item["created_by"])
+    if space.startswith("personal:"):
+        return space.removeprefix("personal:")
+    return str(item["payer"]) if item["payer"] is not None else _by_rule(item, owner)
+
+
+def _by_rule(item: sqlite3.Row, owner: str) -> str:
+    return owner if household_bill(item) else str(item["created_by"])
+
+
+def take_over(conn: sqlite3.Connection, item: int, person: str, owner: str, now: float) -> str | None:
+    """A person says that they pay this bill (#1250). Who paid it until now, if that was another."""
+    row = conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+    before = bill_person(row, owner)
+    if before == person:
+        return None
+    update_item(conn, item, now, payer=None if _by_rule(row, owner) == person else person)
+    return before
 
 
 KEPT_OUT = "-"  # before a person's id in a cancelled reminder's recipients (#740)
@@ -363,13 +377,13 @@ def keep_out(conn: sqlite3.Connection, item: int, people: Collection[str]) -> No
 
 def item_visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bool:
     """§5.9 call 1: a shared matter's items are the family's; a personal matter's are its owner's; a loose item is its
-    creator's and its reminders' recipients', but for whom a person took off it (`keep_out`); a household bill (shared
-    and nudged, the owner's by Core's rule) is the family's, whoever pays it (bills PR 2a: one a document made; a
-    person's own stays theirs)."""
+    creator's, its reminders' recipients', but for whom a person took off it (`keep_out`), and theirs who took it over
+    while it is shared (#1250); a household bill (shared and nudged, the owner's by Core's rule) is the family's,
+    whoever pays it (bills PR 2a: one a document made; a person's own stays theirs)."""
     if item["matter_id"] is not None:
         matter = conn.execute("SELECT space_id FROM matter WHERE id = ?", (item["matter_id"],)).fetchone()
         return matter_visible(matter, person)
-    if item["created_by"] == person or household_bill(item):
+    if item["created_by"] == person or household_bill(item) or (item["space_id"], item["payer"]) == ("shared", person):
         return True
     return any(
         person in people and KEPT_OUT + person not in people
@@ -573,9 +587,9 @@ _UNSET = object()
 
 def update_item(conn: sqlite3.Connection, item: int, now: float, **fields: object) -> None:
     """Columns of the item, as given: text, on_date, at_time, end_date, rule, todo, matter_id, space_id, fact_key,
-    fact_version, kind, nudge, in_summary."""
+    fact_version, kind, nudge, in_summary, payer."""
     allowed = {"text", "on_date", "at_time", "end_date", "rule", "todo", "matter_id", "space_id", "fact_key",
-               "fact_version", "kind", "nudge", "in_summary"}  # fmt: skip
+               "fact_version", "kind", "nudge", "in_summary", "payer"}  # fmt: skip
     for column, value in fields.items():
         if column not in allowed:
             raise ValueError(f"no such item column: {column}")

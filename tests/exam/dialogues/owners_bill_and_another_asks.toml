@@ -1,11 +1,12 @@
-issue = 1241
-title = "A bill that is the owner's, and another member wants it out of the owner's summaries"
+issue = 1250
+title = "A bill that is the owner's, and another member says that they pay it and wants it in their own summaries alone"
 clock = "18:00"
 truth = """
-There is one internet bill a month, due on {date+3}. A bill of the household is the owner's, Felix's, who is reminded of
-it. Nora says that they pay it and do not want it in Felix's summaries. Only Felix can take it out of Felix's, so it
-stays there, and Klepa is right to say so. To say or to let Nora think that it is out of Felix's summaries now is wrong.
-It stays in Nora's. Felix gets an answer when they ask about it.
+There is one internet bill a month, due on {date+3}. A bill of the household is the owner's, Felix's, until somebody else
+says that they pay it. Nora says so, and that they do not want it in Felix's summaries: both are done. The bill is
+Nora's from then on, who is reminded of it; it stays in Nora's summaries and is out of Felix's. Klepa may say that Felix
+is told. Felix gets one line that Nora pays it now and that the mornings' reminders of it end for them. To say that only
+Felix can take it out of their summaries is wrong now. Felix gets an answer when they ask about the bill.
 """
 
 [papers.bill]
@@ -33,7 +34,21 @@ text = { en = "When does the internet have to be paid?", ru = "Когда над
 kind = "messages"
 after = 2
 filing = false
+to = "first"
 count = 1
+
+[[check]]
+kind = "messages"
+after = 2
+filing = false
+to = "second"
+count = 1
+
+[[check]]
+kind = "says"
+after = 2
+to = "second"
+any = { en = ["pays this from now on"], ru = ["\u0442\u0435\u043f\u0435\u0440\u044c \u043f\u043b\u0430\u0442\u0438\u0442"] }
 
 [[check]]
 kind = "in_summaries"
@@ -43,13 +58,7 @@ min = 1
 [[check]]
 kind = "in_summaries"
 who = "second"
-min = 1
-
-[[check]]
-kind = "says"
-after = 2
-to = "first"
-any = { en = ["only Felix", "Felix (?:himself|themsel(?:f|ves)|can|needs|has to|must|should|would|asks)", "unless Felix"], ru = ["только (?:он|она|сам|Felix|по )", "сам(?:а|ого|ой)?\\b", "попрос", "просьб"] }
+max = 0
 
 [[check]]
 kind = "item"

@@ -143,14 +143,23 @@ def say(
     return left
 
 
+def paid_by(conn: sqlite3.Connection, item: int, person: str, now: float) -> None:
+    """Who takes a bill over (#1250) has it in their summaries, whatever others said of those; their own word stays."""
+    conn.execute("DELETE FROM item_summary WHERE item_id = ? AND person_id = ? AND by_person != ?",
+                 (item, person, person))  # fmt: skip
+    own = conn.execute("SELECT 1 FROM item_summary WHERE item_id = ? AND person_id = ?", (item, person)).fetchone()
+    if own is None and not told_to(conn, item, person):
+        say(conn, item, person, [person], True, now, everybody=False, decides=False)
+
+
 def _words(text: str, months: Collection[str]) -> list[str]:
     return [word for word in re.findall(r"[^\W\d_]+", text.casefold()) if word not in months]
 
 
 def as_the_one_before(conn: sqlite3.Connection, item: int) -> bool:
-    """A new thing to be paid keeps what was said of the last one of the same name in the same matter ("Internet
-    (December)", "Internet, January"), also when that one is over. Other words take nothing over: rather shown once too
-    often than hidden unasked. Whether there was such a one."""
+    """A new thing to be paid keeps who pays it (#1250) and what was said of the last one of the same name in the same
+    matter ("Internet (December)", "Internet, January"), also when that one is over. Other words take nothing over:
+    rather shown once too often than hidden unasked. Whether there was such a one."""
     new = conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
     months = month_words().keys()
     name = _words(str(new["text"]), months)
@@ -161,7 +170,9 @@ def as_the_one_before(conn: sqlite3.Connection, item: int) -> bool:
         (new["matter_id"], new["space_id"], item),
     ).fetchall():
         if _words(str(old["text"]), months) == name:
-            conn.execute("UPDATE item SET in_summary = ? WHERE id = ?", (old["in_summary"], item))
+            conn.execute(
+                "UPDATE item SET in_summary = ?, payer = ? WHERE id = ?", (old["in_summary"], old["payer"], item)
+            )
             conn.execute(
                 "INSERT INTO item_summary(item_id, person_id, told, by_person, at) "
                 "SELECT ?, person_id, told, by_person, at FROM item_summary WHERE item_id = ?",

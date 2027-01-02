@@ -1854,6 +1854,17 @@ def _v73(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (73)")
 
 
+# #1250: who said that they pay a bill of the family's; none: as Core's rule has it (`matters.bill_person`)
+SCHEMA_V75: tuple[str, ...] = ("ALTER TABLE item ADD COLUMN payer TEXT",)
+
+
+def _v75(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V75:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (75)")
+
+
 def _v62(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V62:
@@ -2452,6 +2463,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 73:
         _v73(conn)
         current = 73
+    if current < 75:
+        _v75(conn)
+        current = 75
     return current
 
 

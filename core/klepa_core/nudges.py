@@ -70,7 +70,8 @@ class Nudges:
         their day on. A bill no longer kept (cancelled, its thing closed, a period after its end) has none."""
         found: dict[int, list[sqlite3.Row]] = {}
         for row in self.conn.execute(
-            "SELECT r.*, i.space_id, i.nudge, i.source, i.created_by FROM due_period r JOIN item i ON i.id = r.item_id "
+            "SELECT r.*, i.space_id, i.nudge, i.source, i.created_by, i.payer "
+            "FROM due_period r JOIN item i ON i.id = r.item_id "
             f"WHERE {KEPT} AND (r.due_on <= ? OR r.due_on = ?) ORDER BY r.item_id, r.due_on, r.cycle",
             (today.isoformat(), (today + timedelta(days=LEAD_DAYS)).isoformat()),
         ):
@@ -82,6 +83,10 @@ class Nudges:
         """The daily job at 09:00: one nudge for each person with bills due, once a day. How many were queued."""
         today = date.fromisoformat(day)
         queued = 0
+        self.conn.execute(  # the bills of one who is a member no more go back to whose they were (#1250)
+            "UPDATE item SET payer = NULL WHERE payer NOT IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(self.members)),),
+        )
         for person in self.members:
             try:  # one person's broken bills leave the others theirs
                 due = self.due_rows(person, today)
@@ -220,6 +225,11 @@ class Nudges:
         self.events.log("nudge_written", {})
 
     # ---- sending -----------------------------------------------------------------------------------------------------
+    def _theirs(self, line: sqlite3.Row, person: str) -> bool:
+        """Nobody took the bill over since the line was made (#1250)."""
+        item = self.conn.execute("SELECT * FROM item WHERE id = ?", (line["item_id"],)).fetchone()
+        return item is not None and matters.bill_person(item, self.owner) == person
+
     def _live(self, line: sqlite3.Row) -> list[int]:
         """The line's periods still to pay: open, of a bill still kept and nudged."""
         return [
@@ -275,7 +285,9 @@ class Nudges:
     def _send(self, nudge: sqlite3.Row, now: float) -> int:
         member = self.members.get(str(nudge["person_id"]))
         lines = self._lines(int(nudge["id"]))
-        live = {int(line["id"]): self._live(line) for line in lines}
+        live = {
+            int(line["id"]): self._live(line) if self._theirs(line, str(nudge["person_id"])) else [] for line in lines
+        }
         kept = [line for line in lines if live[int(line["id"])]]
         whole = all(live[int(line["id"])] == [int(i) for i in json.loads(line["row_ids"])] for line in lines)
         bills: list[str] = []  # Core's own lines, when they go in place of the written text

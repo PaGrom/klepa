@@ -149,6 +149,7 @@ reminder_changed_now = "{who} меняет твоё напоминание: {tex
 reminder_restored_by = "{who} возвращает твоё напоминание: {text}"
 bill_dropped_by = "{who} убирает счёт: {text}"
 bill_restored_by = "{who} возвращает счёт: {text}"
+bill_taken_by = "{who} теперь платит: {text}. Утром об этом счёте больше не напоминаю. Если платить будешь ты, напиши мне."
 reminder_done_button = "✅ Готово"
 reminder_later_button = "⏰ Через час"
 week_head = "🗓 Вот что на этой неделе:"
