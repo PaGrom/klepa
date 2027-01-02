@@ -281,6 +281,31 @@ def test_a_lower_number_without_a_currency_beside_an_old_price(chair):
     assert look(chair, page(*CHAIR[:3], "There in 2 days", *CHAIR[3:])).kind == "same"
 
 
+@pytest.mark.parametrize("own", [None, DATA])
+@pytest.mark.parametrize("kept", [True, False])
+def test_the_old_price_stays_and_the_lower_one_stood_near_before(own, kept):
+    """Crossed out, with what it costs now beside it; the footstool costs as much."""
+    lines = ("Chair", "249 €", "Into the basket", "Goes with it", "Footstool", "199 €")
+    place, seen = place_of(page(*lines, own=own), [1], "price"), marks(lines)
+    below = lines[2:] if kept else lines[2:-1]
+    now = page("Chair", "249 €", "199 €", *below, own=own and price("199"))
+    found = compare("price", place, seen, now, 236.55)
+    assert (found.kind, 2 in found.new) == ("ask", True)
+    place = after(found, now, [1], "price")
+    assert Place.read(place.kept()) == place
+    assert compare("price", place, seen, now, 236.55).kind == "same"  # judged once
+
+
+def test_both_give_the_lower_price_as_near_as_another_thing_did():
+    lines = ("Chair", "249 €", "199 €", "Footstool", "Buy")  # the footstool's stands right under it
+    place, seen = place_of(page(*lines), [1], "price"), marks(lines)
+    now = page("Chair", "249 €", "199 €", "Buy", "Footstool", "199 €", own=price("199"))
+    found = compare("price", place, seen, now, 236.55)
+    assert found.kind == "ask"
+    assert compare("price", after(found, now, [1], "price"), seen, now, 236.55).kind == "same"
+    assert compare("price", place, seen, page(*lines[:2], *lines[3:], own=price("199")), 236.55).kind == "same"
+
+
 # --- a clock, a counter: the same words with another number at each look ---
 
 
@@ -324,6 +349,23 @@ def test_a_counter_does_not_hide_that_the_line_went():
     place, seen = ticked(lines, [1], "stock", "{} people wait")
     now = page("Lamp", "Tell me", "77 people wait", own=None)
     assert compare("stock", place, seen, now, None).kind == "ask"
+
+
+@pytest.mark.parametrize("own", [None, DATA])
+@pytest.mark.parametrize("words", ["4,7 ({})", "({})", "12{}"])
+def test_a_counter_may_have_no_words(words, own):
+    """How many have rated it."""
+    lines = ("Chair", "249 €", "Buy")
+    place, seen = ticked(lines, [1], "price", words, below=236.55, own=own)
+    assert compare("price", place, seen, page(*lines, words.format(77), own=own), 236.55).kind == "same"
+    for low in ("199 €", "199"):
+        assert compare("price", place, seen, page(*lines, low, own=own), 236.55).kind == "ask"
+
+
+def test_a_low_number_alone_is_never_a_counter():
+    lines = ("Chair", "249 €", "Buy")
+    place, seen = ticked(lines, [1], "price", "{}", below=236.55)
+    assert compare("price", place, seen, page(*lines, "199", own=None), 236.55).kind == "ask"
 
 
 def test_a_programme_of_many_such_lines_is_no_counter():
@@ -487,7 +529,7 @@ def test_by_the_lines(lines_only):
 
 def test_a_line_that_is_gone_asks_also_when_nothing_is_new(lines_only):
     found = look(lines_only, page(*(line for line in CHAIR if line != "249 €"), own=None))
-    assert (found.kind, found.new) == ("ask", ())
+    assert (found.kind, found.stands) == ("ask", ())
 
 
 def test_sold_out_and_there_again():

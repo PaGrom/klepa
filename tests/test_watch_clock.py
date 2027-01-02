@@ -442,6 +442,8 @@ SOME = (("Cushion", "Sold out"), ("Rug", "Into the basket"))
         (lambda n: ("Chair", "Of oak", "199 € with the club card", NOTES[n % 3], "Buy"), 2, "price", 200.5, None, 3),
         (lambda n: ("Chair", "249 €", f"Order in {n % 24} h {n * 7 % 60} min", "Buy"), 1, "price", 236.55, None, 6),
         (lambda n: ("Chair", "249 €", f"Order in {n % 24} h {n * 7 % 60} min", "Buy"), 1, "price", 236.55, "249", 6),
+        (lambda n: ("Chair", f"4,7 ({1201 + n})", "249 €", "Buy"), 2, "price", 236.55, None, 3),
+        (lambda n: ("Chair", f"4,7 ({1201 + n})", "249 €", "Buy"), 2, "price", 236.55, "249", 3),
         (lambda n: ("Lamp", "Sold out", f"{n * 13} people wait", "Buy"), 1, "stock", None, None, 3),
         (lambda n: ("Festival", "The dates follow", f"{300 - n} days to go"), 1, "words", None, None, 3),
         (lambda n: ("Chair", "199 € with the club card", f"{n * 13} people look", "Buy"), 1, "price", 200.5, None, 6),

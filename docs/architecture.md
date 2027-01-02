@@ -4189,10 +4189,10 @@ flowchart TD
 
 - **When.** Four looks a day, spread over the hours outside the quiet ones (9, 13, 17 and 21 o'clock where these are from 23 to 8), each watch up to 45 minutes later by its number. One missed while the Mac slept is made up for once. The pages are opened one after the other. These looks have no row in `link_look`, so they use up none of a person's own.
 - **The place, not the page.** A page always changes somewhere. Kept are up to three lines that said how it stood, each with the marks (short hashes) of the lines beside it, by which it is found again: the same words under another thing are not it. A line stands where it stood while half of its neighbours are near, each on its own side. Kept too are the marks of what stood in the place, of the lines that were judged, and of the surroundings a run said "not yet" of. Then
-  - for a price or a stock Core asks when a line of the place is gone, when a line never seen stands beside it, when a price that never stood in the place comes there, or when the stock in the page's data turned; for words also when a line never seen stands anywhere;
+  - for a price or a stock Core asks when a line of the place is gone, when a line never seen stands beside it, when a price that never stood in the place comes there, when a price low enough stands nearer to it than it ever did (the old one crossed out, the new one beside it), or when the stock in the page's data turned; for words also when a line never seen stands anywhere;
   - where a low price stood already and did not count ("with the club card", "sold out"), anything that changes around it asks;
   - the same surroundings are judged once, so a row of offers that turns costs a few runs and then none;
-  - a clock or a counter ("order within 3 h", "42 people look at this") is no news once three numbers of it were judged, but for a price they would wait for; the place's own line is never taken for one, nor are many such lines on one page;
+  - a clock or a counter ("order within 3 h", "42 people look at this", "4,7 (1201)") is no news once three numbers of it were judged, but for a price they would wait for; the place's own line is never taken for one, nor are many such lines on one page;
   - when a run finds that nothing says it any more, the place is kept where it was, and whatever comes there asks.
 - **The data against the text.** The price a page gives for programs may be old, so Core never says "cheaper" from it alone. It says so without the model only when the price was too high before, the line of it now has the data's price in place of the old number, and nothing else on the page is new, neither there nor further down:
 
@@ -4200,6 +4200,7 @@ flowchart TD
 |---|---|---|
 | 199 | still 249 | nothing: the lines are as they were |
 | still 249 | 199 | a run judges the line |
+| 199 | 249 stands yet, and 199 near it as well | a run judges it, once while nothing there changes |
 | 199 | the same line with 199 in it, and nothing else new on the page | Core says it by itself |
 | 199 | "199 instead of 249", "from 199", "199 with the club card", or any other change on the page, as "Sold out" far below | a run judges the lines |
 | in stock again, at a price that is low enough | whatever it says | a run judges it, with the lines around the price |
