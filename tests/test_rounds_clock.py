@@ -5,7 +5,7 @@ from datetime import time as time_of_day
 import pytest
 
 from klepa_core.events import EventLog
-from klepa_core.rounds.clock import Clock, Limit, five_hours
+from klepa_core.rounds.clock import MOST_A_DAY, Clock, Limit, five_hours
 from rounds_home import CHATS, ZONE, Home, at
 
 
@@ -197,6 +197,14 @@ async def test_new_times_give_no_more_rounds_a_day_than_there_are_times(home):
     assert await home.tick(f"{DAY} 18:00") == 0
     assert home.rounds()[-1] == (f"{DAY} 18:00", "skipped", "enough")
     assert await home.tick("2026-12-29 11:30") == 1
+
+
+async def test_three_times_are_three_looks_and_still_two_messages_a_day(home):
+    home.on(since=f"{DAY} 08:00", times='["11:00","15:00","18:00"]')
+    for hour in ("11:00", "15:00", "18:00"):
+        assert await home.tick(f"{DAY} {hour}") == 1
+        home.ended()
+    assert MOST_A_DAY == 2
 
 
 @pytest.mark.parametrize(("why", "given"), [("not started", 1), ("no ending", 0)])

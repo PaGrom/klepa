@@ -57,10 +57,10 @@ ROUNDS = Builtin(
     "rounds",
     "Writing first",
     "You look by yourself, at their times, whether there is something they should know, and write first: all they ask "
-    "or change of that goes through rounds_mine. times: 09:00, 20:00. days: 1, 2 (1 is Monday). without, with: mail, "
-    "weather, web_search. wish: they want to hear when something outside happens or is known (tickets go on sale, a "
-    "rink opens) and name no day; else it is a reminder. Their sentence, word for word. quiet, no more about it: this "
-    "(your last one) or a sort. undo: w3, m5 from show.",
+    "or change of that goes through rounds_mine. times: 09:00, 15:00, 20:00. days: 1, 2 (1 is Monday). without, with: "
+    "mail, weather, web_search. wish: they want to hear when something outside happens or is known (tickets go on "
+    "sale, a rink opens) and name no day; else it is a reminder. Their sentence, word for word. quiet, no more about "
+    "it: this (your last one) or a sort. undo: w3, m5 from show.",
     {
         "mine": {
             "class": "builtin",
