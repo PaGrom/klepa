@@ -51,7 +51,7 @@ from helpers import (
     with_service_bot,
 )
 from klepa_core import app as core_app
-from klepa_core import db, instance, matters, notices, rounds
+from klepa_core import changelog, db, instance, matters, notices, rounds
 from klepa_core.app import init_layout, run_service
 from klepa_core.forgetting import Forgetting
 from klepa_core.host import gateway as gw
@@ -69,6 +69,7 @@ from klepa_core.host.instruction import (
 )
 from klepa_core.host.served import RUNTIME_CARRIER as CARRIER
 from klepa_core.host.supervisor import NOT_UP, HostTiming
+from klepa_core.newsdesk import TELL
 
 log = logging.getLogger(__name__)
 # Core's limits for a start are a family's: one gateway on a Mac that is not at work. The suite starts several beside
@@ -3588,6 +3589,34 @@ async def test_channel_what_waited_over_a_day_is_not_answered_after_resume_and_i
         assert live.cfg.locale.text("message_lost") not in live.sent()
 
 
+async def test_channel_what_is_new_is_answered_to_each_from_the_shipped_changelog(stand_args, fake_model):
+    """#1267: nobody was given `klepa_news`, and everybody has it. The owner gets what is the owner's too."""
+    called = fakemodel.Call("klepa__module", {"tool": "klepa_news", "args": '{"days": 366}'})
+    got = {}
+
+    def script(request):
+        if not request.tool_results:
+            return called if "what is new" in request.human else fakemodel.Say("OK")
+        got["owner" if "you? owner" in request.human else "member"] = (request.body, "\n".join(request.tool_results))
+        return fakemodel.Say("ANSWER")
+
+    fake_model.script = script
+    lines = [line for line in changelog.read() if line.kind == "Added"]  # no repair of long ago is in the answer
+    for_all = next(line.text for line in lines if not line.needs)
+    owners = next(line.text for line in lines if line.needs == (frozenset({changelog.OWNER}),))
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
+        await channel_open(live)
+        for count, (person, word) in enumerate(((MEMBER, "member"), (OWNER, "owner")), 1):
+            live.telegram.add_text(person, f"what is new in you? {word}")
+            await wait_until(lambda count=count: live.sent().count("ANSWER") == count, timeout=120)
+    for body, said in got.values():
+        assert "klepa_news(days: number): What is new in Klepa. A month is 30." in body
+        assert for_all in said
+        assert TELL in said
+    assert owners not in got["member"][1]
+    assert owners in got["owner"][1]
+
+
 async def test_channel_one_bot_system_tab_hears_the_owner_while_the_channel_is_closed(stand_args, fake_model):
     """#322: the gateway dies, so nothing polls the family bot until its channel opens again. Core peeks at the
     updates, confirming none, and the owner's Status press in the System tab is answered meanwhile; OpenClaw's later
@@ -4090,6 +4119,66 @@ async def test_channel_after_an_upgrade_one_message_says_what_is_new(stand_args,
         assert all("# Klepa's news" in system for system in seen)
         assert "NEWS:" not in live.sent()
         assert query(live.cfg, f"SELECT name FROM news_told WHERE name = '{__version__}'")
+
+
+async def test_channel_asked_for_updates_the_card_says_what_the_new_version_brings(
+    stand_args, fake_model, tmp_path, monkeypatch
+):
+    """#1267: the owner's press; the release's changelog, checked; the owner's reader, told that it is not installed;
+    and one card with its words and the buttons."""
+    import hashlib
+
+    from klepa_core import releasecard, releases
+
+    body = b"## [99.0.0] - 2026-01-01\n\n### Added\n- A photo of a paper is put to its older one.\n"
+    files = {"CHANGELOG.md": body, "SHA256SUMS": f"{hashlib.sha256(body).hexdigest()}  CHANGELOG.md\n".encode()}
+    monkeypatch.setattr(releases, "latest", lambda: releases.Release("99.0.0", "https://example.com/v99"))
+    get = lambda url: files[url.rpartition("/")[2]]  # noqa: E731
+    monkeypatch.setitem(releasecard.ReleaseCard.__init__.__kwdefaults__, "get", get)
+    seen = []
+
+    def script(request):
+        if "klepa__write_news" in request.human:
+            seen.append(request.system)
+            if not request.tool_results:
+                return fakemodel.Call("klepa__write_news", {"text": "NEWS: photos find their paper", "ids": ["n1"]})
+            return fakemodel.Say("done")
+        return fakemodel.Say("ANSWERED")
+
+    fake_model.script = script
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+
+        def cards():
+            sent = [each["params"] for each in live.alerts.sent]
+            return [each for each in sent if each.get("text", "").startswith("🆕")]
+
+        say = live.cfg.locale.service_text
+        live.alerts.add_text(OWNER, "/status")
+        await press_service(live, say("check_updates_button"))
+        await wait_until(cards, timeout=90)
+        [card] = cards()
+        news = say("release_new", news="NEWS: photos find their paper", url="https://example.com/v99")
+        assert card["text"] == say("release_card", version="99.0.0", news=news)
+        assert say("upgrade_button") in json.dumps(card["reply_markup"], ensure_ascii=False)
+        assert seen
+        assert all("not installed yet" in system for system in seen)
+        assert query(live.cfg, "SELECT name FROM news_told WHERE name = 'offered:99.0.0'")
+
+
+async def press_service(live, label):
+    """The owner presses the newest button with this label in the service bot's chat."""
+
+    def found():
+        for item in reversed(live.alerts.sent):
+            for row in (item["params"].get("reply_markup") or {}).get("inline_keyboard") or []:
+                for button in row:
+                    if button["text"] == label:
+                        return item["message"], button["callback_data"]
+        return None
+
+    await wait_until(found, timeout=120)
+    live.alerts.press(OWNER, *found())
 
 
 async def test_channel_an_imported_group_becomes_its_pdf_by_a_job(stand_args, fake_model, tmp_path):

@@ -11,7 +11,7 @@ from klepa_core.host.tools import Outside, ToolRefused
 from klepa_core.links.desk import Said
 from klepa_core.modules import desk
 from klepa_core.modules.budget import modules_part, person_cost
-from klepa_core.modules.builtin import LINKS, builtin_lines
+from klepa_core.modules.builtin import LINKS, NEWS, builtin_lines
 from klepa_core.modules.bundle import BundleRefused, read_bundle
 from klepa_core.modules.hub import ENOUGH, HEAD, TURN_BYTES
 from modules_kit import write_bundle
@@ -207,7 +207,11 @@ def test_its_lines_count_when_a_module_is_turned_on(core_db, tmp_path, monkeypat
     stand = Stand(conn, tmp_path)
     stand.install("member")
     stand.store.give_builtin("links", "member")
-    monkeypatch.setattr(desk, "TOKEN_BUDGET", person_cost(search=False, modules=modules_part(stand.store.all())))
+    monkeypatch.setattr(
+        desk,
+        "TOKEN_BUDGET",
+        person_cost(search=False, modules=modules_part(stand.store.all(), own=builtin_lines(NEWS))),
+    )
     one = desk.ModuleDesk.__new__(desk.ModuleDesk)  # its budget alone: the rest needs a bot
     one.store, one.searchers, one._by_word = stand.store, (), None
     assert list(one._over(stand.store.all(), ["member", "owner"])) == ["member"]

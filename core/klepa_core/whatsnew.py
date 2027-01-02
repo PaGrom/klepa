@@ -29,6 +29,8 @@ SHOWN = 12  # lines the model chooses from
 TOLD = 3
 TEXT_CHARS = 500
 REPAIRS = ("Fixed", "Security")
+CARD_SECONDS = 3 * 86_400.0  # so long what stood on the card of a version is not told again after the upgrade
+_OFFERED, _READ = "offered:", "read:"  # beside the versions in `news_told`: a card told the news, and was pressed
 # what Telegram would make a link, a mention, a command or a phone number of
 _LEADS = re.compile(
     r"\S*://\S*|\S+@\S+|\bwww\.\S*|\w[\w-]*\.[^\W\d_]{2,}\S*|\+?\d[\d ()./-]{7,}\d|\$[A-Z]+|[/\\@#<>|]", re.IGNORECASE
@@ -123,6 +125,14 @@ class WhatsNew:
         self.locale = locale  # the family's, for the names that the chat shows
         self.turns = False  # a reader writes them
         self.limited: Callable[[], bool] = lambda: False  # the account's usage limit is used up
+        self._cards: set[int] = set()  # the units of a card, this run's: none outlives it (`begin`)
+
+    def begin(self) -> None:
+        """At the start, before any loop: nobody waits any more for what an earlier run asked for (#1267)."""
+        self.conn.execute(
+            "UPDATE news_unit SET state = 'failed', error = 'restart', ended_at = ? WHERE state = 'queued'",
+            (self.clock(),),
+        )
 
     def _told(self) -> str | None:
         """The newest version whose news this install is done with. The rows of before #1267 are numbers of pull
@@ -153,40 +163,105 @@ class WhatsNew:
             found = [line for line in lines if line.version == __version__]
         else:
             found = [line for line in lines if newer(line.version, told)]
-        found = [line for line in found if line.is_for(self.on)]
-        return sorted(found, key=lambda line: line.kind in REPAIRS)[:SHOWN]
+        return self.theirs(found)[:SHOWN]
+
+    def owes(self) -> bool:
+        """An earlier upgrade could not tell what it brought: that waits for the next one."""
+        told = self._told()
+        return told is not None and newer(__version__, told) and bool(self.fresh())
+
+    def theirs(self, lines: Sequence[Line]) -> list[Line]:
+        """What concerns this family, a repair after all else."""
+        return sorted((line for line in lines if line.is_for(self.on)), key=lambda line: line.kind in REPAIRS)
+
+    # ---- the card of a version that is not installed yet (#1267, releasecard.py) -------------------------------------
+    def for_card(self, at: float, lines: Sequence[Line]) -> tuple[str, str]:
+        """How its unit stands, asked for when it is not there, and its text. It is given up after three minutes."""
+        row = self._unit(at)
+        if row is None:
+            self._cards.add(self._queue(at, lines[:SHOWN]))
+            return "queued", ""
+        if row["state"] in ("queued", "running") and self.clock() - at >= WAIT_SECONDS:
+            self._late(int(row["id"]))
+            return "failed", ""
+        return str(row["state"]), str(row["text"] or "")
+
+    def give_up(self, at: float) -> None:
+        """Nobody waits for the card's words any more."""
+        row = self._unit(at)
+        if row is not None and row["state"] in ("queued", "running"):
+            self._late(int(row["id"]))
+
+    def is_card(self, message: int | None) -> bool:
+        """The turn of this message writes for a card."""
+        row = self.conn.execute("SELECT id FROM news_unit WHERE host_message_id = ?", (message,)).fetchone()
+        return row is not None and int(row["id"]) in self._cards
+
+    def offered(self, version: str) -> None:
+        """A card told its news, or that there are none. In the transaction of the card."""
+        self._keep(_OFFERED + version, self.clock())
+
+    def pressed(self, version: str) -> None:
+        """ "Upgrade" under a card of that version."""
+        row = self.conn.execute("SELECT at FROM news_told WHERE name = ?", (_OFFERED + version,)).fetchone()
+        if row is not None:
+            self._keep(_READ + version, float(row["at"]))
+
+    def _keep(self, name: str, at: float) -> None:
+        self.conn.execute("INSERT OR REPLACE INTO news_told(name, at) VALUES (?, ?)", (name, at))
+
+    def _was_read(self) -> bool:
+        """The owner pressed the button of this version under its news, and that is not long ago."""
+        row = self.conn.execute("SELECT at FROM news_told WHERE name = ?", (_READ + __version__,)).fetchone()
+        return row is not None and self.clock() - float(row["at"]) <= CARD_SECONDS
+
+    def _unit(self, at: float) -> sqlite3.Row | None:
+        row: sqlite3.Row | None = self.conn.execute(
+            "SELECT id, state, text FROM news_unit WHERE kept_at = ?", (at,)
+        ).fetchone()
+        return row
+
+    def _queue(self, at: float, lines: Sequence[Line]) -> int:
+        made = self.conn.execute(
+            "INSERT INTO news_unit(kept_at, lines, state, queued_at) VALUES (?, ?, 'queued', ?)",
+            (at, json.dumps([line.text for line in lines]), self.clock()),
+        )
+        return int(made.lastrowid or 0)
+
+    def _late(self, unit: int) -> None:
+        """No turn is spent on it any more, and one that runs can write nothing."""
+        self.conn.execute(
+            "UPDATE news_unit SET state = 'failed', error = 'late', ended_at = ? WHERE id = ?", (self.clock(), unit)
+        )
 
     # ---- the message that waits for it -------------------------------------------------------------------------------
     def words(self, at: float) -> str | None:
         """What to say with the word of the upgrade that ended `at`; "" when there is nothing, None while it is
         written."""
-        late = self.clock() - at >= WAIT_SECONDS
-        row = self.conn.execute("SELECT id, state, text FROM news_unit WHERE kept_at = ?", (at,)).fetchone()
+        if self._was_read():
+            return ""
+        late, row = self.clock() - at >= WAIT_SECONDS, self._unit(at)
         if row is None:
             if late or not self.turns or self.limited():
                 return ""
             lines = self.fresh()
             if not lines:
                 return ""
-            self.conn.execute(
-                "INSERT INTO news_unit(kept_at, lines, state, queued_at) VALUES (?, ?, 'queued', ?)",
-                (at, json.dumps([line.text for line in lines]), self.clock()),
-            )
+            self._queue(at, lines)
             return None
         if row["state"] in ("queued", "running"):
             if not late:
                 return None
-            self.conn.execute(  # no turn is spent on it any more, and one that runs can write nothing
-                "UPDATE news_unit SET state = 'failed', error = 'late', ended_at = ? WHERE id = ?",
-                (self.clock(), row["id"]),
-            )
+            self._late(int(row["id"]))
+            return ""
         return str(row["text"]) if row["state"] == "written" else ""
 
     def done(self, at: float) -> None:
         """The message goes out (in its transaction): what it told, or need not tell, is never offered again. Lines
         that no words were found for stay new."""
         row = self.conn.execute("SELECT state FROM news_unit WHERE kept_at = ?", (at,)).fetchone()
-        if self.fresh() and (row is None or row["state"] not in ("written", "nothing")):
+        told = self._was_read() or (row is not None and row["state"] in ("written", "nothing"))
+        if not told and self.fresh():
             return
         self._mark(__version__)
 

@@ -11,10 +11,13 @@ from helpers import MEMBER, OWNER
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.tools import ToolRefused
 from klepa_core.modules import desk as desk_module
+from klepa_core.modules.budget import modules_part
+from klepa_core.modules.builtin import NEWS, builtin_lines
 from klepa_core.modules.hub import ModuleHub
 from klepa_core.rounds.people import People
 from test_module_desk import Stand, stand  # noqa: F401  the fixture
 
+NEWS_PART = modules_part([], own=builtin_lines(NEWS))  # everybody has it
 pytestmark = pytest.mark.usefixtures("core_db")
 
 
@@ -146,7 +149,7 @@ async def test_with_no_service_chat_the_model_hears_so(own, hub):
 
 
 async def test_the_owners_budget_counts_the_line_for_the_card(own, monkeypatch):
-    before = desk_module.person_cost(search="owner" in own.desk.searchers, modules="")
+    before = desk_module.person_cost(search="owner" in own.desk.searchers, modules=NEWS_PART)
     monkeypatch.setattr(desk_module, "TOKEN_BUDGET", before + 5)
     assert own.desk._over([], ["owner"]) == {}
     own.desk.offer_by_word(new_hub(own))

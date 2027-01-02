@@ -82,11 +82,17 @@ def stand(core_db):
     return Stand(core_db[1])
 
 
-FOUND = Said(SAVING, "example.org says: words of the reader")
+OF = "Link {} of {}; a bare name beside a full address is not counted."
+WORDS = "example.org says: words of the reader"
+FOUND = Said(f"{OF.format(1, 2)} {SAVING}", WORDS)
+
+
+def unseen(words, link=1, of=2):
+    return Said(f"{OF.format(link, of)} {words} {ASK}")
 
 
 async def test_the_turn_gets_what_the_page_is(stand):
-    assert await stand.ask(2, "how much") == FOUND
+    assert await stand.ask(2, "how much") == Said(f"{OF.format(2, 2)} {SAVING}", WORDS)
     assert stand.looked == [(B, "how much")]
     assert stand.taken == [(1, "member", "A title", "how much", NOW + 15)]
     columns = ("person_id", "chat_id", "host_message_id", "link", "address", "question", "ended_at", "ending")
@@ -107,7 +113,7 @@ async def test_the_turn_gets_what_the_page_is(stand):
 )
 async def test_a_page_that_did_not_open_is_said_and_not_read(stand, ending, words):
     stand.links, stand.ending = ["https://www.example.org/a"], ending
-    assert await stand.ask() == Said(f"{words} {ASK}")
+    assert await stand.ask() == unseen(words, of=1)
     assert (stand.taken, stand.rows("ending")) == ([], [ending])
 
 
@@ -123,7 +129,7 @@ async def test_a_page_that_did_not_open_is_said_and_not_read(stand, ending, word
 async def test_a_page_that_could_not_be_read(stand, ending, words):
     """Core's words name no site: a forwarded link's name is a stranger's words, and nothing would count them."""
     stand.gives = (ending, "")
-    assert await stand.ask(2) == Said(f"{words} {ASK}")
+    assert await stand.ask(2) == unseen(words, 2)
     assert stand.rows("ending") == [ending]
 
 
@@ -134,7 +140,7 @@ async def test_what_breaks_is_said_without_its_words(stand, caplog, where):
         stand.ending = ValueError(f"no such {A}")
     else:
         stand.gives = ValueError(f"no such {A}")
-    assert await stand.ask() == Said(f"Klepa could not look at the page. {ASK}")
+    assert await stand.ask() == unseen("Klepa could not look at the page.")
     assert stand.rows("ending") == ["failed"]
     assert "example" not in caplog.text
 
@@ -168,6 +174,12 @@ async def test_what_is_refused_leaves_nothing_behind(stand, caplog, links, link,
     assert (stand.rows("id"), stand.looked) == ([], [])
     assert "example" not in caplog.text
     assert not stand.conn.execute("SELECT 1 FROM event_log WHERE data LIKE '%example%'").fetchall()
+
+
+async def test_a_number_too_high_hears_how_they_are_counted(stand):
+    stand.links = [A]
+    with pytest.raises(ToolRefused, match=r"no link 2: Core knows of 1; a bare name beside a full address is not"):
+        await stand.ask(2)
 
 
 async def test_a_question_of_200_characters_is_taken(stand):
@@ -223,7 +235,7 @@ async def test_one_page_is_opened_at_a_time(stand):
     await asyncio.sleep(0.02)
     assert stand.looked == [(A, None)]
     stand.gate.set()
-    assert await asyncio.gather(*asks) == [FOUND, FOUND]
+    assert await asyncio.gather(*asks) == [FOUND, Said(f"{OF.format(2, 2)} {SAVING}", WORDS)]
     assert stand.looked == [(A, None), (B, None)]
 
 
@@ -235,7 +247,7 @@ async def test_the_time_is_one_for_all_looks_of_a_turn(stand):
     assert [taken[-1] for taken in stand.taken] == [NOW + 15, NOW + 15]
     stand.now += 6
     stand.gate = asyncio.Event()
-    assert await stand.ask(3) == Said(f"There was no time to look at the page. {ASK}")
+    assert await stand.ask(3) == unseen("There was no time to look at the page.", 3, 3)
     stand.gate.set()
     await stand.ask(3, run="run-2", message=2)
     assert stand.taken[-1][-1] == NOW + 30
@@ -251,7 +263,7 @@ async def test_the_time_ends_an_opening_and_the_waiting_for_anothers(stand, monk
     assert not first.done()
     assert len(stand.looked) == 1
     said.append(await asyncio.wait_for(first, 10))
-    assert [one.text.split(".")[0] for one in said] == ["There was no time to look at the page"] * 2
+    assert said == [unseen("There was no time to look at the page.", link) for link in (2, 1)]
     assert stand.rows("ending") == ["busy", "busy"]
     stand.gate = None
     assert await stand.ask(run="run-3") == FOUND  # the door is free again
@@ -267,7 +279,7 @@ async def test_what_changed_while_it_waited_is_not_opened(stand, why):
     else:
         stand.having.clear()
     stand.gate.set()
-    assert await asyncio.gather(*asks) == [FOUND, Said(f"Klepa does not look at links now. {ASK}")]
+    assert await asyncio.gather(*asks) == [FOUND, unseen("Klepa does not look at links now.", 2)]
     assert (len(stand.looked), stand.rows("ending")) == (1, ["ok", why])
 
 

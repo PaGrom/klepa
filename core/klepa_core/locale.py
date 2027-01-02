@@ -597,6 +597,12 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "updates_unknown": (),
     "updates_unknown_no_daily": (),  # with schedule.release_check_at off
     "release_offer": ("version", "url"),
+    "release_card": ("version", "news"),  # #1267: `news` is one of the next four
+    "release_new": ("news", "url"),
+    "release_nothing": ("url",),
+    "release_safer": ("url",),
+    "release_unsaid": ("url",),
+    "release_looking": ("version",),  # said at once to who asked, when the words take longer
     "service_bot_refused": ("path", "klepa", "config"),  # #228: these four go through the family bot
     "service_bot_taken": (),
     "service_bot_unread": ("path", "klepa", "config"),

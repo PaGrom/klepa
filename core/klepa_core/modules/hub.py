@@ -34,7 +34,7 @@ from ..processing.removal import remove as remove_folder
 from ..processing.sandbox import MODULE_FILE_BYTES, sandbox_available, usage
 from .accounts import MOST, Mark
 from .budget import accounts_line, link_line, modules_part, short_name, tool_lines, unlink_line
-from .builtin import BUILTINS, LINKS, MAIL_KEEP, NO_LINKS, Ask, Builtin, builtin_lines
+from .builtin import BUILTINS, LINKS, MAIL_KEEP, NEWS, NO_LINKS, Ask, Builtin, builtin_lines
 from .bundle import OWN_TOOLS, Bundle, BundleRefused, pinned, read_bundle
 from .files import OUT, FileRefused, empty, prepare, take
 from .link import Linking
@@ -286,6 +286,7 @@ class ModuleHub:
             entries.append(self.of_owner[1])
         if f"{MAIL_KEEP.id}_keep" in self.builtins and self._own_mail(person_id) is not None:
             entries.append(MAIL_KEEP)
+        entries.append(NEWS)
         return [one for one in entries if all(f"{one.id}_{name}" in self.builtins for name in one.tools)]
 
     def _own_mail(self, person_id: str) -> Installed | None:
