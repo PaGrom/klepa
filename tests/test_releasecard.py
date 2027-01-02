@@ -485,12 +485,13 @@ async def test_a_press_while_the_daily_card_is_worded_brings_one_card_and_one_tu
     assert len(out.units()) == 1
 
 
-async def test_a_press_that_could_not_be_answered_leaves_the_daily_card(out, monkeypatch):
+@pytest.mark.parametrize("offer", [lambda *_, **__: 1 / 0, lambda *_, **__: False])
+async def test_a_press_that_could_not_be_answered_leaves_the_daily_card(out, monkeypatch, offer):
     at(out, 23, 30)
     await out.chat.bot.check_releases("2027-01-02", latest=lambda: NEWER)
     sent = len(out.chat.texts())
     with monkeypatch.context() as broken:
-        broken.setattr(out.chat.bot, "offer_release", lambda *_, **__: 1 / 0)
+        broken.setattr(out.chat.bot, "offer_release", offer)
         await out.chat.press(out.chat.tg.sent[0], CHECK)
     assert len(out.chat.texts()) == sent
     at(out, 8, 0, day=3)

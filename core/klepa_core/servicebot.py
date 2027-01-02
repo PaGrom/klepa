@@ -654,8 +654,7 @@ class ServiceBot:
                         else:
                             told = None if self.card is None else await self._told(self.card, release, key, chat_id)
                             if not self.upgrading():
-                                self.offer_release(release, asked=key, told=told)
-                                if self.card is not None:
+                                if self.offer_release(release, asked=key, told=told) and self.card is not None:
                                     self.card.sent()
                                 return
             self.outbox.enqueue_text(key, chat_id, text)
