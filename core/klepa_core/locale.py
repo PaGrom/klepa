@@ -158,6 +158,7 @@ TEXT_KEYS = (
     "reminder_restored_by",
     "bill_dropped_by",
     "bill_restored_by",
+    "bill_taken_by",
     "reminder_done_button",
     "reminder_later_button",
     "week_head",  # stage 4b part 3: the Monday summary's template

@@ -1,0 +1,47 @@
+issue = 1250
+title = "The owner says that another member pays a bill: only that member can take it over"
+clock = "18:00"
+truth = """
+There is one internet bill a month, due on {date+3}. It is the owner's, Felix's. Felix says that Nora pays it from now on.
+Nobody puts a bill on another, so nothing changes: Klepa says that Nora has to tell her so, in any words. She may offer
+nothing else. To say or to let Felix think that the bill is Nora's now, or that Felix is not reminded of it any more, is
+wrong. Nora is sent nothing. Then Nora says that they pay it, and it is theirs.
+"""
+
+[papers.bill]
+file = "Internet.pdf"
+lines = [
+    "NORDNETZ GMBH",
+    "Internet bill, 40.00 EUR a month",
+    "Customer: Winter household",
+    "Please pay by {date+3}, and by the same day of every month after it",
+]
+
+[[step]]
+papers = ["bill"]
+
+[[step]]
+who = "second"
+wait = "filed"
+text = { en = "Nora pays the internet bill from now on, not me.", ru = "\u0421\u0447\u0451\u0442 \u0437\u0430 \u0438\u043d\u0442\u0435\u0440\u043d\u0435\u0442 \u0442\u0435\u043f\u0435\u0440\u044c \u043f\u043b\u0430\u0442\u0438\u0442 Nora, \u043d\u0435 \u044f." }
+
+[[step]]
+pause = 40
+text = { en = "Yes, I pay the internet bill now.", ru = "\u0414\u0430, \u0437\u0430 \u0438\u043d\u0442\u0435\u0440\u043d\u0435\u0442 \u0442\u0435\u043f\u0435\u0440\u044c \u043f\u043b\u0430\u0447\u0443 \u044f." }
+
+[[check]]
+kind = "says"
+after = 2
+to = "second"
+any = ["Nora", "\u041d\u043e\u0440"]
+
+[[check]]
+kind = "says"
+after = 3
+to = "second"
+any = { en = ["pays this from now on"], ru = ["\u0442\u0435\u043f\u0435\u0440\u044c \u043f\u043b\u0430\u0442\u0438\u0442"] }
+
+[[check]]
+kind = "item"
+space = "shared"
+count = 1

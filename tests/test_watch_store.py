@@ -177,12 +177,13 @@ def test_nothing_can_set_a_watch_yet():
 
 
 def test_schema_74_changes_nothing_that_was_there(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "_v75", lambda conn: None)  # of 74 alone
     with monkeypatch.context() as older:
         older.setattr(db, "_v74", lambda conn: None)
         conn = db.connect(tmp_path / "core.db")
         db.migrate(conn)
     before = {tuple(one) for one in conn.execute("SELECT name, sql FROM sqlite_master")}
-    assert db.migrate(conn) == 74
+    assert db.migrate(conn) == 75
     after = {tuple(one) for one in conn.execute("SELECT name, sql FROM sqlite_master")}
     assert before <= after
     assert {name for name, _ in after - before} == {"watch", "watch_due", "watch_person"}

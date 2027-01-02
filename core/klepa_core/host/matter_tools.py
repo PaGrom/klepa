@@ -61,7 +61,7 @@ from ..week import taken_off
 from . import family_list, one_space, out_of_sight, tools
 from .messages import session_start
 from .served import AWAITED, EXPECTED, clean
-from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, record_to_build_on
+from .tools import REPEAT_SCHEMA, Caller, NotPayer, Tool, ToolBox, ToolRefused, record_to_build_on
 from .turns import JOB_PREFIX
 
 KINDS = {"m": "a matter", "i": "an item", "p": "a period"}
@@ -502,6 +502,8 @@ def item_view(box: ToolBox, caller: Caller, item: sqlite3.Row) -> dict[str, Any]
         view["expected"] = following.isoformat()  # else its period says it, by its paper's day or as paid
     if item["nudge"]:
         view["nudged"] = NUDGED
+        if item["space_id"] == "shared":
+            view["payer"] = _reminders(box).names([matters.bill_person(item, _owner(box))])[0]
     view |= _whose_summaries(box, caller, item)
     if not asked and taken_off(box.conn, item):  # #781
         view |= {"next": None, "off": TAKEN_OFF}
@@ -653,6 +655,81 @@ def _kept_as_before(box: ToolBox, caller: Caller, item: int) -> dict[str, Any]:
     now = _told_now(box, caller, row, _decides(box, caller, row))
     said = now["summaries"]
     return now | {"say": LEFT_OUT_TOO} if said.get("leave_it_out") or said.get("their_own") == "leave it out" else {}
+
+
+ONLY_THEY_TAKE_IT = (
+    "Nothing was changed: a bill is taken over by who pays it, so only {who} can do that, by telling Klepa that they "
+    "pay it. Say so, and until then do not say or note that {who} pays it; make any other change without payer"
+)
+NO_WORD_OF_THEIRS = (
+    "Nothing was changed: no word of this person's has the bill, so there is none to take back; {who} pays it. Another "
+    "has it once they tell Klepa that they pay it"
+)
+GIVEN_BACK = ". Its morning line comes to {who} again, and to them no more; Core sends {who} no word of it now"
+STILL_PAYS = (
+    "; by their word they also pay {things}, and still do: if that is the word they take back, call plan with that id "
+    "and payer: none"
+)
+TAKEN_OVER = (
+    f". Its morning line comes to them from now on, {LEAD_DAYS} days before its day, on it, then each morning till "
+    "paid, and to {who} no more; Core tells {who}"
+)
+
+
+def _takes_back(params: dict[str, Any]) -> bool:
+    return str(params.get("payer", "")).strip().casefold() == "none"
+
+
+def still_pays(box: ToolBox, caller: Caller) -> str:
+    """They had something forgotten: it may be that they pay a bill, and the bill would stay theirs by itself."""
+    taken = box.conn.execute(
+        "SELECT * FROM item WHERE payer = ? AND space_id = 'shared' AND nudge = 1 AND state = 'open' ORDER BY id",
+        (caller.person_id,),
+    ).fetchall()
+    named = [f"i{row['id']} (“{_told_text(box, caller, row)}”)" for row in taken]
+    return STILL_PAYS.format(things=", ".join(named)) if named else ""
+
+
+def _pays_themself(box: ToolBox, caller: Caller, params: dict[str, Any]) -> None:
+    """#1250: a member takes a bill over for themself, and nobody puts one on another."""
+    if "payer" not in params or _takes_back(params):
+        return
+    try:
+        meant = recipients(box, caller, str(params["payer"]).strip().casefold())
+    except ToolRefused as exc:
+        raise ToolRefused(str(exc).replace(FOR_WHOM, "payer is me: ")) from None
+    if meant != [caller.person_id]:
+        names = _reminders(box).names([who for who in meant if who != caller.person_id])
+        why = ONLY_THEY_TAKE_IT.format(who=", ".join(names))
+        box.not_payer(caller, NotPayer(names, _called_so(box, caller, params), why))
+        raise ToolRefused(why)
+
+
+def _called_so(box: ToolBox, caller: Caller, params: dict[str, Any]) -> list[str]:
+    """What the bill is called, as far as this person may see it: a refusal tells of no other. Not its thing, for much
+    else is said of a flat than who pays its internet."""
+    said = [str(params["text"])] if "text" in params else []
+    try:
+        return [*said, str(_item_row(box, caller, params["id"])["text"])] if "id" in params else said
+    except ToolRefused:
+        return said
+
+
+def _take_over(box: ToolBox, caller: Caller, item: int, params: dict[str, Any]) -> str:
+    """The bill is the caller's from now on, and who had it until now is told, in one transaction: for the answer."""
+    if "payer" not in params:
+        return ""
+    if _takes_back(params):
+        members = _reminders(box).members
+        back = whose_summaries.falls_back(box.conn, item, _owner(box), members, box.clock())
+        _reminders(box).bill_is_theirs(item, back)
+        return GIVEN_BACK.format(who=_reminders(box).names([back])[0])
+    before = matters.take_over(box.conn, item, caller.person_id, _owner(box), box.clock())
+    if before is None:
+        return ""
+    whose_summaries.paid_by(box.conn, item, caller.person_id, box.clock())
+    _reminders(box).tell_bill_taken(item, caller.person_id, before)
+    return TAKEN_OVER.format(who=_reminders(box).names([before])[0])
 
 
 def _matter_view(box: ToolBox, caller: Caller, matter: sqlite3.Row, items_limit: int | None) -> dict[str, Any]:
@@ -1686,8 +1763,8 @@ GIVEN_BEFORE = (
 )
 # what `plan` says of a thing itself, the fact its day follows too: not where it belongs, nor a bill's month
 SAYS = frozenset({"text", "date", "until", "time", "part", "repeat", "todo", "kind", "remind", "nudge", "in_summary",
-                  "summaries_of", "fact"})  # fmt: skip
-GIVES = SAYS - {"text", "todo", "kind", "nudge", "in_summary", "summaries_of"}  # its day, time and reminders
+                  "summaries_of", "payer", "fact"})  # fmt: skip
+GIVES = SAYS - {"text", "todo", "kind", "nudge", "in_summary", "summaries_of", "payer"}  # its day, time and reminders
 
 
 def _said_since(box: ToolBox, caller: Caller, item: sqlite3.Row) -> str | None:
@@ -1816,11 +1893,16 @@ NUDGE_REMIND = (
 )
 
 
+NO_BILL = "payer: of a bill reminded each morning (nudged); of anything else change whom its reminders are for"
+
+
 def _bill_check(params: dict[str, Any], rule: Rule, kind: str, nudged: bool) -> None:
     """A bill's nudge and its period are a repeating due item's only; a nudged bill takes no reminders of its own."""
     repeating_due = rule.kind != "once" and kind == "due"
     if params.get("nudge") and not repeating_due:
         raise ToolRefused("nudge: a repeating due item only")
+    if "payer" in params and not params.get("nudge", nudged):
+        raise ToolRefused(NO_BILL)
     if "period" in params and not repeating_due:
         raise ToolRefused("period: a repeating due item only")
     if params.get("nudge", nudged) and params.get("remind"):  # its morning line goes with this very call (#1240)
@@ -2011,10 +2093,11 @@ def _unfollowed(box: ToolBox, caller: Caller, params: dict[str, Any], name: str)
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     _asks_first(box, caller, params)
     params = _unfollowed(box, caller, params, "text")
-    if caller.filing is not None:  # a paper says nothing of anybody's summaries (#1241)
-        params = {name: value for name, value in params.items() if name not in ("in_summary", "summaries_of")}
+    if caller.filing is not None:  # a paper says nothing of anybody's summaries (#1241), nor who pays it (#1250)
+        params = {name: value for name, value in params.items() if name not in ("in_summary", "summaries_of", "payer")}
     elif "summaries_of" in params and "in_summary" not in params:
         raise ToolRefused("summaries_of goes with in_summary: false out of them, true back in")
+    _pays_themself(box, caller, params)
     before = one_space.item_there(box, caller, params.get("id"))
     for_all = bool(params.get(family_list.FLAG)) and caller.filing is None
     params = {name: value for name, value in params.items() if name != family_list.FLAG}
@@ -2243,6 +2326,7 @@ def _planned(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             nudge=int(bool(params.get("nudge", False))),
         )  # fmt: skip
         as_before = whose_summaries.as_the_one_before(box.conn, item) and caller.filing is None
+        taken_over = _take_over(box, caller, item, params)
         whose = {}
         if not as_before:
             whose = _say_whose_summaries(box, caller, item, params, True)
@@ -2262,6 +2346,7 @@ def _planned(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             whose = _say_whose_summaries(box, caller, item, params, False)
         whose = whose or _kept_as_before(box, caller, item)
     say = SAID_SET + tools.of_recording(box, recording, caller.message_id) + whose.pop("say", "")
+    say += taken_over
     planned: dict[str, Any] = {"status": "planned", "reminders": answers, "say": say, "id": f"i{item}",
                                "matter": None if matter is None else f"m{matter['id']}"}  # fmt: skip
     if matter is not None or params.get("private") or (once_more is not None and private):
@@ -2754,7 +2839,11 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     silenced = params.get("remind") == [] and reminders.on_item(item)
     of = _summaries_meant(box, caller, params) if params.get("in_summary") is False else []
     hidden_now = any(whose_summaries.told_to(box.conn, item, who) for who in of)
-    if silenced or hidden_now or any(row[name] and params.get(name) is False for name in ("nudge", "todo")):
+    has_it = matters.bill_person(row, _owner(box))
+    if _takes_back(params) and (row["payer"], has_it) != (caller.person_id, caller.person_id):
+        raise ToolRefused(NO_WORD_OF_THEIRS.format(who=reminders.names([has_it])[0]))
+    taken = "payer" in params and (_takes_back(params) or has_it != caller.person_id)  # somebody's line ends
+    if silenced or hidden_now or taken or any(row[name] and params.get(name) is False for name in ("nudge", "todo")):
         _not_by_a_mail(box, caller)  # open and silent is as good as closed
     text, shown = str(params.get("text") or row["text"]).strip(), _told_text(box, caller, row)
     if shown != row["text"] and _same_text(text, shown):  # as this person was told of it: no new text (#1153)
@@ -3012,6 +3101,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     hidden = hidden and (bool(params.get("private")) or into is not None)  # one of a private thing, or asked to be
     with transaction(box.conn):
         matters.update_item(box.conn, item, now, **fields)
+        taken_over = _take_over(box, caller, item, params)
         whose = _say_whose_summaries(box, caller, item, params, False)
         if anew:
             box.conn.execute("UPDATE item SET text_at = ? WHERE id = ?", (now, item))
@@ -3223,7 +3313,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "say": "Changed. Say it in your own words; Core adds nothing"
         + tools.of_recording(box, recording, caller.message_id),
     }  # fmt: skip
-    changed["say"] += whose.pop("say", "")
+    changed["say"] += whose.pop("say", "") + taken_over
     changed |= whose
     if kept_out:
         changed["say"] += SEES_NO_MORE.format(who=", ".join(reminders.names(kept_out)))
@@ -3566,6 +3656,7 @@ PLAN_TOOL = Tool(
         "night": {"type": "boolean"},
         "remind": {"type": "array", "items": REMIND_ENTRY},
         "nudge": {"type": "boolean", "description": "A bill: 2 days before, each morning till paid"},
+        "payer": {"type": "string", "description": "me: they pay this bill, not another member; none: no more"},
         "in_summary": {"type": "boolean", "description": "false only when they ask"},
         "summaries_of": {"type": "string", "description": "me (default), a member, all"},
         "period": {

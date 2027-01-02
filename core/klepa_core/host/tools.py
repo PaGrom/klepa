@@ -67,6 +67,7 @@ from ..still_says import (
     named,
     of_a_present,
     says_more,
+    share_a_word,
     still_says,
     theirs_word_for_word,
     where_it_is,
@@ -261,6 +262,14 @@ class Caller:
         return any(job is not None for job in (*jobs, self.filing, self.link, self.day, self.step))
 
 
+class NotPayer(NamedTuple):
+    """A bill that a turn was refused to put on another (#1250)."""
+
+    names: list[str]  # whom it named
+    bill: list[str]  # what the bill and its thing are called
+    why: str  # the refusal
+
+
 class Named(NamedTuple):
     """What a removal takes off."""
 
@@ -289,7 +298,7 @@ class Tool:
         schema = {
             "type": "object",
             "properties": self.properties,
-            "required": list(self.required),
+            **({"required": list(self.required)} if self.required else {}),  # an empty one says nothing, in each prompt
             "additionalProperties": False,
         }
         return {"name": self.name, "description": self.description, "inputSchema": schema}
@@ -359,6 +368,7 @@ class ToolBox:
         self.steps: Steps | None = None  # #638: the rounds' small steps
         self.tools = {tool.name: tool for tool in TOOLS}
         self._undone: dict[str, str] = {}  # #1251: run -> its last change, when that one was refused
+        self._not_payers: dict[str, list[NotPayer]] = {}  # #1250: run -> what it was refused to put on another
 
     @property
     def zone(self) -> tzinfo:
@@ -409,6 +419,23 @@ class ToolBox:
         self._undone[caller.run_id] = name
         while len(self._undone) > UNDONE_KEEP:
             self._undone.pop(next(iter(self._undone)))
+
+    def not_payer(self, caller: Caller, refused: NotPayer) -> None:
+        """#1250: the model notes "she pays it" in the very step in which the bill was refused her: it has read no
+        answer yet, so Core keeps this turn from noting it."""
+        self._not_payers.setdefault(caller.run_id, []).append(refused)
+        while len(self._not_payers) > UNDONE_KEEP:
+            self._not_payers.pop(next(iter(self._not_payers)))
+
+    def noted_as_payer(self, caller: Caller, statement: str, about: str | None) -> None:
+        """Refuses a fact that names who was refused a bill in this turn, and that bill. Anything else is kept."""
+        for refused in self._not_payers.get(caller.run_id, ()):
+            if not any(called(statement, name) for name in refused.names):
+                continue
+            words = re.findall(r"\w+", f"{statement} {about or ''}")
+            thing = " ".join(word for word in words if not any(called(word, name) for name in refused.names))
+            if share_a_word(thing, refused.bill):  # without their name: a provider's may begin as it does
+                raise ToolRefused(refused.why)
 
     def ended_undone(self, run_id: str) -> str | None:
         """The tool of a run's last change, when it was refused and nothing was done after it; told once."""
@@ -1732,6 +1759,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     else:
         source, external = _own_message(box, caller, params), False
         _no_wish_for_looks(box, source, params["quote"])
+        box.noted_as_payer(caller, params["statement"], params.get("about"))
         private = params.get("private", False)
         for_all = not private and params.get("for_everyone", False) and _for_everyone(box, caller, source.message_id)
         by_core = not private and knowledge.saw_own_personal(
@@ -2617,6 +2645,8 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if kind == "fact":
         less = _comes_without(box, caller, [key], (), set(box.members.values()), done.get("say", ""))
         done |= {"say": (done.get("say", "") + less).removeprefix("; ")} if less else {}
+    if still := matter_tools.still_pays(box, caller):  # #1250
+        done["say"] = (done.get("say", "") + still).removeprefix("; ")
     return done
 
 

@@ -437,6 +437,7 @@ def test_whose_summaries_tell_a_thing():
     conn, chat = database(), played()
     conn.executescript(
         "ALTER TABLE item ADD COLUMN in_summary INTEGER DEFAULT 1;"
+        "ALTER TABLE item ADD COLUMN payer TEXT;"
         "CREATE TABLE item_summary (item_id INTEGER, person_id TEXT, told INTEGER);"
         "ALTER TABLE matter ADD COLUMN id INTEGER;"
         "INSERT INTO matter(id, space_id) VALUES (1, 'shared');"
