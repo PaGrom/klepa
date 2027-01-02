@@ -19,7 +19,8 @@ from klepa_core.modules import desk as desk_module
 from klepa_core.modules.budget import modules_part, person_cost
 from klepa_core.modules.builtin import NEWS, builtin_lines
 from klepa_core.modules.bundle import BundleRefused, read_bundle
-from klepa_core.newsdesk import LINES, NEW_LINES, PICK, TELL, NewsDesk, has
+from klepa_core.modules.hub import RESULT_CHARS
+from klepa_core.newsdesk import ALL, LINES, NEW_LINES, PICK, TELL, NewsDesk, has
 from klepa_core.releases import newer
 from modules_kit import write_bundle
 
@@ -131,7 +132,21 @@ async def test_what_is_new_is_cut_only_when_there_is_very_much_of_it(news):
     news.path.write_text(log_of(*many("Changed", 130, 0), *many("Security", 0, -1)))
     text = await told(news)
     assert rows(text) == [f"Changed {n} is here." for n in range(130, 130 - NEW_LINES, -1)]
-    assert "Not shown here: 1 repairs and 30 older things of those days" in text
+    assert "Not shown here: 1 repair and 30 older things of those days" in text
+
+
+async def test_long_lines_are_cut_before_the_answer_becomes_a_file(news):
+    """OpenClaw puts a longer one into a file, and the model is given its name instead of the news."""
+    long = [
+        (v, day, kind, f"{text} {'x' * (249 - len(text))}", need) for v, day, kind, text, need in many("Added", 100, 0)
+    ]
+    news.path.write_text(log_of(*long))
+    text = await told(news)
+    found = rows(text)
+    assert 30 < len(found) < NEW_LINES
+    assert len(text) <= RESULT_CHARS
+    assert found[0].startswith("Added 100 is here.")
+    assert f"Not shown here: {100 - len(found)} older things of those days" in text
 
 
 async def test_all_is_shown_when_it_is_not_much(news):
@@ -139,7 +154,7 @@ async def test_all_is_shown_when_it_is_not_much(news):
 
 
 async def test_only_who_got_more_than_a_few_is_to_be_offered_the_rest(news):
-    assert (await told(news)).endswith(TELL)
+    assert (await told(news)).endswith(f"{ALL} {TELL}")
     news.path.write_text(log_of(*many("Added", 5, 0)))
     assert (await told(news)).endswith(f"{PICK} {TELL}")
 

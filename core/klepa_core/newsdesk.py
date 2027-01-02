@@ -18,6 +18,7 @@ from .events import EventLog
 from .host.tools import ToolRefused
 from .links.desk import Said
 from .locale import Locale
+from .modules.hub import RESULT_CHARS
 from .releases import newer
 from .whatsnew import REPAIRS, named, names_in
 
@@ -29,7 +30,9 @@ LINES = 40  # as many, filled up with repairs; a month has over a hundred lines,
 NEW_LINES = 100  # but all that is new, up to these: else the repairs of a week push out the new things of a month
 _CARDS = {"links": "links", "rounds": "rounds", WEB_SEARCH: "search"}  # what modules_card calls it; a module: all
 PICK = "Tell them the two to four of these that matter most to them, and then offer to tell the rest."
+ALL = "Tell them these."
 FEW = 4
+AROUND_CHARS = 1_200  # of an answer, for what stands above and below the lines
 TELL = (
     "Each in a sentence of your own words, in their language. Say only what stands here, and no versions or dates "
     "unless they ask. Where it says that something is on for them, do not speak of turning it on. A name in quotes is "
@@ -48,6 +51,23 @@ def has(store: ModuleStore, person: str, need: str, *, searchers: Collection[str
         sql = "SELECT 1 FROM round_pref WHERE person_id = ? AND on_since IS NOT NULL"
         return store.conn.execute(sql, (person,)).fetchone() is not None
     return person in store.people(need) or need in store.builtins_of(person)
+
+
+def _listed(shown: list[tuple[Line, str]]) -> str:
+    parts = []
+    for (version, day), those in groupby(shown, key=lambda one: (one[0].version, one[0].day)):
+        parts.append("\n".join([f"{version}, {day}", *(text for _, text in those)]))
+    return "\n\n".join(parts)
+
+
+def _left_out(found: list[Line], shown: list[Line]) -> str:
+    left = [line for line in found if line not in shown]
+    repairs = sum(line.kind in REPAIRS for line in left)
+    counts = ((repairs, "repair"), (len(left) - repairs, "older thing"))
+    said = " and ".join(f"{count} {name}{'s' if count > 1 else ''}" for count, name in counts if count)
+    if not said:
+        return ""
+    return f"Not shown here: {said} of those days. Ask for a few days alone to see more of them."
 
 
 class NewsDesk:
@@ -114,19 +134,16 @@ class NewsDesk:
             head = f"Nothing new for them in the last {days} days. The newest before that:"
         else:
             head = "Nothing new for them."
-        parts, shown = [head], self._shown(found)
-        for (version, day), those in groupby(shown, key=lambda line: (line.version, line.day)):
-            listed = (f"- {named(line.text, names)}{self._stands(person, line)}" for line in those)
-            parts.append("\n".join([f"{version}, {day}", *listed]))
-        if left := [line for line in found if line not in shown]:
-            repairs = sum(line.kind in REPAIRS for line in left)
-            older = f" and {len(left) - repairs} older things" if len(left) > repairs else ""
-            parts.append(
-                f"Not shown here: {repairs} repairs{older} of those days. A few days alone show their repairs."
-            )
+        shown = [(line, f"- {named(line.text, names)}{self._stands(person, line)}") for line in self._shown(found)]
+        while len(listed := _listed(shown)) > RESULT_CHARS - AROUND_CHARS:
+            repairs = [one for one in shown if one[0].kind in REPAIRS]
+            shown.remove((repairs or shown)[-1])
+        parts = [head, listed] if shown else [head]
+        if left := _left_out(found, [line for line, _ in shown]):
+            parts.append(left)
         if person == self.owner and (waiting := self.offer()) is not None:
             parts.append(f"Version {waiting} is out and not installed yet: its card waits in their service chat.")
-        return "\n\n".join([*parts, f"{PICK} {TELL}" if len(shown) > FEW else TELL])
+        return "\n\n".join([*parts, f"{PICK if len(shown) > FEW else ALL} {TELL}" if shown else TELL])
 
     @staticmethod
     def _shown(found: list[Line]) -> list[Line]:

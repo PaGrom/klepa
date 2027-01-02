@@ -1419,7 +1419,7 @@ flowchart TD
   `klepa__module` when somebody asks about Klepa herself. Core reads the changelog that came with it and answers with
   the lines of that many days back (1 to 366), by the day a version came out and not the day it was installed here,
   newest first and repairs last in a version. Two thirds of the lines are repairs, and a month has over a hundred: so all
-  that is new is given, up to 100 lines, repairs only while there are fewer than 40 in all, and how many are left out. A
+  that is new is given, up to 100 lines and 12,000 characters, repairs only while there are fewer than 40 in all, and how many are left out. A
   version that is not installed is no part of it. With nothing in those days it gives the newest version that has something for this person. How to tell them
   (a few that matter to this person, the rest when they ask) stands in the answer, so it costs no prompt anything.
   - Each person gets what is for them (`newsdesk.has`): what a line needs must be on for this very person, while the news
