@@ -68,6 +68,17 @@ def test_of_a_page_built_anew_what_counts_comes_first():
     assert [now[at] for at in said.at] == shown
 
 
+def test_a_stock_that_turned_to_sold_out_gives_no_so():
+    lamp = ["Lamp", "Into the basket"]
+    said = asked(lamp, lamp, what="stock", below=None, was=Own("20", "EUR", True), own=Own("20", "EUR", False))
+    assert "stock, by the page's data: sold out" in said.text
+    assert said.turned is False
+
+
+def test_a_price_of_nothing_is_no_price():
+    assert wrong("so", ["0 €"], "price", 200.0, False) is not None
+
+
 def test_which_answers_are_taken():
     said = asked(CHAIR, ["Armchair Oslo", "239 €", "199 €", "With a cushion", "Into the basket"])
     page = ("Armchair Oslo", "239 €", "199 €", "With a cushion", "Into the basket")
@@ -80,6 +91,7 @@ def test_which_answers_are_taken():
     assert not taken("so", [1])
     assert not taken("so", [3])
     assert not taken("so", [])
+    assert not taken("so", [], turned=True)  # of a price the stock says nothing
     assert taken("not_yet", [])
     assert taken("not_here", [])
     assert taken("so", [3], "words", None)

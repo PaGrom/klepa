@@ -79,6 +79,6 @@ def wrong(state: str, lines: Sequence[str], what: What, below: float | None, tur
         return "so needs the numbers of the lines that say it. If none says it plainly: not_yet."
     if what != "price" or below is None:
         return None
-    if any(0 < float(number) < below for line in lines for number in numbers(line)):
+    if any(float(number) < below for line in lines for number in numbers(line)):
         return None
     return f"None of these lines gives a price under {below:.2f}. Name the one that does, or say not_yet."

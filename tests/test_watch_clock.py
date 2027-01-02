@@ -177,6 +177,15 @@ async def test_while_paused_or_in_the_quiet_hours_nothing_is_opened(stand, what)
     assert stand.opened == [ADDRESS]
 
 
+async def test_a_pause_in_the_middle_of_a_round_opens_no_further_page(stand):
+    first, second = stand.add(address="https://example.org/a"), stand.add()
+    stand.meanwhile = lambda: setattr(stand, "paused", True)
+    await stand.watching.tick()
+    assert stand.opened == ["https://example.org/a"]
+    assert stand.row(first)["next_at"] > stand.now
+    assert stand.row(second)["next_at"] == stand.now  # still due
+
+
 # --- by the page's own price: no run ---
 
 
@@ -208,6 +217,17 @@ async def test_a_slip_of_the_shop_tells_nobody_anything(stand):
     assert (row["state"], row["so_at"], row["so"], row["tell"]) == ("on", None, None, None)
     assert row["next_at"] > stand.now + 3600
     stand.pages[ADDRESS] = changed("1,99 €", eur("1.99"))  # and if it comes again it is looked at twice again
+    assert (await stand.next(watch))["so_at"] is not None
+
+
+async def test_the_data_went_back_and_the_line_did_not_is_not_so_twice(stand):
+    watch = stand.add(own=eur("249"))
+    stand.pages[ADDRESS] = changed("199 €", eur("199"))
+    await stand.next(watch)
+    stand.pages[ADDRESS] = changed("199 €", eur("249"))
+    row = await stand.next(watch)
+    assert (row["state"], row["so_at"], row["tell"]) == ("on", None, None)
+    stand.answers = [("so", "199 €")]  # the line counts as new again, so a run judges it
     assert (await stand.next(watch))["so_at"] is not None
 
 
@@ -300,6 +320,12 @@ async def test_a_stock_that_turned_in_the_data_is_asked_for_once(stand):
     stand.pages[ADDRESS] = seen(*lamp, own=eur("20", True))
     while (row := await stand.next(watch))["so_at"] is None:  # the day has no third run
         assert row["asks_at"] is not None
+    stand.pages[ADDRESS] = seen(*lamp, own=eur("20", False))  # sold out again, ten minutes later
+    row = await stand.next(watch)
+    assert (row["so_at"], row["tell"]) == (None, None)
+    stand.pages[ADDRESS], stand.answers = seen(*lamp, own=eur("20", True)), [("so",)]
+    while (await stand.next(watch))["so_at"] is None:
+        pass
     assert (await stand.next(watch))["tell"] == "so"
 
 
@@ -417,6 +443,25 @@ async def test_after_three_days_and_six_looks_she_says_so_once_and_looks_once_a_
     assert (row["failed"], row["unread_told_at"], row["tell"], row["state"]) == (0, None, None, "on")
 
 
+async def test_few_looks_in_a_long_time_are_not_enough_to_say_so(stand):
+    """The Mac slept for most of it."""
+    watch = stand.add()
+    stand.pages[ADDRESS] = seen(ending="unreachable")
+    await stand.next(watch)
+    stand.now += 5 * DAY
+    row = await stand.next(watch)
+    assert (row["failed"], row["tell"]) == (2, None)
+
+
+async def test_it_opens_again_before_anybody_was_told(stand):
+    watch = stand.add()
+    good, stand.pages[ADDRESS] = stand.pages[ADDRESS], seen(ending="unreachable")
+    while stand.row(watch)["tell"] is None:
+        await stand.next(watch)
+    stand.pages[ADDRESS] = good
+    assert (await stand.next(watch))["tell"] is None
+
+
 async def test_without_the_internet_no_look_counts_as_failed(stand):
     watch = stand.add()
     stand.pages[ADDRESS], stand.on = seen(ending="unreachable"), False
@@ -497,6 +542,14 @@ async def test_stopped_while_the_page_opens_or_the_run_judges(stand):
     assert (its["state"], its["so"], its["seen"], its["next_at"]) == ("stopped", None, None, None)
 
 
+async def test_stopped_while_a_look_fails_stays_as_it_is(stand):
+    watch = stand.add()
+    stand.meanwhile = lambda: store.end(stand.conn, watch, "stopped", None, stand.now)
+    stand.pages[ADDRESS] = ValueError("x")
+    await stand.next(watch)
+    assert (stand.row(watch)["state"], stand.row(watch)["next_at"]) == ("stopped", None)
+
+
 async def test_one_that_fails_holds_no_other_up_and_no_word_of_it_is_in_the_log(stand, caplog):
     bad, good = stand.add(address="https://example.org/a"), stand.add()
     stand.pages["https://example.org/a"] = ValueError("SECRET https://example.org/a")
@@ -567,6 +620,18 @@ async def test_after_a_restore_each_hears_the_sites_alone_and_nothing_is_opened(
         "Shall I go on?"
     )
     assert stand.opened == []
+    assert stand.conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'watch_restored'").fetchone()[0] == 2
+
+
+async def test_restored_at_night_is_told_in_the_morning(stand):
+    stand.add()
+    stand.now = at(16, 3)
+    store.after_restore(stand.conn, stand.now)
+    await stand.watching.tick()
+    assert stand.sent() == []
+    stand.now = at(16, 8, 1)
+    await stand.watching.tick()
+    assert len(stand.sent()) == 1
 
 
 def press(stand, chat, label):
