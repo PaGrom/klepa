@@ -3601,7 +3601,7 @@ async def test_channel_what_is_new_is_answered_to_each_from_the_shipped_changelo
         return fakemodel.Say("ANSWER")
 
     fake_model.script = script
-    lines = changelog.read()
+    lines = [line for line in changelog.read() if line.kind == "Added"]  # no repair of long ago is in the answer
     for_all = next(line.text for line in lines if not line.needs)
     owners = next(line.text for line in lines if line.needs == (frozenset({changelog.OWNER}),))
     async with channel_stand(stand_args, fake_model, kept=True) as live:
