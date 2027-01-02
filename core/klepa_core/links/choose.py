@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from ..locale import common_words, little_words, month_words
 from ..payments import names_money
 from ..rounds.own import bare, said_as
+from ..still_says import _forms
 
 BEGINNING = 3000  # characters: on every page that shows a price the first one stood within these
 BESIDE = (0, 1, -1, 2, -2)
@@ -68,8 +69,11 @@ def _about(lines: Sequence[str], question: str) -> list[int]:
         for word in _words(line):
             where.setdefault(bare(word), []).append(at)
     worth: dict[int, float] = {}
+    # `said_as` holds only for words with a form in common or the same three letters first: no other pair is asked of it
+    of_page, of_asked = {word: _forms(word) for word in where}, {word: _forms(word) for word in asked}
     for one in asked:
-        there = {at for word, ats in where.items() if said_as(word, one) for at in ats}
+        near = (word for word in where if word[:3] == one[:3] or not of_page[word].isdisjoint(of_asked[one]))
+        there = {at for word in near if said_as(word, one) for at in where[word]}
         for at in there:
             worth[at] = worth.get(at, 0.0) + 1 / len(there)
     return sorted(worth, key=lambda at: (-worth[at], at))
