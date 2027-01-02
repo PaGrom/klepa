@@ -10,8 +10,9 @@ from helpers import MEMBER, OWNER
 from klepa_core.host.tools import Caller, ToolRefused, _learn_habit, _remember
 from klepa_core.modules.builtin import ROUNDS
 from klepa_core.rounds import store
+from klepa_core.rounds.people import People
 from klepa_core.rounds.run import keep
-from rounds_home import at
+from rounds_home import CHATS, NAMES, ZONE, at
 from rounds_looking import looking as looking  # the fixture
 
 
@@ -38,7 +39,7 @@ def test_for_the_owner_a_press_turns_them_on_and_says_how_it_will_be(home):
     assert store.on_since(home.conn, "owner") == home.now[0]
     [(text, buttons)] = home.texts("rounds")
     assert text.startswith("Done, from now on")
-    assert "At 11:00 and at 18:00 I look" in text
+    assert "At 11:00, at 15:00 and at 18:00 I look" in text
     assert "and at these too: web search." in text
     assert "no exact dates" in text
     assert "“Do not write first any more”" in text
@@ -67,7 +68,7 @@ def test_another_member_is_asked_and_has_it_only_after_their_own_press(home):
     assert home.press("Turn on", "member")
     assert store.on_since(home.conn, "member") is not None
     text, _ = home.texts("rounds")[-1]
-    assert "for the first time today at 18:00" in text
+    assert "for the first time today at 15:00" in text
     assert not home.press("Turn on", "member")  # one answer
 
 
@@ -176,6 +177,55 @@ def test_a_restore_asks_nobody_the_owner_has_taken_it_from(home):
     assert len(home.texts("rounds")) == before
 
 
+# ---- the third look (#1314) ------------------------------------------------------------------------------------------
+TWO, THREE = ["11:00", "18:00"], ["11:00", "15:00", "18:00"]
+
+
+def before(home, person="owner", **more):
+    """A row as a Klepa of two looks a day left it, and the start of this one."""
+    row = {"person_id": person, "given_at": home.now[0]} | more
+    home.conn.execute("DELETE FROM round_pref WHERE person_id = ?", (person,))
+    home.conn.execute(
+        f"INSERT INTO round_pref({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values())
+    )
+    start(home)
+
+
+def start(home):
+    home.of = People(home.conn, home.outbox, home.cfg.locale, CHATS, NAMES, "owner", ZONE, home.cfg.quiet_hours,
+                     home.of.events, sees=home.of.sees, clock=home.of.clock)  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("how", "times"),
+    [
+        ({"on_since": 1.0}, THREE),
+        ({"off_why": "restore"}, THREE),  # they had it, and are asked anew
+        ({"off_why": "word"}, THREE),
+        ({"on_since": 1.0, "times": json.dumps(TWO)}, TWO),  # set in words, as `_set` writes them
+        ({"on_since": 1.0, "times": json.dumps(["09:00"])}, ["09:00"]),
+    ],
+)
+def test_who_had_the_usual_two_times_gets_the_third(home, how, times):
+    before(home, **how)
+    assert home.of.times("owner") == times
+
+
+async def test_the_two_times_set_in_words_stay_two(has):
+    await has.asks("times", "11, 18")
+    start(has)
+    assert has.of.times("owner") == TWO
+
+
+def test_an_offer_keeps_the_times_it_named(home):
+    before(home, "member")
+    assert home.of.times("member") == TWO
+    with home.conn:
+        home.of.on("member")
+    start(home)
+    assert home.of.times("member") == TWO
+
+
 # ---- in words --------------------------------------------------------------------------------------------------------
 @pytest.fixture
 def has(home):
@@ -197,7 +247,7 @@ async def test_off_and_on_again_by_a_word(has):
     assert has.conn.execute("SELECT state, questions FROM round_again").fetchone()[:] == ("dropped", "[]")
     assert "already" in await has.asks("off")
     said = await has.asks("on")
-    assert "at 11:00 and 18:00" in said
+    assert "at 11:00, 15:00 and 18:00" in said
     assert "two messages a day" in said
     assert store.on_since(has.conn, "owner") is not None
 
@@ -241,6 +291,7 @@ async def test_who_was_not_given_it_cannot_turn_it_on(home):
     [
         ("times", "9, 20:00", "times", ["09:00", "20:00"]),
         ("times", "20:30", "times", ["20:30"]),
+        ("times", "9, 12, 20", "times", ["09:00", "12:00", "20:00"]),
         ("days", "6, 7", "days", [6, 7]),
     ],
 )
@@ -252,7 +303,7 @@ async def test_the_times_and_the_days(has, does, value, column, kept):
 @pytest.mark.parametrize(
     ("does", "value", "why"),
     [
-        ("times", "9, 12, 20", "not more"),
+        ("times", "9, 12, 15, 20", "not more"),
         ("times", "25:00", "09:00"),
         ("times", "23:30", "write to nobody"),
         ("days", "0, 8", "Monday"),
@@ -366,7 +417,7 @@ async def test_show_tells_of_today_and_names_a_find_without_its_words(has):
     assert "found something" in text
     assert "find:1, Monday, 28 December 2026, missing, about museum with Emil" in text
     assert "Nothing is booked" not in text  # her own words may rest on a stranger's
-    assert "The next look: Monday 2026-12-28 18:00" in text
+    assert "The next look: Monday 2026-12-28 15:00" in text
     assert "do not write first about it" in await has.asks("quiet", "this")
 
 

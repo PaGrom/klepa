@@ -27,6 +27,8 @@ ROUNDS = "rounds"  # the first part of the outbox's keys
 BUTTON_SECONDS = 30 * 86400.0
 WEEK_SECONDS = 7 * 86400.0
 AHEAD_DAYS = 8
+USUAL = ("11:00", "15:00", "18:00")
+UNTOUCHED = '["11:00","18:00"]'  # the column's default, letter for letter: what a person set has a space in it
 
 Sees = Callable[[str], tuple[Sequence[str], bool]]  # what a look of theirs looks at besides, and whether that asks
 
@@ -53,6 +55,18 @@ class People:
         self.conn, self.outbox, self.locale, self.chats, self.names = conn, outbox, locale, chats, names
         self.owner, self.zone, self.quiet, self.events = owner, zone, quiet, events
         self.sees, self.clock = sees, clock
+
+        self._third_look()
+
+    def _third_look(self) -> None:
+        """The usual times were two until #1314. Who never set their own gets the third; an offer that waits for its
+        answer keeps the two it named, as if they had set them. No row is made with the column's default any more, so
+        this finds something once."""
+        offered = "given_at IS NOT NULL AND on_since IS NULL AND off_why IS NULL"
+        self.conn.execute(
+            f"UPDATE round_pref SET times = CASE WHEN {offered} THEN ? ELSE ? END WHERE times = ?",
+            (json.dumps(json.loads(UNTOUCHED)), json.dumps(USUAL), UNTOUCHED),
+        )
 
     # ---- how it stands -----------------------------------------------------------------------------------------------
     def standing(self, person: str) -> str:
@@ -171,8 +185,12 @@ class People:
         )
 
     def _pref(self, person: str, what: str, *values: object) -> None:
-        self.conn.execute("INSERT OR IGNORE INTO round_pref(person_id) VALUES (?)", (person,))
+        self._begin(person)
         self.conn.execute(f"UPDATE round_pref SET {what} WHERE person_id = ?", (*values, person))
+
+    def _begin(self, person: str) -> None:
+        sql = "INSERT OR IGNORE INTO round_pref(person_id, times) VALUES (?, ?)"
+        self.conn.execute(sql, (person, json.dumps(USUAL)))
 
     # ---- their own buttons -------------------------------------------------------------------------------------------
     def pressed(self, button: sqlite3.Row, person: str | None) -> bool:
@@ -240,9 +258,8 @@ class People:
 
     def at(self, person: str) -> str:
         hours = self.times(person)
-        if len(hours) == 1:
-            return self.locale.text("rounds_at_one").format(one=hours[0])
-        return self.locale.text("rounds_at_two").format(one=hours[0], two=hours[-1])
+        named = dict(zip(("one", "two", "three"), hours, strict=False))
+        return self.locale.text(f"rounds_at_{list(named)[-1]}").format(**named)
 
     def times(self, person: str) -> list[str]:
         return sorted(json.loads(self._row(person)["times"]))
@@ -251,7 +268,7 @@ class People:
         return sorted(int(one) for one in json.loads(self._row(person)["days"]))
 
     def _row(self, person: str) -> sqlite3.Row:
-        self.conn.execute("INSERT OR IGNORE INTO round_pref(person_id) VALUES (?)", (person,))
+        self._begin(person)
         row: sqlite3.Row = self.conn.execute("SELECT * FROM round_pref WHERE person_id = ?", (person,)).fetchone()
         return row
 
