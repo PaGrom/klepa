@@ -116,7 +116,7 @@ NEWS_TOOLS = ("write_news",)  # what the turn after an upgrade may call (#1148)
 FORGET_TOOLS = ("drop_note_lines",)  # what a look through a member's notes may call (#627)
 DAY_TOOLS = ("name_sentences",)  # what a member's day may call (#1031)
 REMINDER_TOOLS = ("say_reminder",)  # what a reminder message's turn may call (2026-12-18)
-LINK_TOOLS = ("link_text",)  # what a run that reads a page may call (#737)
+LINK_TOOLS = ("link_text", "judge_lines")  # what a run that reads a page may call, the one that is its own (#737)
 SAY_CHARS = 1000
 PAGES_NOTE = "parts of its text, no pages to the person: never mention them"
 READ_LATER = (
@@ -353,6 +353,7 @@ class ToolBox:
         self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
         self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
         self.links: LinkReader | None = None  # #737: the runs that read a page
+        self.forget_watched: Callable[[str, str], None] | None = None  # #1125: a person, and the words they forget
         self.modules: ModuleHub | None = None  # #635: None where Core runs no modules
         self.finds: Forgotten | None = None  # #638: what she wrote first, which can be forgotten too
         self.steps: Steps | None = None  # #638: the rounds' small steps
@@ -2053,6 +2054,13 @@ def _link_text(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return {"status": "taken"}
 
 
+def _judge_lines(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    if box.links is None or caller.link is None:
+        raise ToolRefused("no page here")
+    box.links.judged(caller.link, str(params["state"]), list(params["lines"]))
+    return {"status": "taken"}
+
+
 def _write_week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if box.week is None or caller.week is None:
         raise ToolRefused("no week here")
@@ -2465,6 +2473,8 @@ def _forget_words(box: ToolBox, caller: Caller, words: str) -> str:
     with transaction(box.conn):
         if box.finds is not None:
             box.finds.words(caller.person_id, wanted)
+        if box.forget_watched is not None:
+            box.forget_watched(caller.person_id, wanted)
         return box.forgetting.open_words(words.strip(), caller.person_id)
 
 
@@ -3115,6 +3125,20 @@ TOOLS: tuple[Tool, ...] = (
         {"text": {"type": "string", "description": "Plain text; empty when the page says nothing"}},
         ("text",),
         _link_text,
+    ),
+    Tool(
+        "judge_lines",
+        "Whether it is so by these lines; Core checks it.",
+        {
+            "state": {"type": "string", "enum": ["so", "not_yet", "not_here", "walled"]},
+            "lines": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "description": "The numbers of the lines that say it, three at most",
+            },
+        },
+        ("state", "lines"),
+        _judge_lines,
     ),
     Tool(
         "write_week",

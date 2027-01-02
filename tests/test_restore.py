@@ -1573,6 +1573,17 @@ def test_what_was_said_of_reactions_after_the_snapshot_stands(scene, last):
     assert report.unmatched_hides == 0
 
 
+def test_after_a_restore_no_page_is_looked_at(scene):
+    """#1125: it may have been stopped since the snapshot, so its person is asked first."""
+    scene.conn.execute(
+        "INSERT INTO watch(person_id, message_id, words, address, title, host, what, place, seen, state, next_at, "
+        "until_at, ok_at, made_at) VALUES ('owner', 1, 'w', 'https://example.org/', 'T', 'example.org', 'words', "
+        "'{}', '{}', 'on', 1, 9e9, 1, 1)"
+    )
+    conn, _ = restore(scene, snapshot(scene))
+    assert tuple(conn.execute("SELECT state, tell, next_at FROM watch").fetchone()) == ("restored", "restored", None)
+
+
 def test_a_restore_turns_the_rounds_off(scene):
     """#638: what was said or forgotten since the snapshot is not known, so nobody is written to by themselves."""
     scene.conn.execute("INSERT INTO round_pref(person_id, given_at, on_since) VALUES ('owner', 1, 2)")

@@ -1232,7 +1232,8 @@ async def test_a_press_under_what_she_wrote_first_goes_to_the_rounds(setup):
     taken = []
     attachments.find_pressed = lambda row, person: taken.append((row["action"], person)) or True
     attachments.rounds_pressed = lambda row, person: taken.append((row["action"], person)) or True
-    for number, action in enumerate(("find:1:useful", "rounds:on:owner")):
+    attachments.watch_pressed = lambda row, person: taken.append((row["action"], person)) or True  # #1125
+    for number, action in enumerate(("find:1:useful", "rounds:on:owner", "watch:restored:on")):
         button, key = f"{number}" * 32, f"find:{number}"
         markup = {"inline_keyboard": [[{"text": "x", "callback_data": callback_data(button)}]]}
         attachments.outbox.enqueue_text(key, OWNER, "text", reply_markup=markup)
@@ -1242,4 +1243,4 @@ async def test_a_press_under_what_she_wrote_first_goes_to_the_rounds(setup):
         )
         confirm(conn, key, 700 + number)
         await attachments.press(press_of(conn, key, 700 + number))
-    assert [action for action, _ in taken] == ["find:1:useful", "rounds:on:owner"]
+    assert [action for action, _ in taken] == ["find:1:useful", "rounds:on:owner", "watch:restored:on"]

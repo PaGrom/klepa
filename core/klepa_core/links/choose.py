@@ -41,11 +41,11 @@ def chosen(lines: Sequence[str], question: str, most: int) -> list[str]:
         read += len(line)
         if read > BEGINNING or not take(at):
             break
-    for at in _about(lines, question):
+    for at in about(lines, question):
         for beside in BESIDE:
             take(at + beside)
     for at, line in enumerate(lines):
-        if names_money(line) or _names_a_day(line):
+        if names_money(line) or names_a_day(line):
             for beside in BESIDE[:3]:
                 take(at + beside)
     for at in range(len(lines)):
@@ -58,7 +58,7 @@ def chosen(lines: Sequence[str], question: str, most: int) -> list[str]:
     return [*found, GAP] if before < len(lines) - 1 else found
 
 
-def _about(lines: Sequence[str], question: str) -> list[int]:
+def about(lines: Sequence[str], question: str) -> list[int]:
     """The lines with words of the question, in any form; those first whose words stand in few others."""
     asked = _words(question) - little_words()
     asked = {
@@ -83,7 +83,7 @@ def _words(text: str) -> set[str]:
     return {word for word in _WORD.findall(text.casefold()) if len(word) > 2 or word.isdigit()}
 
 
-def _names_a_day(line: str) -> bool:
+def names_a_day(line: str) -> bool:
     if _DAY.search(line):
         return True
     return any(char.isdigit() for char in line) and not month_words().keys().isdisjoint(_WORD.findall(line.casefold()))
