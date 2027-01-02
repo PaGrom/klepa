@@ -221,6 +221,7 @@ def test_a_watched_page_is_forgotten_and_its_button_is_heard(core_db, monkeypatc
             intake=SimpleNamespace(claim=None, journal=journal),
             turns=SimpleNamespace(),
             boots=SimpleNamespace(boot_id="boot-1"),
+            searchers=set(),
         ),
         supervisor=SimpleNamespace(paused=False, answers=True, channel=SimpleNamespace(is_open=True)),
         queue=SimpleNamespace(held=lambda chat: False),
