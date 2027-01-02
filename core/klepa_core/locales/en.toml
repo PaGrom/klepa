@@ -175,6 +175,7 @@ rounds_on = "Done, from now on I will sometimes write to you first ✨"
 rounds_offer = "{owner} suggests that I sometimes write to you first. It is up to you."
 rounds_at_one = "At {one}"
 rounds_at_two = "At {one} and at {two}"
+rounds_at_three = "At {one}, at {two} and at {three}"
 rounds_about = "{times} I look whether there is something you should know: plans have moved, a deadline is near, an answer you wait for has come, or something said long ago fits a plan. If I find something, I write, two messages a day at most. If I do not, I stay silent."
 rounds_sees = "I look through your family's plans and papers."
 rounds_sees_also = "I look through your family's plans and papers, and at these too: {also}."
@@ -819,7 +820,7 @@ module_rounds_card = """\
 
 {people}
 
-Twice a day, at 11:00 and at 18:00, Klepa looks whether there is something the person should know: plans have moved, a deadline is near, an answer they wait for has come, or something said long ago fits a plan. If she finds something, she writes to them in their own chat, two messages a day at most. If she does not, she stays silent.
+Three times a day, at 11:00, 15:00 and 18:00, Klepa looks whether there is something the person should know: plans have moved, a deadline is near, an answer they wait for has come, or something said long ago fits a plan. If she finds something, she writes to them in their own chat, two messages a day at most. If she does not, she stays silent.
 
 She looks through the family's plans and papers and at what the person has turned on already, such as mail. She searches the web by herself, but puts no names, no address and no exact dates into it. By herself she buys, sends and changes nothing.
 

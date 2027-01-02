@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from .look import Look
 
 MOST_WISHES, WISH_CHARS = 10, 200
-MOST_TIMES = 2
+MOST_TIMES = 3
 THIS = "this"  # quiet: what the last find was about
 SENT_DAYS = 14
 QUIET_SORTS = tuple(sort for sort in SORTS if sort not in ("asked for", "other"))
@@ -93,7 +93,8 @@ class Mine:
     def _times_said(self, person: str) -> str:
         days = self.people.days(person)
         on = "" if len(days) == 7 else f" on days {', '.join(map(str, days))} of the week (1 is Monday)"
-        return f"at {' and '.join(self.people.times(person))}{on}"
+        *most, last = self.people.times(person)
+        return f"at {', '.join(most)}{' and ' if most else ''}{last}{on}"
 
     def _times(self, person: str, value: str) -> str:
         hours = set()
@@ -103,7 +104,7 @@ class Mine:
                 raise ToolRefused('times: "09:00, 20:00"', reason="rounds times")
             hours.add(time_of_day(int(found[1]), int(found[2] or 0)))
         if not 0 < len(hours) <= MOST_TIMES:
-            raise ToolRefused(f"one time a day or {MOST_TIMES}, not more", reason="rounds times")
+            raise ToolRefused(f"{MOST_TIMES} times a day at most, not more", reason="rounds times")
         zone, quiet = self.people.zone, self.people.quiet
         if any(in_quiet_hours(datetime(2027, 1, 1, one.hour, one.minute, tzinfo=zone), quiet, zone) for one in hours):
             raise ToolRefused(
