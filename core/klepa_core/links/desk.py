@@ -39,7 +39,9 @@ ASK = (
 ONE_TIME = "This link looks as if it was made for one person or one use, so Klepa does not open it."
 _ENDED = {  # no site's name: of a forwarded link it is a stranger's words, and these count as none
     "nothing": "Nothing can be seen there without a sign-in, or nothing that says what it is.",
-    "unreachable": "The page did not open.",
+    "shut": "The site did not let Klepa in: it opens this page to no program, or only to who is signed in.",
+    "gone": "The site says that there is no page at this address, or none any more.",
+    "unreachable": "The page did not open: no answer came that Klepa can read.",
     "refused": "The page did not open.",
     "file": "There is a file at this address, not a page: Klepa does not open these.",
     "one_time": ONE_TIME,
@@ -163,9 +165,7 @@ class LinkDesk:
                     return "paused", ""
                 if not self.has(person_id):
                     return "off", ""
-                seen = await self.look(
-                    address.url, question=question is not None, events=self.events, forbidden=self.forbidden
-                )
+                seen = await self.look(address.url, question=question, events=self.events, forbidden=self.forbidden)
             if seen.ending != "ok":
                 return seen.ending, ""
             ending, text = await self.read(look_id, person_id, seen, question, until)

@@ -4105,11 +4105,11 @@ sequenceDiagram
         E->>W: to the address just checked
         P->>W: one GET, the certificate checked
         W-->>P: a page, or a redirect
-        P-->>C: one line: title, description, first words, or where to go
+        P-->>C: title, description, the page in lines, its own price, or where to go
         C->>C: the process, the proxy and the folder go
         Note over C,P: a redirect goes round again, from the rule on
     end
-    C->>C: checks the line's shape, cleans it, cuts it
+    C->>C: checks the answer's shape, cleans it, cuts it<br/>(links/price.py, links/choose.py)
 ```
 
 - **Never opened:** anything but `http` on port 80 and `https` on port 443; an address with a name or password in it; an IP address; a name with no dot, or of a home network; Klepa's own hosts; from `https` never on to `http`.
@@ -4117,6 +4117,10 @@ sequenceDiagram
 - **A link made for one person or one use** is refused: to open it may confirm, join, pay or unsubscribe. The rule looks for words (`reset`, `verify`, `invite`, `unsubscribe`), for known invitation hosts and for long random parts. It cannot know them all: the words are English but for a dozen, and a one-time link with a short plain address passes. It also refuses some ordinary pages, 34 of 1,441 public addresses it was measured on.
 - **What the site learns:** the address, the home's internet address and the time, as when somebody at home taps the link, and the name `Klepa`. It gets no cookie, no referrer and no language. The marks a share adds (`utm_source`, `igsh`, `fbclid`, the `s` and `t` of X) are taken off first.
 - **Limits:** 2 MB as sent and 4 MB unpacked, of which what came in time is read; HTML only. Posts on X, TikTok and Reddit are asked for at the site's own address for embedding, which answers in JSON. No script runs.
+- **The page in lines** (#1125). A line is what stands together on the page: a heading, a cell of a table, a price with its sign, the words on a button ("Sold out" often stands nowhere else). Menus, headers, footers and hidden parts are left out. At most 300 characters a line, 3,000 lines and 60,000 characters are read.
+- **Its own price and stock** (`links/price.py`). Shops write these for programs, in JSON-LD, or else in the metas `product:` and `og:`, or else as microdata; of 21 pages of things to buy, 18 gave a price there, and one of them showed it nowhere else that can be read without scripts. Core takes a price only when there is exactly one. Left out are a price struck through and those of other things the page shows beside it. There is none at all when a second one differs, is 0 or cannot be told ("from 100", no currency, three decimals), for a free ticket beside a paid one would make the paid one pass for the price. The stock is taken when all offers say the same. When a page gives two prices for one thing, its reader is told to name both.
+- **With a question** the reader gets up to 12,000 characters (`links/choose.py`): a shorter page whole; of a longer one its first 3,000, then the lines that share words with the question, then those with a price or a day, each with the lines beside it, and then what follows from the top. `…` stands where something is left out. Without a question it gets the title and the description, or the first 1,500 characters where there is none.
+- **Why a page did not open** is told apart: the site lets no program in, or only who is signed in (`shut`: 401, 403, 429, 451); there is no such page (`gone`: 404, 410); or no answer came that can be read (`unreachable`). So Klepa can say which.
 - **What is kept of a page:** nothing in Core. Its words are in memory until its reader is done. `event_log` gets how a look ended, how long it took, and a short hash of the host, against which a guess can be checked, for 30 days. Without a working sandbox nothing is opened.
 
 **The page is read** by a run of its own (`links/reader.py`, `links/sentence.py`), one page at a time, beside the turn that waits for it and the background readings.
@@ -4146,7 +4150,7 @@ A page is written by a stranger, and the model may do whatever it says. So nothi
 | What a page may try | What stops it |
 |---|---|
 | Have a tool called | The plugin lets the run call `klepa__link_text` alone, not OpenClaw's own tools either, and Core refuses every other tool to such a run before it looks at the parameters |
-| Learn something of the family | The run is on `main`: no notes, no history, no names. It sees the site's name, the title, the description, the first words, and the person's question, which may hold a name |
+| Learn something of the family | The run is on `main`: no notes, no history, no names. It sees the site's name, the title, the description, lines of the page, its price and stock, and the person's question, which may hold a name |
 | Pass for Klepa's words | It stands between marks in `⟦ ⟧`, which are taken out of the page and the question |
 | Put a link, a number to call, a @name or a command before the person | Core takes them out: every address, bare name of a site, tag, command and number of 7 or more digits becomes `…`, a number also with up to three signs between its digits, a name also written around (`evil[.]com`, `evil (dot) com`, `evil . com`); one spelled in words ("evil dot com") passes. Core's own words about a look that failed name no site: a forwarded link's name is a stranger's words too. Hours with a colon, sizes (`120×80×35`) and a row of numbers stay; a price with cents may be taken for such a number, so the run is told to leave the cents out |
 | Speak to the person by their name | The plugin puts real names in the place of stand-ins, so Core takes out every last name and username of the family that is neither in the page nor in the question |

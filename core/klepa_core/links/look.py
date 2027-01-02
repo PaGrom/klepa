@@ -26,6 +26,8 @@ from urllib.parse import quote, urlsplit
 from ..events import EventLog
 from ..host.egress import Connect, EgressProxy, Resolve, at_home, open_tcp, stranger_resolve
 from ..processing.sandbox import module_profile, sandbox_available, start_module, stop_module
+from .choose import chosen
+from .price import Own, own_of
 from .rule import Address, one_time, read
 
 PROGRAM = Path(__file__).parent / "program" / "page.py"
@@ -35,11 +37,20 @@ REDIRECTS = 4
 TITLE = 200
 DESCRIPTION = 500
 WORDS = 1500
-WORDS_FOR_A_QUESTION = 6000
-MAX_LINE = 256 << 10
+WORDS_FOR_A_QUESTION = 12_000
+PAGE = 60_000  # characters of a page, of which those are chosen
+LINES = 3000
+LINE = 300
+MAX_LINE = 512 << 10  # of the program's answer
 
-Ending = Literal["ok", "refused", "one_time", "nothing", "file", "unreachable"]
-_ENDS: dict[str, Ending] = {"file": "file", "nothing": "nothing", "unreachable": "unreachable"}
+Ending = Literal["ok", "refused", "one_time", "nothing", "file", "shut", "gone", "unreachable"]
+_ENDS: dict[str, Ending] = {
+    "file": "file",
+    "nothing": "nothing",
+    "shut": "shut",
+    "gone": "gone",
+    "unreachable": "unreachable",
+}
 
 # Sites that show a post to nobody without a script, but tell its words at an address of theirs made for that.
 _POSTS = (
@@ -55,13 +66,15 @@ _SIGN_IN = re.compile(r"\b(?:log|sign)[-_]?in\b", re.IGNORECASE)
 
 @dataclass(frozen=True)
 class Look:
-    """How it ended; and when it ended well, whose words these are and what they say."""
+    """How it ended; and when it ended well, whose words these are and what they say. `text`: lines of the page; `own`:
+    its price and stock, by its own data."""
 
     ending: Ending
     site: str = ""
     title: str = ""
     description: str = ""
     text: str = ""
+    own: Own | None = None
 
     def __repr__(self) -> str:
         return f"Look({self.ending})"
@@ -70,13 +83,13 @@ class Look:
 async def look(
     url: str,
     *,
-    question: bool,
+    question: str | None,
     events: EventLog,
     forbidden: Collection[str],
     resolve: Resolve = stranger_resolve,
     connect: Connect = open_tcp,
 ) -> Look:
-    """`question`: somebody wants to know something of the page, so more of its words are read."""
+    """`question`: what somebody wants to know of the page, so more of its words are read, and those about it."""
     began = time.monotonic()
     hosts = [""]
     try:
@@ -92,7 +105,7 @@ async def look(
 
 async def _follow(
     url: str,
-    question: bool,
+    question: str | None,
     forbidden: Collection[str],
     hosts: list[str],
     until: float,
@@ -105,7 +118,7 @@ async def _follow(
         return Look("unreachable")
     before: Address | None = None
     writer = ""  # the site of a post, while it is asked for at the place its site has for that
-    words = WORDS_FOR_A_QUESTION if question else WORDS
+    words = PAGE if question else WORDS
     for _ in range(REDIRECTS + 1):
         address = read(url)
         if address is None or address.host in own:
@@ -131,7 +144,7 @@ async def _follow(
         if isinstance(answer, dict) and isinstance(to := answer.get("to"), str):
             before, url = address, to
             continue
-        return _seen(answer, (writer or address.host).removeprefix("www."), words, question)
+        return _seen(answer, (writer or address.host).removeprefix("www."), question)
     return Look("unreachable")
 
 
@@ -144,20 +157,27 @@ def _post(address: Address) -> Address | None:
     return None
 
 
-def _seen(answer: Any, site: str, words: int, question: bool) -> Look:
+def _seen(answer: Any, site: str, question: str | None) -> Look:
     """The page may have got the better of the program, so what it says is outside text of any shape."""
     if not isinstance(answer, dict):
         return Look("unreachable")
-    parts = [answer.get(name) for name in ("title", "description", "text")]
-    if not all(isinstance(part, str) for part in parts):
+    title, description, said = (answer.get(name) for name in ("title", "description", "lines"))
+    if not (isinstance(title, str) and isinstance(description, str) and isinstance(said, list)):
         end = answer.get("end")
         return Look(_ENDS.get(end, "unreachable") if isinstance(end, str) else "unreachable")
-    title, description, text = (
-        _clean(str(part))[:most] for part, most in zip(parts, (TITLE, DESCRIPTION, words), strict=True)
-    )
-    if not (title or description or text):
+    title, description = _clean(title)[:TITLE], _clean(description)[:DESCRIPTION]
+    lines, left = list[str](), PAGE if question else WORDS
+    for line in (_clean(one)[:LINE] for one in said[:LINES] if isinstance(one, str)):
+        if line[:left]:
+            lines.append(line[:left])
+            left -= len(lines[-1])
+    if not (title or description or lines):
         return Look("nothing")
-    return Look("ok", site, title, description, "" if description and not question else text)
+    if question:
+        lines = chosen(lines, question, WORDS_FOR_A_QUESTION)
+    elif description:
+        lines = []
+    return Look("ok", site, title, description, "\n".join(lines), own_of(answer.get("offers")))
 
 
 def _clean(text: str) -> str:
