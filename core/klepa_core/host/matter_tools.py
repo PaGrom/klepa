@@ -4218,9 +4218,9 @@ def _asked_row(box: ToolBox, item: sqlite3.Row, params: dict[str, Any]) -> int:
 
 
 def _ask_payment(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
-    """A payment the record shows whose bill or period is not clear: one question a record, asked of the person the
-    bill reminds (the owner for a household bill) by the notice. A silent filing sends nothing (R2.5): its doubt is kept
-    and goes with the bill's first reminder (#851)."""
+    """A payment the record shows whose bill or period is not clear: one question a record, asked by the notice of the
+    person the bill reminds (the owner for a household bill), and of a private record of its own person (#1311). A
+    silent filing sends nothing (R2.5): its doubt is kept and goes with the bill's first reminder (#851)."""
     if caller.filing is None:
         raise ToolRefused("only a filing asks about a payment")
     question = " ".join(str(params["question"]).split())
@@ -4243,6 +4243,8 @@ def _ask_payment(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     space = str(item["space_id"])
     if _files_a_mail(box, caller):  # whose mail it was, whoever is reminded of the bill
         person, question = caller.person_id, whose.says(_reminders(box).locale, box.conn, caller.filing[1], question)
+    elif caller.filing[2] != "shared":
+        person = caller.filing[2].removeprefix("personal:")
     elif item["nudge"]:  # the person the bill reminds (re-review N2 of #600)
         person = matters.bill_person(item, _owner(box))
     else:

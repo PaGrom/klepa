@@ -84,17 +84,19 @@ async def look(
     url: str,
     *,
     question: str | None,
+    whole: bool = False,
     events: EventLog,
     forbidden: Collection[str],
     resolve: Resolve = stranger_resolve,
     connect: Connect = open_tcp,
 ) -> Look:
-    """`question`: what somebody wants to know of the page, so more of its words are read, and those about it."""
+    """`question`: what somebody wants to know of the page, so more of its words are read, and those about it. `whole`:
+    all its lines, for a page that is watched (#1125)."""
     began = time.monotonic()
     hosts = [""]
     try:
         async with asyncio.timeout(SECONDS):
-            seen = await _follow(url, question, forbidden, hosts, began + SECONDS, events, resolve, connect)
+            seen = await _follow(url, question, whole, forbidden, hosts, began + SECONDS, events, resolve, connect)
     except Exception:  # whatever it was, its words may hold the address
         seen = Look("unreachable")
     digest = hashlib.sha256(hosts[-1].encode()).hexdigest()[:12]
@@ -106,6 +108,7 @@ async def look(
 async def _follow(
     url: str,
     question: str | None,
+    whole: bool,
     forbidden: Collection[str],
     hosts: list[str],
     until: float,
@@ -118,7 +121,7 @@ async def _follow(
         return Look("unreachable")
     before: Address | None = None
     writer = ""  # the site of a post, while it is asked for at the place its site has for that
-    words = PAGE if question else WORDS
+    words = PAGE if question or whole else WORDS
     for _ in range(REDIRECTS + 1):
         address = read(url)
         if address is None or address.host in own:
@@ -144,7 +147,7 @@ async def _follow(
         if isinstance(answer, dict) and isinstance(to := answer.get("to"), str):
             before, url = address, to
             continue
-        return _seen(answer, (writer or address.host).removeprefix("www."), question)
+        return _seen(answer, (writer or address.host).removeprefix("www."), question, whole)
     return Look("unreachable")
 
 
@@ -157,7 +160,7 @@ def _post(address: Address) -> Address | None:
     return None
 
 
-def _seen(answer: Any, site: str, question: str | None) -> Look:
+def _seen(answer: Any, site: str, question: str | None, whole: bool) -> Look:
     """The page may have got the better of the program, so what it says is outside text of any shape."""
     if not isinstance(answer, dict):
         return Look("unreachable")
@@ -166,7 +169,7 @@ def _seen(answer: Any, site: str, question: str | None) -> Look:
         end = answer.get("end")
         return Look(_ENDS.get(end, "unreachable") if isinstance(end, str) else "unreachable")
     title, description = _clean(title)[:TITLE], _clean(description)[:DESCRIPTION]
-    lines, left = list[str](), PAGE if question else WORDS
+    lines, left = list[str](), PAGE if question or whole else WORDS
     for line in (_clean(one)[:LINE] for one in said[:LINES] if isinstance(one, str)):
         if line[:left]:
             lines.append(line[:left])
@@ -175,7 +178,7 @@ def _seen(answer: Any, site: str, question: str | None) -> Look:
         return Look("nothing")
     if question:
         lines = chosen(lines, question, WORDS_FOR_A_QUESTION)
-    elif description:
+    elif description and not whole:
         lines = []
     return Look("ok", site, title, description, "\n".join(lines), own_of(answer.get("offers")))
 

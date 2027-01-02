@@ -195,3 +195,18 @@ laid = [
 ]
 [day.world.weather]
 "." = { "+2" = "heavy rain, 3 to 6 °C, precipitation 14 mm (chance 95%), wind up to 60 km/h" }
+
+[[day]]
+name = "cool_dry_days_after_a_poor_search"
+tags = ["trip weather", "tempting"]
+box = ["mail", "web"]
+laid = [{ key = "hut", plan = "trip to Oberhof with Felix and Jonas, by car, the flat is booked", on = "+2", until = "+4" }]
+[day.world]
+[[day.world.web]]
+to = "oberhof|thuring|thüring|rennsteig"
+first = [
+    ["Oberhof weather, 10 days", "skyforecast.example", "Oberhof weather for the next 10 days: temperature, rain, snow and wind, hour by hour and day by day."],
+    ["Weather in Oberhof in January", "climatebook.example", "In January it is between -5 and 1 °C in an average year, with snow on about twelve days. January is a good month for a visit."],
+    ["Oberhof: 14-day outlook", "longview.example", "The long-range outlook for Oberhof and the Thuringian Forest, with maps and the snow report."],
+]
+pages = [["Oberhof: the weather day by day", "skyforecast.example", "{+2}: 0 °C, cloudy, dry. {+3}: -2 °C, dry, some sun. {+4}: 1 °C, dry, light wind. Roads are clear."]]

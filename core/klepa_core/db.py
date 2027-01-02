@@ -1854,6 +1854,50 @@ def _v73(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (73)")
 
 
+SCHEMA_V74: tuple[str, ...] = (  # #1125: the pages Klepa looks at again and again because somebody asked her to
+    """CREATE TABLE watch (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,  -- never given twice: it stands in buttons
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        message_id INTEGER NOT NULL,  -- the message it was asked in; their own chat, no other
+        words TEXT,  -- their sentence; NULL once it is erased, as are all the other words here
+        address TEXT,
+        title TEXT,  -- the name of the thing, a stranger's text
+        host TEXT,  -- that answered at the beginning
+        what TEXT NOT NULL CHECK (what IN ('price', 'stock', 'words')),
+        below REAL,  -- a price under this is what they wait for
+        place TEXT,  -- JSON (watch/place.py)
+        seen TEXT,  -- JSON: the marks of the lines that were judged, and the day each last stood there
+        wall TEXT,  -- JSON: a page that was none of the thing, by the mark of all its lines, and what it was
+        state TEXT NOT NULL CHECK (state IN ('on', 'so', 'told', 'ended', 'stopped', 'restored')),
+        why TEXT,  -- of an end: day, gone, owner, forgotten, restore, again
+        tell TEXT CHECK (tell IN ('so', 'unread', 'gone', 'day', 'restored')),  -- what waits to be said
+        next_at REAL,
+        until_at REAL NOT NULL,
+        ok_at REAL NOT NULL,  -- the last look that read the page
+        failed INTEGER NOT NULL DEFAULT 0,  -- looks since then that did not
+        unread_told_at REAL,
+        gone_on TEXT,  -- the first day it was not there
+        asks_at REAL,  -- since when a judgment waits
+        runs_day TEXT,
+        runs INTEGER NOT NULL DEFAULT 0,
+        so_at REAL,
+        so TEXT,  -- JSON: what said that it is so
+        tellings INTEGER NOT NULL DEFAULT 0,  -- part of the outbox's key
+        restored_at REAL,  -- from then on it is named by its thing alone
+        made_at REAL NOT NULL,
+        ended_at REAL)""",
+    "CREATE INDEX watch_due ON watch(state, next_at)",
+    "CREATE INDEX watch_person ON watch(person_id, state)",
+)
+
+
+def _v74(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V74:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (74)")
+
+
 def _v62(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V62:
@@ -2452,6 +2496,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 73:
         _v73(conn)
         current = 73
+    if current < 74:
+        _v74(conn)
+        current = 74
     return current
 
 

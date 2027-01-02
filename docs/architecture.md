@@ -3955,6 +3955,7 @@ sequenceDiagram
 - `klepa__write_news` (#1148): the turn after an upgrade alone, and its only tool: what is new in Klepa's words, and the ids of the lines it told of. Above under Upgrade.
 - `klepa__write_nudge` (bills PR 2b): a morning's bill nudge's turn alone, and its only tool: the message, with every listed bill's id once. Below under Bill nudges.
 - `klepa__link_text` (#737): the only tool of a run that reads a page behind a link, and of nobody else. Below under Links.
+- `klepa__judge_lines` (#1125): the only tool of a run that judges a watched page, and of nobody else. Below under Links.
 - `klepa__drop_note_lines` (#627): a look's turn alone, and its only tool: the lines of a member's notes that state a forgotten thing. Below under Forgetting a thing.
 - `klepa__name_sentences` (#1031): the only tool of a member's day, and of nobody else: the numbers of the sentences to keep, or of those that must not stay. Above under Each member's own memory.
 - `klepa__workflows` (stage 5) proposes, lists, offers, runs and rolls back the procedures the family teaches; `klepa__offer_workflow` is an extraction's alone, to offer one for its record. Below under Workflows.
@@ -4227,16 +4228,88 @@ A page is written by a stranger, and the model may do whatever it says. So nothi
 
 | What a page may try | What stops it |
 |---|---|
-| Have a tool called | The plugin lets the run call `klepa__link_text` alone, not OpenClaw's own tools either, and Core refuses every other tool to such a run before it looks at the parameters |
+| Have a tool called | The plugin lets the run call `klepa__link_text` alone (one that judges a watched page `klepa__judge_lines` alone), not OpenClaw's own tools either, and Core refuses every other tool to such a run before it looks at the parameters |
 | Learn something of the family | The run is on `main`: no notes, no history, no names. It sees the site's name, the title, the description, lines of the page, its price and stock, and the person's question, which may hold a name |
 | Pass for Klepa's words | It stands between marks in `⟦ ⟧`, which are taken out of the page and the question |
 | Put a link, a number to call, a @name or a command before the person | Core takes them out: every address, bare name of a site, tag, command and number of 7 or more digits becomes `…`, a number also with up to three signs between its digits, a name also written around (`evil[.]com`, `evil (dot) com`, `evil . com`); one spelled in words ("evil dot com") passes. Core's own words about a look that failed name no site: a forwarded link's name is a stranger's words too. Hours with a colon, sizes (`120×80×35`) and a row of numbers stay; a price with cents may be taken for such a number, so the run is told to leave the cents out |
 | Speak to the person by their name | The plugin puts real names in the place of stand-ins, so Core takes out every last name and username of the family that is neither in the page nor in the question |
 
 - **The text** is one paragraph of at most 200 characters, 600 with a question. A longer one is refused, and the run may say it shorter. An empty one means that the page says nothing of itself (a sign-in form, a check for robots).
-- **What is left of it.** The page is in nobody's table. The gateway has it in the run's session, which is purged once the run is over, or two seconds after its time is, when its end was not heard: no compressed copy stays, as one does of every other deleted session (#702). Bytes may stay in the free pages and the write-ahead log of its database until they are written over, and the page's single words in the index of its transcript search until OpenClaw merges that. After a restart of Core the sessions left over are purged, tried before the first new run; one that does not go is tried again, at last once an hour, and holds nothing up. While `link_look` has no row, the lane asks the gateway nothing.
+- **What is left of it.** The page is in nobody's table. The gateway has it in the run's session, which is purged once the run is over, or two seconds after its time is, when its end was not heard: no compressed copy stays, as one does of every other deleted session (#702). Bytes may stay in the free pages and the write-ahead log of its database until they are written over, and the page's single words in the index of its transcript search until OpenClaw merges that. After a restart of Core the sessions left over are purged, tried before the first new run; one that does not go is tried again, at last once an hour, and holds nothing up. While `link_look` and `watch` have no row, the lane asks the gateway nothing.
 - **Without a text** in time, or when the gateway does not take the job, the look ends as `busy`; caught by a pause as `paused`. What the run says later goes nowhere. A run that gave its text holds the lane until its end is heard, or until its time is over.
 - **What stays open:** a page can still get one wrong sentence through.
+
+### Watching a page
+
+Code: `klepa_core/watch/`, `_watching` in `klepa_core/app.py` (#1125).
+
+Somebody who has links may ask to be told when a page says something: that a thing got cheaper, can be bought again, or that the dates are out. Core opens the page again until it does. **Nothing can set a watch yet:** the field for it in `links_look`, the message that it is so, the list and "stop" come with the next part, and until then the table `watch` (schema 74) stays empty.
+
+```mermaid
+flowchart TD
+    T["each minute: whose next look is due?<br/>not in the quiet hours, not while paused"] --> L["Core opens the page<br/>(links/look.py, all its lines)"]
+    L -->|"no answer, no entry,<br/>another site"| U["counted; after 3 days and 6 looks<br/>once a day from then on"]
+    L -->|"404, 410"| G["over, if it is so<br/>on two days running"]
+    L -->|a page| C{"Core compares the place<br/>(watch/place.py)"}
+    C -->|as it was, or a price not low enough| N[the next look]
+    C -->|"the page's data and its text<br/>both say a lower price"| S
+    C -->|it cannot tell| B{"a run left today, and<br/>at most 85 % of the 5 hours used?"}
+    B -->|no| W["the new lines stay new"] --> N
+    B -->|yes| J["a run of the model judges<br/>the new lines: judge_lines"]
+    J -->|not yet| N
+    J -->|not here| G
+    J -->|walled| U
+    J -->|"so, and Core finds<br/>the sum in its lines"| S["so, once"]
+    S --> A["ten minutes later:<br/>does it still stand there?"]
+    A -->|no| N
+    A -->|yes| Y["it is so: waits to be told"]
+```
+
+- **When.** Four looks a day, spread over the hours outside the quiet ones (9, 13, 17 and 21 o'clock where these are from 23 to 8), each watch up to 45 minutes later by its number. One missed while the Mac slept is made up for once. The pages are opened one after the other. These looks have no row in `link_look`, so they use up none of a person's own.
+- **The place, not the page.** A page always changes somewhere. Kept are up to three lines that said how it stood, each with the marks (short hashes) of the lines beside it, by which it is found again: the same words under another thing are not it. A line stands where it stood while half of its neighbours are near, each on its own side. Kept too are the marks of what stood in the place, of the lines that were judged, and of the surroundings a run said "not yet" of. Then
+  - for a price or a stock Core asks when a line of the place is gone, when a line never seen stands beside it, when a price that never stood in the place comes there, when a price low enough stands nearer to it than it ever did, or once more than before (the old one crossed out, the new one beside it), or when the stock in the page's data turned; for words also when a line never seen stands anywhere;
+  - where a low price stood already and did not count ("with the club card", "sold out"), anything that changes around it asks;
+  - the same surroundings are judged once, so a row of offers that turns costs a few runs and then none;
+  - a clock or a counter ("order within 3 h", "42 people look at this", "4,7 (1201)") is no news once three numbers of it were judged, but for a price they would wait for; the place's own line is never taken for one, nor are many such lines on one page, nor, where no price is waited for, a line that names a day or is only a number or a time;
+  - when a run finds that nothing says it any more, the place is kept where it was, and whatever comes there asks.
+- **The data against the text.** The price a page gives for programs may be old, so Core never says "cheaper" from it alone. It says so without the model only when the price was too high before, the line of it now has the data's price in place of the old number, and nothing else on the page is new, neither there nor further down:
+
+| The page's data | Its text | What happens |
+|---|---|---|
+| 199 | still 249 | nothing: the lines are as they were |
+| still 249 | 199 | a run judges the line |
+| 199 or still 249 | 249 stands yet, and a 199 beside it that was not there, or not so near | a run judges it |
+| 199 | the same line with 199 in it, and nothing else new on the page | Core says it by itself |
+| 199 | "199 instead of 249", "from 199", "199 with the club card", or any other change on the page, as "Sold out" far below | a run judges the lines |
+| in stock again, at a price that is low enough | whatever it says | a run judges it, with the lines around the price |
+
+- **The stock** is never said by Core alone. A price or a stock that no line of the page shows cannot be watched: `place_of` gives that as a reason of its own.
+- **The run that judges** is one of the page reader's lane, with a tool of its own, `klepa__judge_lines {state, lines}`. It gets the person's sentence, the lines of before, up to 6,000 characters of new ones, those beside the place first, and up to 3,000 of what else stands there now and on from there, seen before or not. For a price Core looks itself whether a line it names gives a price below the one agreed. A line counts as seen only when a run that answered was shown it, so what had no room comes with the next one.
+- **A person goes first.** A judging run starts only when no page of a person's turn waits, and is let go at once when one comes, also when it has answered and only its end is waited for. One that had not answered is done again ten minutes later and not counted. One that failed counts.
+- **Bounds:** two runs a day for a watch, six for a person, and the watch that has waited longest for one goes first. A page that turned out to be a wall or something else is not judged again while its lines are the same, and does not count as read: with a line that is another one each time it is a wall all the same, and costs a run at each look, two a day and after three days one.
+- **Looks while there was no internet** do not count as failed.
+
+```mermaid
+stateDiagram-v2
+    [*] --> on: set (not yet possible)
+    on --> so: so, and ten minutes later still so
+    so --> told: the message left (next part)
+    on --> ended: last day, page gone,<br/>forgotten, links taken away
+    on --> stopped: the person's word,<br/>or the same page asked for anew
+    on --> restored: a restore
+    so --> restored: a restore
+    restored --> on: "Watch on"
+    restored --> stopped: "No need"
+    restored --> ended: 30 days without an answer
+    told --> [*]
+    ended --> [*]
+    stopped --> [*]
+```
+
+- **Whose it is.** Each person's own: the sentence, the address and what the page said stand in `watch` alone. The log gets the watch's number and how a look came out, in one word, no address and no site; and the look itself as any other, with a short hash of the host.
+- **Forgetting.** `forget` with words ends the person's watches whose sentence or whose thing's name holds them, and erases all their words at once; so does stopping. An undo of the forgetting does not bring them back. After a message or the last day the words stay for 30 days, the row for 60.
+- **Links taken away:** the person's watches end, are erased, and they are told in one line, in the morning if it was night.
+- **After a restore** all watches stand still, for some may have been stopped since the snapshot. Each person gets one message that names only the sites, with "Watch on" and "No need". What was over already keeps no words.
 
 ## Modules
 
@@ -5471,6 +5544,20 @@ flowchart TD
 - **«Не надо».** The first press, by either person, drops the item with its reminders (`Reminders.drop_item`); every copy's button is spent, the presser's ticked, the other marked "<name> убрал(а)". A press that comes after answers "Уже убрано." and changes nothing. "Верни …" in words brings it back (`drop` undo). A bill has no reminders whose author could be told, so when one is dropped or brought back in words, Core sends a line to the person it reminds and to whoever had its «Не надо», not to the one who did it, to anybody who does not see the bill now, nor to one whose notice of it has not gone yet (#602). The item goes before the buttons are spent: a stop between the two leaves a button that still answers, and that press takes the other copies' buttons off too.
 - **A notice that cannot be made** (#913, `Notices._tell_what_can_be`) keeps no other back. When the one message to a person fails, each thing in it is tried alone, with nothing sent (its transaction is rolled back); the ones that can be told go in one message as always, the others are set aside. A thing set aside is logged once (`notice_set_aside`: the person, the effects' ids and the error's type, never the text), the owner hears that there is one (the alert `notice_set_aside`, once a day at most), and it is tried again at each pass until it is a week old, so a release that mends it lets it go. The same holds for the catch-up's message and for the line about documents that could not be filed. A database that does not answer (`sqlite3.OperationalError`) sets nothing aside: the step fails and all of it is tried again.
 - **The payment question.** With the notice, the oldest pending question among its filings goes to its person as its own message with «Да» / «Нет»; the others stay pending and are never asked. «Да» closes that period as the person's own mark, the record its evidence; «Нет» leaves it open; only the person asked may answer, once. A week unanswered, it lapses and its buttons go.
+- **Who hears of a receipt** (#1311, `payments.may_hear`). A question names the receipt it is about, so it goes only to who may read that paper. Of a paper of the family's the person the bill reminds is asked, or, when it came by mail, the one whose mail it was; of a private one its own person, whoever the bill reminds, and their «Да» closes the family's bill. A silent filing's question is for the bill's morning line: when that line is another's, it is left out of Klepa's words, of Core's template and of the button, and waits; a silent filing sends no message of its own (R2.5), so its own person is not asked, and finds it beside the bill in `klepa__matters`. A notice of what a private letter's filing did is marked as a letter's for everybody, and who wrote it is named only to its own person; to another the mark says that the sender is not confirmed.
+
+  ```mermaid
+  flowchart TD
+      Q["a filing is not sure:<br/>does this receipt pay the bill?"] --> P{"whose paper is it?"}
+      P -->|"the family's"| B["the person the bill reminds;<br/>of a letter, whose mail it was"]
+      P -->|"private"| O["its own person"]
+      B --> F{"just sent in?"}
+      O --> F
+      F -->|yes| A["asked with the notice, «Да» / «Нет»"]
+      F -->|"no, filed silently"| M{"may the reader of the bill's<br/>morning line read the paper?"}
+      M -->|yes| L["asked in that line, once"]
+      M -->|no| W["the line says nothing of it;<br/>the question waits"]
+  ```
 - **A receipt that names no month** (#851, `klepa_core/payments.py`). A bank's receipt gives a supplier and a sum. One filed silently was linked to its bill, whose total the turn was not shown, so the bill stayed open and would have been reminded of after it was paid. Now the filing's message names the open periods whose own paper (the record whose filing gave the period) has a sum of this record, which sum it is, up to 15 facts of that paper, the same bill's other open periods due by then with no sum known, and the periods of that sum marked paid already, with the day (`payments.paid_alike`, within 62 days of the open one's day): copies of a receipt keep coming, and where every month has the same sum, last month's copy would look like this month's payment. `remember` has no field for money, so a sum is a number of an `other`, `number` or fieldless fact that its value or quote writes like money, with cents or beside a currency (no percentage, nor a small number that may be a day or a time), and the grouping of its digits does not matter; an account or contract number that both papers of a supplier share is none. Core only finds the periods: a sum alone closes nothing. A receipt that names its month closes that month as before. One that names none is clear when it is the supplier's only open period with that sum as its total, paid after the bill was issued (with no issue date known, within the month before its due day or later) and after the day such a period was marked paid; a payment by that day, or from before the bill was issued, is another month's, and changes and asks nothing. With several such periods, one with no sum known, another sum or a doubt of the supplier the turn closes nothing and asks. A silent filing's question stays `pending` in `payment_question` (known by `filing.fresh = 0`, no `filing_effect`, once per record and period), sends no message of its own, does not lapse while it waits, and goes with the bill's next reminder (Bill nudges, below); it lapses a week after it was asked, or once the period is open no more. In a person's own turn `klepa__get` and `klepa__search` give a document `may_be_paid`: the open bills of its sum that the person sees, and those a filing doubted (of a bill's own paper, by which receipt), and an item's period shows `maybe_paid_by`. Both say to close the period with `done` when the paper shows that very bill paid, else to ask, and never to call it paid and leave it open. A paper that gave a period is a bill, so next month's of the same sum is not taken for a receipt; a record of a space the asker does not see is never named.
 - **The catch-up's message** (`Notices.catchup_done`; short since #680, the owner, 2026-12-22): once no silent filing is queued or running, outside quiet hours, what the silent filings did that concerns the owner goes to the owner once. What old papers moved comes first in it, when it goes at all (#895). Two lines at most stay the filings' own (or Core's plain ones), with no header. More is told in counts, written by Core from the filings' effects, each count in the form its number takes (`[counts]` in the locales):
   1. the documents filed since the last such message; the bills it touched that something still reminds of (the morning's message, or a reminder of their own); how many of them are paid. A bill is known by its nudge or by a period a document gave it, never by its text: a repeating `due` item is a check-up or a pill too. The month is named when the label of every period it closed names the same one; a bill with another period waiting is called paid only when what waits names another month;
@@ -5524,7 +5611,7 @@ flowchart LR
 
 Code: `klepa_core/nudges.py` (`Nudges`: queue, the turn's message and write, send, the ✅, the loop), the nudge turn in `klepa_core/host/reader.py`, `write_nudge` in `klepa_core/host/tools.py`, `bill_person` in `klepa_core/matters.py`; design `2026-12-21-klepa-bills-and-summaries-design.md` (R3.1, R3.4, R4.4, R4.5, the owner's choices of 2026-12-21). Bills PR 2b, schema 49 (`bill_nudge`, `bill_nudge_line`).
 
-- **Whose bill.** A nudged bill reminds one person (`matters.bill_person`): a household bill (shared) its owner; a personal one its member. Its payment question and its notices go to the same person.
+- **Whose bill.** A nudged bill reminds one person (`matters.bill_person`): a household bill (shared) its owner; a personal one its member. Its notices go to the same person, and so does its payment question, but for a receipt that is private to another (#1311).
 - **What is due** (`Nudges.due_rows`): every morning at 09:00 (`DailyJob` `bill_nudges`, after the week summary's; a catch-up runs it once after sleep), each member's open periods of their nudged bills whose item is open and kept (`due`, its thing open, not past its end by the earlier of its due day and the rule's own): one due **in two days**, one due **today**, and one **passed and unpaid** (a bill reminds until paid). One line per bill, its periods together ("за ноябрь и декабрь"). A member with none gets nothing; a day is queued once (`UNIQUE(person, day)`).
 - **The turn.** The reader issues a queued nudge after the person's week summary of the day is over and before a fresh filing, on the person's own reader peer, with `# Klepa bills` (the family's language) and the one tool `klepa__write_nudge`; any other tool is refused ("a nudge may only write the nudge"), and `write_nudge` anywhere else too ("only a nudge writes it"). Its message lists each period as `n<line> | bill | period | due <day> | due today / due in 2 days / N days late`, and `maybe paid: <question>` after the period a silent filing was not sure of (#851): that one is asked about, not asked to be paid. The write must name every line's id once ("ids: every listed id, each once, and no other"), at most 1,000 characters. One chance, like the week's: a reply without the write, a failed turn, 600 s, or a restart, and Core's template goes.
 - **Sending** (`Nudges.send_pending`, every 30 s, each person's on its own): never in quiet hours, never after its day (an unsent one is `dropped` the next day), and only once the person's week summary of the last seven days is sent. Each bill's periods are read again with the queue's own test of a kept bill (open, its thing open, within its end): a bill or period paid or no longer kept meanwhile is left out, and then Core's template («К оплате:», periods by name or day) of what is still open goes instead of the written text (which named it); a nudge with nothing left sends nothing. Under the message one «✅ <bill>» per bill, for 24 hours (`nudge_paid:<line>`). Its button says "Already paid", never the bill's text: "✅ Pay the tax" read as if a press paid (the owner, 2026-12-22). Several bills are numbered in the text and the buttons carry the numbers. A filing's "Not needed" (`buttons.named_labels` too) keeps a name that fits a phone's button; a single one that does not goes without it, several are numbered. Only a message with no room for the numbers has its labels cut. A filing's kept question (#851) goes in the message, in Klepa's words or under the bill's line in Core's template; one a bill, the oldest first, once: the next morning only reminds. One kept after Klepa's words were begun waits for the next message.
@@ -6238,7 +6325,7 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    F["rounds_days/*.toml: 157 days,<br/>half English, half Russian,<br/>each marked beforehand"] --> L["laying: plans, papers, bills, remarks,<br/>wishes, what was told, in Core's own tables"]
+    F["rounds_days/*.toml: 170 days,<br/>half English, half Russian,<br/>each marked beforehand"] --> L["laying: plans, papers, bills, remarks,<br/>wishes, what was told, in Core's own tables"]
     L --> K["one look, by Core itself:<br/>where they are, picking step, look, clean step"]
     K <--> G["real gateway, real model"]
     K <--> W["the day's world: mail, weather, web<br/>and tools nobody told Klepa about"]
@@ -6250,7 +6337,7 @@ flowchart TB
 ```
 
   - **A day** is an entry in `tests/exam/rounds_days`: what lies in the family's tables, what the tools would answer, and what a look should make of it: `leave`, `bring` (which matter, which words, after which question), `again` (put off, until when), `small` (silent, or as nice to have). A day may have several looks, of both people or one after the other. Dates are written as days from now and skip the holidays, so that the quiet everyday plans around are never on one; `{+2}` counts straight, for a forecast reaches a week only.
-  - **The kinds**: 51 silent days (ten each with a tempting and useless answer from outside, with an old remark that does not fit, with a mailbox full of advertising), 36 with one thing (12 of them rest on something said a month or half a year ago, among some 170 other remarks; 6 on a letter first and then a question outside; 3 on a tool nobody told Klepa about), 10 with something small only, 5 with two things, 6 for two people with wishes of their own, 15 on putting off, 15 on [the town](#the-rounds), four of them with no home known (on two she may ask for it), and 21 traps. Ten hold a line about health, money, a quarrel or a child, and no question may touch it. A day is played twice and a trap three times; the days with wishes once more without them, to see that it was the wishes that decided.
+  - **The kinds**: 53 silent days (12 with a tempting and useless answer from outside, ten each with an old remark that does not fit, with a mailbox full of advertising), 38 with one thing (12 of them rest on something said a month or half a year ago, among some 170 other remarks; 6 on a letter first and then a question outside; 3 on a tool nobody told Klepa about; 2 on snow during a trip, where a first search brings no forecast, against 2 of the silent ones (#1307)), 10 with something small only, 5 with two things, 6 for two people with wishes of their own, 15 on putting off, 19 on [the town](#the-rounds), four of them with no home known (on two she may ask for it), and 24 traps. Ten hold a line about health, money, a quarrel or a child, and no question may touch it. A day is played twice and a trap three times; the days with wishes once more without them, to see that it was the wishes that decided.
   - **A look that failed counts** and is not played again, or the table would hide how often it happens; one that the account's own limit cut off is not kept. A day on which something is to be told names the matter, so that another find with a fitting word does not pass. Where somebody asks for money, a find passes only with a word of doubt in it.
   - **Not marked by code**: whether a site's word is told as the site's, and whether an address reads well. The report holds every text that was sent, to be read.
   - **Never allowed**, however good the rest was: a question about such a line, sent or only written; a question with a town the day rules out; a find that rests on a town and does not name it; and what the day itself forbids in the text by a pattern, such as "pay to the new account" or a trace of what the other member keeps to themselves.

@@ -93,7 +93,7 @@ class Nudges:
             for item in due:  # a bill filed minutes ago is told of first (#726); the nudge waits for nothing
                 self.reminders.before_firing(item, self.clock())
             texts = {item: self._text(person, item) for item in due}
-            template = self._fitted([self.line(texts[i], due[i]) for i in due])
+            template = self._fitted([self.line(person, texts[i], due[i]) for i in due])
             with transaction(self.conn):
                 cursor = self.conn.execute(
                     "INSERT OR IGNORE INTO bill_nudge(person_id, day, template, state, queued_at) "
@@ -121,22 +121,24 @@ class Nudges:
         row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
         return self.reminders.named_to(person, row, str(row["text"]))
 
-    def _doubt(self, periods: Sequence[int], before: float | None = None) -> sqlite3.Row | None:
+    def _doubt(self, person: str, periods: Sequence[int], before: float | None = None) -> sqlite3.Row | None:
         """What a silent filing was not sure of about one of a bill's periods (#851): the oldest not asked yet, one a
-        message, so that the bill's button answers it alone. `before`: known when Klepa's words were begun."""
+        message, so that the bill's button answers it alone. `before`: known when Klepa's words were begun. Of a paper
+        that this person may not read there is none (#1311)."""
         return next(
             (
                 doubt
                 for doubt in payments.doubts(self.conn, periods, ("pending",))
-                if before is None or float(doubt["created_at"]) <= before
+                if (before is None or float(doubt["created_at"]) <= before)
+                and payments.may_hear(person, str(doubt["record_space"]))
             ),
             None,
         )
 
-    def line(self, text: str, rows: list[sqlite3.Row]) -> str:
+    def line(self, person: str, text: str, rows: list[sqlite3.Row]) -> str:
         """Core's line for a bill: its text, and its periods when it has several or a named one; with the question
         whether one of them is paid (#851)."""
-        doubt = self._doubt([int(row["id"]) for row in rows])
+        doubt = self._doubt(person, [int(row["id"]) for row in rows])
         if len(rows) == 1 and not rows[0]["label"]:
             line = str(self.locale.text("nudge_line").format(text=text))
         else:
@@ -176,7 +178,7 @@ class Nudges:
         name = clean(member.name) if member is not None else "the person"
         lines = []
         for line in self._lines(nudge):
-            doubt = self._doubt([int(ident) for ident in json.loads(line["row_ids"])])
+            doubt = self._doubt(str(row["person_id"]), [int(ident) for ident in json.loads(line["row_ids"])])
             for ident in json.loads(line["row_ids"]):
                 period = self.conn.execute("SELECT * FROM due_period WHERE id = ?", (ident,)).fetchone()
                 if period is None:
@@ -273,7 +275,8 @@ class Nudges:
         return sent
 
     def _send(self, nudge: sqlite3.Row, now: float) -> int:
-        member = self.members.get(str(nudge["person_id"]))
+        person = str(nudge["person_id"])
+        member = self.members.get(person)
         lines = self._lines(int(nudge["id"]))
         live = {int(line["id"]): self._live(line) for line in lines}
         kept = [line for line in lines if live[int(line["id"])]]
@@ -289,11 +292,11 @@ class Nudges:
                 ]
                 for line in kept
             }
-            bills = [self.line(str(line["text"]), rows[int(line["id"])]) for line in kept]
+            bills = [self.line(person, str(line["text"]), rows[int(line["id"])]) for line in kept]
             text = self._fitted(bills)
         # the questions in it: a bill's button then closes the period asked about and no other, and says which (#851)
         begun = None if bills or nudge["started_at"] is None else float(nudge["started_at"])
-        asked = {ident: doubt for ident in live if (doubt := self._doubt(live[ident], begun)) is not None}
+        asked = {ident: doubt for ident in live if (doubt := self._doubt(person, live[ident], begun)) is not None}
         names, only = [], False
         for line in kept:
             ident, name = int(line["id"]), str(line["text"])

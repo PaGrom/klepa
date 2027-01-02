@@ -144,6 +144,9 @@ from .slowsends import SlowSends
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
 from .topics import CHAT, SERVICE, Topics, tab_of, threads_of
+from .watch import store as watch_store
+from .watch.clock import Watching
+from .watch.say import Saying
 from .week import WEEK_AT, Around, Week
 from .whatsnew import WhatsNew
 from .workflow_buttons import WorkflowButtons
@@ -869,6 +872,10 @@ def _modules(
     if host.adapter.intake is not None:
         looks, reads = _links(cfg, conn, host, store, hub, host.adapter.intake, events)
         loops += [("links", looks.run), ("link_reader", reads.run), ("link_sessions", reads.run_cleaning)]
+        watching = _watching(cfg, conn, host, looks, reads, outbox, events)
+        loops.append(("watched_pages", watching.run))
+        if attachments is not None:
+            attachments.watch_pressed = watching.say.pressed
     if bot is not None:
         desk = ModuleDesk(cfg, store, bot, events)
         desk.on_drop, bot.on_module = hub.drop, desk.pressed
@@ -1051,6 +1058,37 @@ def _links(
     host.queue.link_text, adapter.turns.is_link = reader.text, reader.is_turn
     adapter.links = host.tools.links = reader
     return desk, reader
+
+
+def _watching(
+    cfg: Config,
+    conn: sqlite3.Connection,
+    host: HostParts,
+    looks: LinkDesk,
+    reads: LinkReader,
+    outbox: Outbox,
+    events: EventLog,
+) -> Watching:
+    """#1125: the pages that somebody asked to be told of, for who has links. Nothing sets one yet."""
+    limit = Limit(lambda: gatewaycall.call(_own_gateway(cfg), "usage.status", {}, seconds=LIMIT_CALL_SECONDS))
+    chats = {member.person_id: member.telegram_id for member in cfg.members}
+
+    def forget(person: str, words: str) -> None:
+        watch_store.forget_words(conn, person, words, time.time())
+
+    host.tools.forget_watched = forget
+    return Watching(
+        conn,
+        Saying(conn, outbox, cfg.locale, chats, events),
+        reads.judge,
+        events,
+        has=looks.has,
+        paused=looks.paused,
+        used=limit.used,
+        forbidden=looks.forbidden,
+        zone=ZoneInfo(cfg.timezone),
+        quiet=cfg.quiet_hours,
+    )
 
 
 def _other_names(adapter: AdapterServer) -> set[str] | None:
@@ -1885,6 +1923,7 @@ async def _voice_retention(cfg: Config, store: EvidenceStore, alerts: Alerts, da
     link.forget_old(store.conn, now=time.time())
     forget_old_looks(store.conn, now=time.time())
     rounds_store.forget_old(store.conn, time.time())
+    watch_store.forget_old(store.conn, time.time())
     forget_old_reactions(store.conn, time.time())
     WebSearches(store.conn, events, zone=ZoneInfo(cfg.timezone)).forget_old()
     removed = await retention.remove_expired(

@@ -1179,10 +1179,11 @@ class Notices:
                 if not own:
                     line = self._plain(row, item, paid=int(row["id"]) in paid, name=self._called(person, item))
                     line += self._as_it_is(item, person) if int(row["id"]) in changed else ""
-                    lines.append(self._as_of_a_mail(filing, line))
+                    lines.append(self._as_of_a_mail(person, filing, line))
                 if row["kind"] == "added":
                     added.append((item, None if own else len(lines) - 1))
-            lines += [] if own else [self._as_of_a_mail(filing, self._move_line(person, move)) for move in its_moves]
+            for move in [] if own else its_moves:
+                lines.append(self._as_of_a_mail(person, filing, self._move_line(person, move)))
         return lines, added
 
     def _came_done(self, person: str, effects: list[sqlite3.Row]) -> bool:
@@ -1294,16 +1295,19 @@ class Notices:
             )
         ]
 
-    def _as_of_a_mail(self, filing: int, line: str) -> str:
-        """#986: marked so when its paper came by mail and nobody said yes to what is to be paid in it."""
+    def _as_of_a_mail(self, person: str, filing: int, line: str) -> str:
+        """#986: marked so when its paper came by mail and nobody said yes to what is to be paid in it. Who wrote it is
+        named to who may read it (#1311)."""
         paper = self.conn.execute(
-            "SELECT p.sender, p.shown FROM filing f JOIN mail_paper p ON p.evidence_id = f.evidence_id "
-            "WHERE f.extraction_id = ? AND p.accepted_at IS NULL",
+            "SELECT p.sender, p.shown, e.space_id FROM filing f JOIN mail_paper p ON p.evidence_id = f.evidence_id "
+            "JOIN evidence e ON e.id = f.evidence_id WHERE f.extraction_id = ? AND p.accepted_at IS NULL",
             (filing,),
         ).fetchone()
         if paper is None:
             return line
-        return self.locale.text("mail_says").format(sender=sent_by(self.locale, paper), line=line)
+        known = paper["space_id"] in matters.visible_spaces(person)
+        sender = sent_by(self.locale, paper) if known else self.locale.text("mail_unknown")
+        return self.locale.text("mail_says").format(sender=sender, line=line)
 
     def _came(self, effect: sqlite3.Row) -> float:
         """When the paper of this filing came: what it says is as old. One with no time, when it was filed (#1153)."""
@@ -1332,7 +1336,7 @@ class Notices:
 
     def _ask(self, person: str, chat: int, effects: list[sqlite3.Row], now: float) -> int:
         """The oldest question among these effects, if none of them was asked yet; the others are never asked, nor one
-        whose period was paid meanwhile (#784)."""
+        whose period was paid meanwhile (#784), nor one of a record this person may not read (#1311)."""
         filings = sorted({int(row["filing_id"]) for row in effects if row["kind"] == "asked"})
         if not filings:
             return 0
@@ -1340,8 +1344,9 @@ class Notices:
         question = self.conn.execute(
             f"SELECT * FROM payment_question WHERE filing_id IN ({marks}) AND person_id = ? AND state = 'pending' "
             "AND NOT EXISTS (SELECT 1 FROM due_period d WHERE d.id = row_id AND d.state = 'done') "
-            "ORDER BY created_at, id LIMIT 1",
-            (*filings, person),
+            "AND EXISTS (SELECT 1 FROM filing f JOIN evidence e ON e.id = f.evidence_id "
+            "WHERE f.extraction_id = filing_id AND e.space_id IN (?, ?)) ORDER BY created_at, id LIMIT 1",
+            (*filings, person, *matters.visible_spaces(person)),
         ).fetchone()
         if question is None:
             return 0
