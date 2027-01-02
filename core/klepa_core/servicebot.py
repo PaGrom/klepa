@@ -640,7 +640,7 @@ class ServiceBot:
         say = self.cfg.locale.service_text
         try:
             text = say("upgrade_running")
-            if not self._upgrading():
+            if not self.upgrading():
                 try:
                     release = await asyncio.wait_for(asyncio.to_thread(self.latest), ASKED_LOOK_SECONDS)
                 except Exception as exc:  # the network, GitHub, its answer
@@ -648,18 +648,22 @@ class ServiceBot:
                     daily = self.cfg.release_check_at is not None
                     text = say("updates_unknown" if daily else "updates_unknown_no_daily")
                 else:
-                    if not self._upgrading():  # the owner may have pressed an older offer meanwhile
+                    if not self.upgrading():  # the owner may have pressed an older offer meanwhile
                         if release is None or not newer(release.version, self.version):
                             text = say("updates_none", version=self.version)
                         else:
                             told = None if self.card is None else await self._told(self.card, release, key, chat_id)
-                            if not self._upgrading():
+                            if not self.upgrading():
                                 self.offer_release(release, asked=key, told=told)
+                                if self.card is not None:
+                                    self.card.sent()
                                 return
             self.outbox.enqueue_text(key, chat_id, text)
         except Exception as exc:
             self.events.log("updates_not_told", {"error": type(exc).__name__})
         finally:
+            if self.card is not None:
+                self.card.answered()
             self._asked_at = self.mono()
 
     async def _told(self, card: ReleaseCard, release: Release, key: str, chat_id: int) -> Told:
@@ -671,7 +675,7 @@ class ServiceBot:
         """An upgrade was started a moment ago: its job may not hold the lock yet, and a second start would end it."""
         return self.mono() - self._started_at < STARTING_HELD_SECONDS
 
-    def _upgrading(self) -> bool:
+    def upgrading(self) -> bool:
         return self._just_started() or upgrade_job.running(self.cfg)
 
     async def _answer_release(self, action: str, action_id: str, outbound_key: str, chat_id: int) -> None:

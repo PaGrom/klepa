@@ -271,7 +271,7 @@ def nudge_instruction(language: str) -> str:
 _NEWS = """\
 # Klepa's news
 
-{opening}, in her voice, in \
+{opening} \
 {language}: warm, plain, short. The message lists the changes in English, an id each. Choose one to three that a \
 family notices in daily life, and say each in a short sentence or two, by {what}. You write to \
 one person you know well: address them in the informal singular, never with a polite or plural form. You do not know \
@@ -287,13 +287,14 @@ with the one word: done. Nobody reads your answer.
 
 
 _NEWS_HERE = {
-    "opening": "Klepa, a family's assistant in Telegram, was just upgraded. You tell the owner what is new",
+    "opening": "Klepa, a family's assistant in Telegram, was just upgraded. You tell the owner what is new, "
+    "in her voice, in",
     "what": "what they can do or see now",
     "unsaid": "the upgrade itself",
 }
 _NEWS_OUT = {
     "opening": "A new version of Klepa, a family's assistant in Telegram, is out and not installed yet. You tell the "
-    "owner what it brings, so that they can decide",
+    "owner in Klepa's voice what it brings, so that they can decide. Write in",
     "what": "what they will be able to do or see with it",
     "unsaid": "the version or of installing it",
 }

@@ -64,12 +64,15 @@ class ReleaseCard:
         events: EventLog,
         *,
         paused: Callable[[], bool] = lambda: False,
+        busy: Callable[[], bool] = lambda: False,  # an upgrade runs
         get: Callable[[str], bytes] = releases._get,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.cfg, self.news, self.offer, self.events = cfg, news, offer, events
-        self.paused, self.get, self.clock = paused, get, clock
+        self.paused, self.busy, self.get, self.clock = paused, busy, get, clock
         self.found: Release | None = None  # by the daily look, and its card did not go yet
+        self._held_up: Release | None = None  # a daily card, while the owner who asked waits for the same
+        self._owes = True  # news that are told after the upgrade in any case, whatever the card says
         self._lines: tuple[str, list[Line]] = ("", [])  # of the version that is worded, for this family
         self._worded: tuple[str, asyncio.Task[Told]] | None = None  # one at a time, and the last one
 
@@ -80,27 +83,42 @@ class ReleaseCard:
             self.found = release
 
     async def asked(self, release: Release, looking: Callable[[], object]) -> Told:
-        """For the owner who pressed. The daily card that waits does not come too."""
+        """For the owner who pressed. The daily card that waits does not come too, unless this one fails (`answered`).
+        Nobody waits on once an upgrade runs."""
         if self.found is not None and not newer(self.found.version, release.version):
-            self.found = None
-        task = self._words(release)
-        first = min(SLOW_SECONDS, ASKED_SECONDS)
-        done, _ = await asyncio.wait({task}, timeout=first)
-        if not done:
-            looking()
-            done, _ = await asyncio.wait({task}, timeout=ASKED_SECONDS - first)
+            self._held_up, self.found = self.found, None
+        task, now = self._words(release), asyncio.get_running_loop().time
+        slow, end, said = now() + SLOW_SECONDS, now() + ASKED_SECONDS, False
+        while not task.done() and not self.busy() and now() < end:
+            if not said and now() >= slow:
+                said = True
+                looking()
+            until = end if said else min(slow, end)
+            await asyncio.wait({task}, timeout=min(1.0, max(0.0, until - now())))
         # cancelled: a newer version took its place, and who waits for this one still gets its card
-        return task.result() if done and not task.cancelled() else self._plain(release)
+        return task.result() if task.done() and not task.cancelled() else self._plain(release)
+
+    def sent(self) -> None:
+        """The card of who asked went."""
+        self._held_up = None
+
+    def answered(self) -> None:
+        """Their question is over. When no card came of it, the daily one still waits."""
+        if self._held_up is not None:
+            self.take(self._held_up)
+            self._held_up = None
 
     async def run(self, stop: asyncio.Event) -> None:
         try:
             while not stop.is_set():
                 release = self.found
-                if release is not None and not self._held():
+                if release is not None and not self._held(WAIT_SECONDS) and not self.busy():
                     task = self._words(release)
                     if await until_stopped(stop, asyncio.wait({task})) is None:
                         return
-                    if self.found is release and not task.cancelled():  # else somebody asked, and has the card
+                    if self.found is not release or task.cancelled():
+                        continue  # somebody asked, and has the card
+                    if not self._held() and not self.busy():  # it may have taken longer than the wait
                         self.offer(release, told=task.result())
                         self.found = None
                 await sleep_or_stop(stop, LOOK_EVERY)
@@ -109,14 +127,14 @@ class ReleaseCard:
                 self._worded[1].cancel()
                 await asyncio.wait({self._worded[1]})  # it gives up its turn, while the database is open
 
-    def _held(self) -> bool:
-        """The card would come in the quiet hours, now or after the wait for its words. But where the look itself is
-        set into them, that is the time it is meant for."""
+    def _held(self, ahead: float = 0.0) -> bool:
+        """The card would come in the quiet hours, now or `ahead` from now, after the wait for its words. But where
+        the look itself is set into them, that is the time it is meant for."""
         zone, quiet, look = ZoneInfo(self.cfg.timezone), self.cfg.quiet_hours, self.cfg.release_check_at
         now = datetime.fromtimestamp(self.clock(), zone)
         if look is not None and in_quiet_hours(now.replace(hour=look.hour, minute=look.minute), quiet, zone):
             return False
-        return any(in_quiet_hours(now + timedelta(seconds=wait), quiet, zone) for wait in (0, WAIT_SECONDS))
+        return any(in_quiet_hours(now + timedelta(seconds=wait), quiet, zone) for wait in (0.0, ahead))
 
     # ---- what it says ------------------------------------------------------------------------------------------------
     def _words(self, release: Release) -> asyncio.Task[Told]:
@@ -153,6 +171,8 @@ class ReleaseCard:
         good = list(filter(_keeps_to_the_rules, lines))
         if len(good) < len(lines):
             self.events.log("release_lines_left_out", {"version": release.version, "lines": len(lines) - len(good)})
+        # held back, or left by an upgrade that told nothing: both are told after this one, and nothing is marked
+        self._owes = len(good) < len(lines) or self.news.owes()
         theirs = self.news.theirs(good)
         self._lines = release.version, theirs
         if theirs and (not self.news.turns or self.news.limited() or self.paused()):
@@ -167,10 +187,12 @@ class ReleaseCard:
                 raise
             state, text = told
         if state == "written":
-            return Told(self._card(release, "release_new", news=text), news=True, lasting=True)
+            return Told(self._card(release, "release_new", news=text), news=not self._owes, lasting=True)
+        if state == "nothing" and len(good) < len(lines):
+            return Told(self._card(release, "release_unsaid"), lasting=True)  # not that there is nothing
         if state == "nothing":
             key = "release_safer" if any(line.kind == "Security" for line in theirs) else "release_nothing"
-            return Told(self._card(release, key), news=True, lasting=True)
+            return Told(self._card(release, key), news=not self._owes, lasting=True)
         return self._plain(release)
 
     def _fetch(self, version: str) -> list[Line] | None:
@@ -190,7 +212,7 @@ class ReleaseCard:
         version, lines = self._lines
         if self.cfg.locale.code == "en" and version == release.version and lines:
             news = "\n".join(line.text for line in lines[:TOLD])
-            return Told(self._card(release, "release_new", news=news), news=True)
+            return Told(self._card(release, "release_new", news=news), news=not self._owes)
         return Told(self._card(release, "release_unsaid"))
 
     def _card(self, release: Release, key: str, **fields: str) -> str:

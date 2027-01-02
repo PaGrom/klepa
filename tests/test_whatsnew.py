@@ -611,6 +611,17 @@ def test_a_unit_of_an_earlier_run_is_ended_at_the_start(new):
     assert new.it.words(AT) == ""
 
 
+def test_only_the_turn_of_a_card_is_one(new):
+    def turn(unit, message):
+        new.conn.execute("UPDATE news_unit SET host_message_id = ? WHERE id = ?", (message, unit))
+        return new.it.is_card(message)
+
+    new.it.words(AT)
+    new.it.for_card(AT + 1, new.it.fresh())
+    after, card = (row[0] for row in new.conn.execute("SELECT id FROM news_unit ORDER BY kept_at").fetchall())
+    assert (turn(after, 7), turn(card, 8), new.it.is_card(9), new.it.is_card(None)) == (False, True, False, False)
+
+
 def test_the_turn_for_a_card_knows_that_the_version_is_not_here_yet(new):
     after = news_instruction("ru")
     assert "was just upgraded" in after

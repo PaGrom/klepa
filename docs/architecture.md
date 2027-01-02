@@ -1291,19 +1291,24 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
   installed yet. The sum shows that the file is the one the release was published with, not who published it; that is the trust
   `install.sh` has too. The text of the release's page is not used.
   - The card waits for the words for three minutes, and the other daily jobs not at all. When nothing is worth telling,
-    or no line is for this family, it says so; with a line under Security, that the version makes Klepa safer.
+    or no line is for this family, it says so; with a line under Security, that the version makes Klepa safer. But when a
+    line was left out for breaking the rules (`release_lines_left_out`), it says where to read the news instead: this
+    Klepa cannot know that there is nothing.
   - Without words (paused, no reader, the usage limit, a turn that failed or came late, no such file, GitHub away) an
     English card shows the first three lines, if they were read, and one in another language says where they can be
     read in English. After a wrong sum (`release_notes_refused`) the card says nothing of news.
   - A look that is caught up in the quiet hours, or less than three minutes before them, is held until they end, unless
-    `release_check_at` itself lies in them. What waits is in memory alone: after a restart the next look finds it again,
+    `release_check_at` itself lies in them; so is a card whose words came only after they began, and none comes while an
+    upgrade runs. What waits is in memory alone: after a restart the next look finds it again,
     and `WhatsNew.begin` ends a unit that the last run had queued.
-  - Who pressed «Check for updates» gets the same card at any hour, and it takes the place of a daily one that waits. After four
-    seconds without the words Klepa says that she is looking, after a minute the card goes without them. Words that came
+  - Who pressed «Check for updates» gets the same card at any hour, and it takes the place of a daily one that
+    waits, which comes after all when theirs could not be sent. After four seconds without the words Klepa says that she
+    is looking, after a minute the card goes without them, and once an upgrade runs nobody waits for it. Words that came
     once serve every later card of that version until Core stops.
   - A card that told the news, or that there are none, leaves `offered:<version>` in `news_told`, and «Upgrade» under it
     `read:<version>`. Then the word that the upgrade is done goes without them, for three days from the card. An upgrade
-    from the Terminal tells them.
+    from the Terminal tells them. A card leaves no mark when a line was left out, or when an earlier upgrade could not
+    tell its own news (`WhatsNew.owes`): then the word after this upgrade tells all of them, the card's once more.
 
 ```mermaid
 flowchart TD
@@ -1322,8 +1327,8 @@ flowchart TD
 ```
 - **The look when the owner asks (#1293).** «Check for updates» stands under the status, wherever Core can start an
   upgrade, so not in the HOLD of a restore. A press reads GitHub's latest release at once, beside the other presses,
-  for 20 seconds at most, and always gets an answer: the same offer (with a word before it when what is new takes longer, above), also for a version that was offered before or put
-  off; that nothing newer is out, with the installed version; that GitHub could not be asked; or that an upgrade is
+  for 20 seconds at most, and always gets an answer: the same offer, also for a version that was offered before or put
+  off, and then it may take a minute more until what is new is worded, with a word before it that she is looking (above); that nothing newer is out, with the installed version; that GitHub could not be asked; or that an upgrade is
   running. Presses while the look is under way, or within ten seconds of its answer, are the same question. The button
   installs nothing. What it offers is marked in `alert_state` like a daily offer, so the daily look does not offer that
   version again, and the button can, as often as it is pressed.
@@ -1442,7 +1447,9 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    K["upgrade_news.json: it is done"] --> L{"lines of versions after the last told<br/>that this family has?"}
+    K["upgrade_news.json: it is done"] --> H{"«Upgrade» was pressed under a card of this<br/>version that told its news, in three days?"}
+    H -->|yes| P
+    H -->|no| L{"lines of versions after the last told<br/>that this family has?"}
     L -->|none| P["the plain sentence, at once;<br/>the version is marked"]
     L -->|"some, but Klepa is paused, no reader runs,<br/>the limit is used up, or it is 3 minutes late"| Q["the plain sentence, at once;<br/>the lines stay new"]
     L -->|some| U["news_unit queued:<br/>the owner's reader, write_news"]

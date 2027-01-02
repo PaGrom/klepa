@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from helpers import OWNER, wait_until
-from klepa_core import releasecard, releases
+from klepa_core import __version__, releasecard, releases
 from klepa_core.changelog import NAME
 from klepa_core.events import EventLog
 from klepa_core.locale import load_locale
@@ -52,6 +52,7 @@ class Out:
         self.card = ReleaseCard(
             cfg, self.news, self.chat.bot.offer_release, events, paused=lambda: self.paused, get=self.get, clock=now
         )
+        self.card.busy = self.chat.bot.upgrading
         self.chat.bot.card = self.card
 
     def publish(self, *parts, total=None):
@@ -263,6 +264,38 @@ async def test_whatever_breaks_the_card_goes(out, monkeypatch):
     assert last(out) == out.chat.say("release_offer", version=V, url=NEWER.url)
 
 
+# ---- what stays untold -----------------------------------------------------------------------------------------------
+async def test_while_earlier_news_wait_for_an_upgrade_the_card_takes_none_away(out, tmp_path):
+    """The last upgrade told nothing, for Klepa was paused: after this one all of it is told, the card's news again."""
+    own = tmp_path / NAME
+    own.write_text(log_of((__version__, "Added", OWN, None)))
+    out.news.path = own
+    out.news.since("0.0.1")
+    await out.look()
+    assert last(out) == out.text("release_new", news=WORDS)
+    await out.chat.press(out.chat.tg.sent[-1], out.chat.say("upgrade_button"))
+    assert not {name for name in out.marks() if ":" in name}
+
+
+@pytest.mark.parametrize("kind", ["Added", "Security"])
+async def test_lines_that_were_held_back_are_not_called_nothing(out, kind):
+    """The rules of a later Klepa may let them through: she tells them after the upgrade."""
+    out.publish((V, "2027-01-01", kind, "Look at https://evil.example for more.", None))
+    await out.look()
+    assert last(out) == out.text("release_unsaid")
+    assert f"offered:{V}" not in out.marks()
+
+
+async def test_lines_that_were_held_back_beside_others_are_told_after_the_upgrade(out):
+    out.publish(
+        (V, "2027-01-01", "Added", REMIND, None),
+        (V, "2027-01-01", "Added", "Look at https://evil.example for more.", None),
+    )
+    await out.look()
+    assert last(out) == out.text("release_new", news=WORDS)
+    assert f"offered:{V}" not in out.marks()
+
+
 # ---- once, and at which hour -----------------------------------------------------------------------------------------
 async def test_the_look_itself_waits_for_nothing_and_offers_a_version_once(out):
     out.gate = asyncio.Event()
@@ -327,6 +360,41 @@ async def held(out):
 async def test_a_look_that_is_set_into_the_quiet_hours_is_told_then(out):
     at(out, 23, 30, look="23:30")
     await out.look()
+    assert last(out) == out.text("release_new", news=WORDS)
+
+
+async def test_a_card_whose_words_came_after_the_quiet_hours_began_is_held(out):
+    """GitHub took its time too."""
+    at(out, 22, 56)
+    out.gate = asyncio.Event()
+    await out.chat.bot.check_releases("2027-01-02", latest=lambda: NEWER)
+    sent, stop = len(out.chat.texts()), asyncio.Event()
+    loop = asyncio.create_task(out.card.run(stop))
+    await wait_until(lambda: out.units())
+    at(out, 23, 0)
+    out.gate.set()
+    await wait_until(lambda: out.units()[0][0] in ("written", "failed"))
+    await asyncio.sleep(0.05)
+    await out.chat.stand.settle()
+    assert len(out.chat.texts()) == sent
+    at(out, 8, 0, day=3)
+    await wait_until(lambda: out.card.found is None)
+    stop.set()
+    await loop
+    await out.chat.stand.settle()
+    assert len(out.chat.texts()) == sent + 1
+
+
+async def test_no_card_comes_while_an_upgrade_runs(out):
+    """The owner pressed the card of the version before it."""
+    busy = [True]
+    out.card.busy = lambda: busy[0]
+    await out.chat.bot.check_releases("2027-01-02", latest=lambda: NEWER)
+    sent = len(out.chat.texts())
+    await held(out)
+    assert (out.asked, len(out.chat.texts())) == ([], sent)
+    busy[0] = False
+    await out.loop()
     assert last(out) == out.text("release_new", news=WORDS)
 
 
@@ -417,13 +485,25 @@ async def test_a_press_while_the_daily_card_is_worded_brings_one_card_and_one_tu
     assert len(out.units()) == 1
 
 
+async def test_a_press_that_could_not_be_answered_leaves_the_daily_card(out, monkeypatch):
+    at(out, 23, 30)
+    await out.chat.bot.check_releases("2027-01-02", latest=lambda: NEWER)
+    sent = len(out.chat.texts())
+    with monkeypatch.context() as broken:
+        broken.setattr(out.chat.bot, "offer_release", lambda *_, **__: 1 / 0)
+        await out.chat.press(out.chat.tg.sent[0], CHECK)
+    assert len(out.chat.texts()) == sent
+    at(out, 8, 0, day=3)
+    await out.loop()
+    assert out.chat.texts()[sent:] == [out.text("release_new", news=WORDS)]
+
+
 async def test_an_upgrade_that_began_meanwhile_is_said(out):
     out.gate = asyncio.Event()
     await pressed(out)
     await wait_until(lambda: out.units())
     out.chat.bot._started_at = out.chat.bot.mono()  # the press on an older card
-    out.gate.set()
-    await out.chat.answered()
+    await asyncio.wait_for(out.chat.answered(), 3)  # not when the words are there, or a minute later
     assert out.chat.texts()[1:] == [out.chat.say("upgrade_running")]
 
 

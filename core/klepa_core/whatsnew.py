@@ -165,6 +165,11 @@ class WhatsNew:
             found = [line for line in lines if newer(line.version, told)]
         return self.theirs(found)[:SHOWN]
 
+    def owes(self) -> bool:
+        """An earlier upgrade could not tell what it brought: that waits for the next one."""
+        told = self._told()
+        return told is not None and newer(__version__, told) and bool(self.fresh())
+
     def theirs(self, lines: Sequence[Line]) -> list[Line]:
         """What concerns this family, a repair after all else."""
         return sorted((line for line in lines if line.is_for(self.on)), key=lambda line: line.kind in REPAIRS)
