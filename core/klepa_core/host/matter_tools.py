@@ -3528,7 +3528,7 @@ PLAN_TOOL = Tool(
         "text": {
             "type": "string",
             "description": "What, as an action in their language, for whoever gets it: never their name; a day by its "
-            "weekday or date, never today or tomorrow; emoji if fits",
+            "weekday or date, never today or tomorrow; emoji if fits. Core sends 'Reminder: <text>'",
         },
         "date": {
             "type": "string",
