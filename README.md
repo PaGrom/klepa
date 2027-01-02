@@ -63,7 +63,7 @@ Reading files and voice messages is a step of the setup. Skip it, and she keeps 
 - She writes first only for reminders, bills, summaries and what she found in a paper of yours.
 - She cannot delete a stored paper, rename its file, or move it from the family to one person. So say "just for me" when you send it.
 - She talks in private chats only, not in groups.
-- She does not write to other people for you. Within the family she can pass on a reminder, or a paper in a way you taught her.
+- She does not write to other people for you. Within the family she can: "let Felix know that I have the tickets" reaches him at once. She can also pass on a reminder, or a paper in a way you taught her.
 
 ## What stays at home, and what does not
 

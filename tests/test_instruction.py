@@ -94,7 +94,8 @@ def test_news_for_another_member_goes_at_once_and_is_no_errand():
     text = instruction("en")
     assert "anything but a reminder" not in text
     [line] = [one for one in text.replace(". ", ".\n").splitlines() if "let X know" in one]
-    assert all(word in line for word in ("klepa__plan", "now", "todo", "in_summary false", "same turn", "from whom"))
+    said = ("klepa__plan", "time now", "todo", "in_summary false", "in this turn", "from whom", "no errand")
+    assert all(word in line for word in said)
     assert "outside the family" in text.partition("## Not yet")[2]
     assert all(word in reminder_instruction("en") for word in ("news", "no errand", "ask nothing"))
 
