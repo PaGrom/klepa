@@ -10,7 +10,7 @@ import re
 import sqlite3
 import time
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -18,6 +18,7 @@ from . import __version__, changelog
 from .changelog import LINE_CHARS, Line
 from .config import Config
 from .events import EventLog
+from .locale import Locale, load_locale
 from .releases import newer, parse_version
 
 if TYPE_CHECKING:
@@ -33,6 +34,7 @@ _LEADS = re.compile(
     r"\S*://\S*|\S+@\S+|\bwww\.\S*|\w[\w-]*\.[^\W\d_]{2,}\S*|\+?\d[\d ()./-]{7,}\d|\$[A-Z]+|[/\\@#<>|]", re.IGNORECASE
 )
 _DIGITS = re.compile(r"\d+")
+_QUOTES = '"\u201c\u201d\u201e\u00ab\u00bb'  # around a title in some texts of a locale
 
 
 class NewsRefused(Exception):
@@ -69,6 +71,41 @@ def leads_away(text: str) -> str | None:
     return None if found is None else found[0].strip()
 
 
+def names_in(locale: Locale) -> dict[str, tuple[str, bool]]:
+    """What the English lines call a button of the service chat or a module, in small letters: its name in the family's
+    language, and whether it is known without quotes too, as a module's title of more than one word is. Read from what
+    the chat itself shows. A name that two things share is none."""
+    from .modules.bundle import BundleRefused, read_bundle  # they import this package's parts that import this
+    from .modules.desk import SHIPPED
+
+    english, found = load_locale("en").service, dict[str, set[str]]()
+    plain = set()
+    for key, name in english.items():
+        title = key.startswith("module_") and key.endswith("_title")
+        if not (title or key.endswith("_button")) or "{" in name:
+            continue
+        ours = name.strip(_QUOTES)
+        found.setdefault(ours.lower(), set()).add(locale.service[key].strip(_QUOTES))
+        if title and " " in ours:
+            plain.add(ours.lower())
+    for folder in sorted(SHIPPED.iterdir()):
+        try:
+            bundle = read_bundle(folder, forbidden_hosts=())
+        except (BundleRefused, OSError):
+            continue
+        found.setdefault(bundle.named("en").title.lower(), set()).add(bundle.named(locale.code).title)
+    return {ours: (next(iter(theirs)), ours in plain) for ours, theirs in found.items() if len(theirs) == 1}
+
+
+def named(text: str, names: Mapping[str, tuple[str, bool]]) -> str:
+    """A line of the changelog with these names in it, each in quotes (#1267)."""
+    for ours, (theirs, plain) in names.items():
+        quoted = f'"{re.escape(ours)}"'
+        pattern = rf"{quoted}|(?<![\w\"]){re.escape(ours)}(?![\w\"])" if plain else quoted
+        text = re.sub(pattern, lambda _, name=theirs: f'"{name}"', text, flags=re.IGNORECASE)  # type: ignore[misc]
+    return text
+
+
 class WhatsNew:
     def __init__(
         self,
@@ -77,11 +114,13 @@ class WhatsNew:
         owner: str,
         on: Callable[[str], bool] = lambda need: False,
         *,
+        locale: Locale,
         path: Path | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.conn, self.events, self.owner, self.on = conn, events, owner, on
         self.path, self.clock = path, clock
+        self.locale = locale  # the family's, for the names that the chat shows
         self.turns = False  # a reader writes them
         self.limited: Callable[[], bool] = lambda: False  # the account's usage limit is used up
 
@@ -157,7 +196,13 @@ class WhatsNew:
         return {} if row is None else {f"n{n}": str(text) for n, text in enumerate(json.loads(row[0]), 1)}
 
     def turn_text(self, unit: int) -> str:
-        listed = "\n".join(f"{ident}: {text}" for ident, text in self._lines(unit).items())
+        names: Mapping[str, tuple[str, bool]] = {}
+        if self.locale.code != "en":
+            try:
+                names = names_in(self.locale)
+            except Exception as exc:  # the news go all the same
+                self.events.log("news_names_failed", {"error": type(exc).__name__})
+        listed = "\n".join(f"{ident}: {named(text, names)}" for ident, text in self._lines(unit).items())
         return f"What is new, a line each. Write it and call klepa__write_news.\n\n{listed}"
 
     def write(self, unit: int, text: str, ids: Sequence[str]) -> None:

@@ -17,6 +17,9 @@ from klepa_core.config import HostConfig
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.tools import ToolRefused
+from klepa_core.locale import load_locale
+from klepa_core.modules.bundle import read_bundle
+from klepa_core.modules.desk import SHIPPED
 from klepa_core.modules.store import ModuleStore
 from klepa_core.upgrade import LOCK_NAME
 from klepa_core.whatsnew import NewsRefused, WhatsNew
@@ -44,7 +47,15 @@ def new(core_db, tmp_path):
     path = tmp_path / "CHANGELOG.md"
     path.write_text(log_of((NEWEST, "Added", MAIL, "mail"), (OLDER, "Added", PHOTO, None), (BASE, "Added", OLD, None)))
     now = [NOW]
-    made = WhatsNew(conn, EventLog(conn), "owner", lambda module: module == "mail", path=path, clock=lambda: now[0])
+    made = WhatsNew(
+        conn,
+        EventLog(conn),
+        "owner",
+        lambda module: module == "mail",
+        locale=load_locale("en"),
+        path=path,
+        clock=lambda: now[0],
+    )
     made.turns = True
     made.since(BASE)
     return SimpleNamespace(it=made, conn=conn, path=path, now=now, cfg=cfg)
@@ -114,6 +125,72 @@ def test_the_turn_gets_the_lines_and_nothing_of_the_family(new):
     assert f"n2: {PHOTO}" in text
     assert "klepa__write_news" in text
     assert not any(member.name in text for member in new.cfg.members)
+
+
+@pytest.mark.parametrize(
+    ("line", "key"),
+    [
+        ('When you offer "Writing first" to somebody, she says when.', "module_rounds_button"),
+        ("With writing first on, she looks sooner.", "module_rounds_button"),
+        ("Writing first can be offered.", "module_rounds_button"),
+        ('A button "Check for updates" in the service chat.', "check_updates_button"),
+        ('Every alert that says it has the button "Resume".', "resume_button"),
+        ("Web search is set up in the chat.", "module_web_search_title"),
+    ],
+)
+@pytest.mark.parametrize("code", ["ru", "sr", "uk"])
+def test_a_button_and_a_module_are_named_as_the_family_sees_them(new, code, line, key):
+    """#1267: the model translated "Writing first", and nothing in the chat has that name."""
+    new.path.write_text(log_of((NEWEST, "Added", line, None)))
+    new.it.locale = load_locale(code)
+    theirs = new.it.locale.service_text(key)
+    text = new.it.turn_text(running(new))
+    assert text.count(f'"{theirs}"') == 1
+    assert load_locale("en").service_text(key).lower() not in text.lower()
+
+
+def test_a_module_that_comes_with_klepa_has_its_own_title(new):
+    new.path.write_text(log_of((NEWEST, "Added", 'The card of "Mail" says more.', None)))
+    new.it.locale = load_locale("sr")
+    title = read_bundle(SHIPPED / "mail", forbidden_hosts=()).named("sr").title
+    assert title != "Mail"
+    assert f'The card of "{title}" says more.' in new.it.turn_text(running(new))
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Links and mail open sooner, and the weather too.",  # words, not names
+        "A new key works at once.",
+        '"Cancel" right after a voice message stops it.',  # what one says: no button of the service chat
+    ],
+)
+def test_all_else_stays_as_the_authors_wrote_it(new, line):
+    new.path.write_text(log_of((NEWEST, "Added", line, None)))
+    new.it.locale = load_locale("ru")
+    assert f"n1: {line}" in new.it.turn_text(running(new))
+
+
+def test_a_name_that_two_things_share_stays_as_it_is(new):
+    line = 'The card "Links" opens sooner.'
+    new.path.write_text(log_of((NEWEST, "Added", line, None)))
+    ru = load_locale("ru")
+    new.it.locale = dataclasses.replace(ru, service={**ru.service, "module_links_title": "another"})
+    assert f"n1: {line}" in new.it.turn_text(running(new))
+
+
+def test_in_english_nothing_is_changed(new):
+    line = 'With writing first on, "Writing first" stays.'
+    new.path.write_text(log_of((NEWEST, "Added", line, None)))
+    new.it.locale = load_locale("en")
+    assert f"n1: {line}" in new.it.turn_text(running(new))
+
+
+def test_names_that_cannot_be_found_cost_the_news_nothing(new, monkeypatch):
+    monkeypatch.setattr(whatsnew, "names_in", lambda locale: 1 / 0)
+    new.it.locale = load_locale("ru")
+    assert f"n1: {MAIL}" in new.it.turn_text(running(new))
+    assert new.conn.execute("SELECT count(*) FROM event_log WHERE kind = 'news_names_failed'").fetchone()[0] == 1
 
 
 def test_what_is_written_is_told(new):
@@ -420,6 +497,9 @@ def test_the_instruction_of_the_news():
     assert NEWS_TOOLS == ("klepa__write_news",)
     assert "Russian" in text
     assert "klepa__write_news" in text
+    assert "informal singular" in text
+    assert "keep it, never translate" in text
+    assert "a man or a woman" in text  # the informal past tense of ru, uk and sr shows it
     assert text.isascii()
     assert len(text) <= MAX_CHARS
 
