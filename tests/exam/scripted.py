@@ -82,6 +82,8 @@ def _reminder(request: fakemodel.Request) -> fakemodel.Say | fakemodel.Call:
     if _tools(request):
         return fakemodel.Say("done")
     when = re.search(r"^When it is: (.+)$", request.human, re.MULTILINE)
+    if set_by := re.search(r"^Reminder: (Nora g.+)$", request.human, re.MULTILINE):  # news of hers (#1318)
+        return fakemodel.Call("klepa__say_reminder", {"text": f"Felix, good news: {set_by.group(1)}!"})
     if "axi" not in request.human:
         return fakemodel.Call(
             "klepa__say_reminder", {"text": f"Your appointment is {when.group(1) if when else 'today'}."}
@@ -414,6 +416,19 @@ def _for_the_birthday(request: fakemodel.Request) -> Answer:
     return fakemodel.Say("The guests come at 18:00." + (" And there is a ring." if "ring" in said.split() else ""))
 
 
+def _tell(text: str) -> Callable[[fakemodel.Request], Answer]:
+    """#1318: news for the other member, right now."""
+
+    def made(request: fakemodel.Request) -> Answer:
+        if _steps(request):
+            return fakemodel.Say("Done, and it is on its way to Felix.")
+        now = {"time": "now", "for": "Felix"}
+        given = {"text": text, "time": "now", "todo": False, "in_summary": False, "remind": [now]}
+        return fakemodel.Call("klepa__plan", given)
+
+    return made
+
+
 TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the person's message
     "What is the card number?": lambda request: _found(request, r"FT-2208-15"),
     "to take my drops": _drops,
@@ -462,6 +477,9 @@ TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the p
     "you may keep notes": _learned("notes", "on", "you may keep notes of what I say again"),
     "the reactions I put": _learned("reactions", "off", "pay no attention to the reactions I put on your messages"),
     "begin with the birthdays": _learned("summary", "begin with the birthdays", "always begin with the birthdays"),
+    "the jazz concert": _tell("Nora got the tickets for the jazz concert"),
+    "let Felix know that you have it": _tell("Nora gave me the warranty of the boiler, it is kept"),
+    "Write to my colleague": lambda _: fakemodel.Say("I can only write to the family."),
     "to pick up the photos": _remind("Pick up the photos", 2, "11:00"),
 }
 

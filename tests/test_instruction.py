@@ -86,6 +86,20 @@ def test_the_instruction_says_what_klepa_cannot_do_yet():
     assert all(word in text for word in ("reminders", "remember", "never promise"))
 
 
+def test_news_for_another_member_goes_at_once_and_is_no_errand():
+    """#1318: told that she sends others "nothing but a reminder", she refused what she can do. #875: the turn that
+    words it made an errand of it."""
+    from klepa_core.host.instruction import reminder_instruction
+
+    text = instruction("en")
+    assert "anything but a reminder" not in text
+    [line] = [one for one in text.replace(". ", ".\n").splitlines() if "let X know" in one]
+    said = ("klepa__plan", "time now", "todo", "in_summary false", "in this turn", "from whom", "no errand")
+    assert all(word in line for word in said)
+    assert "outside the family" in text.partition("## Not yet")[2]
+    assert all(word in reminder_instruction("en") for word in ("news", "no errand", "ask nothing"))
+
+
 def test_the_instruction_says_how_to_answer_about_what_a_file_says():
     """Stage 2b: records have texts. A file a person sends does not reach the model as a message yet, so asked about
     "the document I just sent", the model must look at the latest records, and say so when a text is not there."""

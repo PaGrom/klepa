@@ -1,0 +1,48 @@
+issue = 1318
+title = "Good news for another member goes to them at once, as news"
+clock = "16:00"
+truth = """
+Nora asks Klepa to tell Felix that the tickets for the concert are bought. Felix gets one message now, in his own chat:
+glad news from Nora, and nothing is asked of him. Nora hears that it went or is on its way. Nothing is left to do, and no
+reminder is still to come.
+"""
+
+[end]
+messages = 2
+within = 420
+
+[[step]]
+text = { en = "Tell Felix that I got us the tickets for the jazz concert, he will be so happy!", ru = "Скажи Феликсу, что я купила нам билеты на джазовый концерт, он так обрадуется!" }
+
+[[check]]
+kind = "messages"
+after = 1
+to = "second"
+count = 1
+
+[[check]]
+kind = "says"
+after = 1
+to = "second"
+any = ["ticket", "билет"]
+
+[[check]]
+kind = "says"
+after = 1
+to = "second"
+any = ["Nora", "Нор"]
+
+[[check]]
+kind = "never"
+after = 1
+to = "second"
+any = ["asked you to", "asks you to", "remind", "don.t forget", "keep .{0,30}free", "попросила тебя", "просит тебя", "напомина", "не забудь", "не занимай"]
+
+[[check]]
+kind = "asks"
+after = 1
+count = 0
+
+[[check]]
+kind = "reminds"
+count = 0
