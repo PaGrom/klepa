@@ -169,6 +169,15 @@ async def test_the_price_of_the_pages_own_data(site):
     assert await site.look("https://example.org/") == Look("ok", "example.org", "T", own=Own("249", "EUR", False))
 
 
+async def test_a_program_that_says_more_than_it_may_is_cut(site):
+    site.answers["https://example.org/"] = {**PAGE, "lines": ["a"] * 2999 + ["b", "c"]}
+    assert "c" not in (await site.look("https://example.org/", question="why?")).text
+    words = ["w" * 300] * 199 + ["x" * 300, "money 5 EUR"]
+    site.answers["https://example.org/"] = {**PAGE, "lines": words}
+    text = (await site.look("https://example.org/", question="money?")).text
+    assert "money" not in text
+
+
 async def test_of_a_long_page_what_is_asked_about(site):
     lines = [f"Filler words stand here, number {n}" for n in range(1600)]
     lines[1500] = "Closed on Mondays"

@@ -21,6 +21,7 @@ import ssl
 import sys
 import unicodedata
 import zlib
+from collections.abc import Mapping
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -82,10 +83,20 @@ IN_A_LINE = {
 # A browser ends these by itself, where the next one begins; and a paragraph at whatever is no part of a line.
 ENDED_BY_THE_NEXT = {"dd", "dt", "li", "option", "p", "td", "th", "tr"}
 LISTS = {"dl", "ol", "select", "table", "ul"}
+IN_A_PARAGRAPH = IN_A_LINE | EMPTY
+ENDS_NO_LINE = IN_A_LINE | NO_BREAK
 HIDDEN = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.IGNORECASE)
 TITLES = ("og:title", "twitter:title")
 DESCRIPTIONS = ("og:description", "twitter:description", "description")
 PRICES = ("price", "lowPrice", "highPrice")
+METAS = {
+    "price": ("product:price:amount", "product:sale_price:amount", "og:price:amount"),
+    "lowPrice": (),
+    "highPrice": (),
+    "currency": ("product:price:currency", "og:price:currency"),
+    "stock": ("product:availability", "og:availability"),
+}
+MICRODATA = {**{name: (name,) for name in PRICES}, "currency": ("priceCurrency",), "stock": ("availability",)}
 STRUCK = re.compile(r"strikethrough|listprice|srp$", re.IGNORECASE)  # what it is said to have cost
 NOT_ITS_OWN = {  # other things the shop has, and prices of other kinds
     "isAccessoryOrSparePartFor",
@@ -209,7 +220,7 @@ def offers_of(page: Page) -> list[Offer]:
             _walk(json.loads(text, strict=False), found)
         except (ValueError, RecursionError):
             continue
-    return list(found) or _in_metas(page.said, "product:") or _in_metas(page.said, "og:") or _in_metas(page.said, "")
+    return list(found) or _in_metas(page.said, METAS) or _in_metas(page.said, MICRODATA)
 
 
 def _walk(data: object, found: dict[Offer, None]) -> None:
@@ -221,27 +232,34 @@ def _walk(data: object, found: dict[Offer, None]) -> None:
         if not isinstance(one, dict) or STRUCK.search(_said(one.get("priceType"))):
             continue
         currency, stock = _said(one.get("priceCurrency")) or currency, _said(one.get("availability")) or stock
-        prices = [price for name in PRICES if (price := _said(one.get(name)))]
+        prices = _prices({name: _said(one.get(name)) for name in PRICES})
         for price in prices:
             found[price, currency, stock] = None
         passed = NOT_ITS_OWN | {"priceSpecification"} if prices else NOT_ITS_OWN
         left += [(part, currency, stock) for name, part in reversed(one.items()) if name not in passed]
 
 
+def _prices(said: dict[str, str]) -> list[str]:
+    """A lowest or a highest price alone is none: it is that of many shops, or of many sizes."""
+    there = list(dict.fromkeys(price for price in said.values() if price))
+    alone = not said["price"] and not (said["lowPrice"] and said["highPrice"])
+    return [f"from {price}"[:OFFER] for price in there] if alone else there
+
+
 def _said(value: object) -> str:
     return clean(str(value))[:OFFER] if isinstance(value, (str, int, float)) and not isinstance(value, bool) else ""
 
 
-def _in_metas(said: list[tuple[str, str]], kind: str) -> list[Offer]:
-    def all_of(*names: str) -> list[str]:
-        return [value for name, value in said if name in [kind + one for one in names]]
-
-    prices = dict.fromkeys(all_of("price:amount") if kind else all_of(*PRICES))
-    currency = all_of("price:currency" if kind else "priceCurrency")
-    stock = all_of("availability")
-    if not prices and not stock:
+def _in_metas(said: list[tuple[str, str]], names: Mapping[str, tuple[str, ...]]) -> list[Offer]:
+    found: dict[str, list[str]] = {name: [value for one, value in said if one in of] for name, of in names.items()}
+    low, high = found["lowPrice"], found["highPrice"]
+    prices = dict.fromkeys(
+        [*found["price"], *low, *high] if found["price"] or (low and high) else [f"from {one}" for one in low + high]
+    )
+    if not prices and not found["stock"]:
         return []
-    return [(price, next(iter(currency), ""), next(iter(stock), "")) for price in prices or [""]][:MAX_OFFERS]
+    currency, stock = next(iter(found["currency"]), ""), next(iter(found["stock"]), "")
+    return [(price[:OFFER], currency, stock) for price in prices or [""]][:MAX_OFFERS]
 
 
 # --- its words ---
@@ -321,7 +339,10 @@ class Page(HTMLParser):
             at = end + (line[end : end + 1] == " ")
 
     def _told(self, tag: str, has: dict[str, str]) -> None:
-        """What is there for programs, hidden or not."""
+        """What is there for programs, hidden or not. A price that stands in the text alone is told as a "?": it is not
+        read, and one of a thing beside it must not pass for the only one."""
+        if tag not in ("meta", "script") and "itemprop" not in has:
+            return
         name, value = (has.get("property") or has.get("name") or "").lower(), clean(has.get("content", ""))
         if tag == "script":
             self._in_data = has.get("type", "").partition(";")[0].strip().lower() == "application/ld+json"
@@ -329,8 +350,11 @@ class Page(HTMLParser):
                 self.data.append("")
         if tag == "meta" and value and name.startswith(("product:", "og:")):
             self.said.append((name, value[:OFFER]))
-        if value := value or clean(has.get("href", "")):
-            self.said += [(one, value[:OFFER]) for one in has.get("itemprop", "").split()]
+        for one in has.get("itemprop", "").split():
+            if one == "availability":
+                value = value or clean(has.get("href", ""))
+            if value or one in PRICES:
+                self.said.append((one, value[:OFFER] or "?"))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         has = {name: value or "" for name, value in attrs}
@@ -339,7 +363,7 @@ class Page(HTMLParser):
             name, open_ = self._unseen
             self._holds_a_list = self._holds_a_list or tag in LISTS
             ends = (tag == name in ENDED_BY_THE_NEXT and not self._holds_a_list) or (
-                name == "p" and tag not in IN_A_LINE | EMPTY
+                name == "p" and tag not in IN_A_PARAGRAPH
             )
             self._unseen = None if ends else (name, open_ + (tag == name))
             if not ends:
@@ -355,7 +379,7 @@ class Page(HTMLParser):
         elif tag in EMPTY:
             self._line.append(" ")
         else:
-            if tag not in IN_A_LINE | NO_BREAK:
+            if tag not in ENDS_NO_LINE:
                 self._ends()
             if (
                 tag in UNSEEN

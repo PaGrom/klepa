@@ -117,6 +117,7 @@ def test_a_page_of_one_endless_line_is_read_in_time():
     began = time.monotonic()
     assert sum(map(len, lines("<p>" + "w" * (4 << 20), words=60_000))) == 60_000
     assert lines("<p>" + "a b" * (1 << 20), words=10) == ["a ba ba ba"]
+    assert lines("<p>a<br>" * (4 << 17), words=10) == ["a"] * 10
     assert time.monotonic() - began < 5
 
 
@@ -148,10 +149,42 @@ def test_all_the_offers_there_are():
     assert [row[0] for row in offers(data({"offers": {**span, "offers": both}}))] == ["5", "9", "20", "30"]
 
 
-def test_what_else_a_shop_shows_is_not_the_pages_own():
-    others = {"itemListElement": [{"item": {"offers": offer(1)}}]}
-    chair = {"@type": "Product", "offers": offer(200), "isRelatedTo": {"offers": offer(2)}, "isSimilarTo": [others]}
-    assert [row[0] for row in offers(data(others, chair))] == ["200"]
+@pytest.mark.parametrize("one", ["lowPrice", "highPrice"])
+def test_a_price_from_which_it_begins_is_not_the_price(one):
+    """Of what many shops sell, or of a thing in many sizes."""
+    assert offers(data({"offers": {"@type": "AggregateOffer", one: 100, "priceCurrency": "EUR"}})) == [
+        ["from 100", "EUR", ""]
+    ]
+    assert offers(f"<meta itemprop={one} content=100>") == [["from 100", "", ""]]
+    assert offers(data({"offers": offer(100, **{one: "100"})}))[0][0] == "100"
+
+
+def test_a_price_for_a_part_of_it_is_not_the_price():
+    litre = {"price": "3.98", "priceCurrency": "EUR", "referenceQuantity": {"unitCode": "LTR"}}
+    assert [row[0] for row in offers(data({"offers": offer("1.99", priceSpecification=litre)}))] == ["1.99"]
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "isAccessoryOrSparePartFor",
+        "isConsumableFor",
+        "isRelatedTo",
+        "isSimilarTo",
+        "itemListElement",
+        "review",
+        "shippingDetails",
+    ],
+)
+def test_what_else_a_shop_shows_is_not_the_pages_own(where):
+    others = {where: [{"item": {"offers": offer(1)}}]}
+    assert [row[0] for row in offers(data(others, {"offers": offer(200), **others}))] == ["200"]
+
+
+@pytest.mark.parametrize("kind", ["StrikethroughPrice", "https://schema.org/ListPrice", "MSRP", "SRP"])
+def test_what_it_is_said_to_have_cost_is_no_price(kind):
+    both = [{"price": 5, "priceCurrency": "EUR"}, {"price": 9, "priceCurrency": "EUR", "priceType": kind}]
+    assert offers(data({"offers": {"priceSpecification": both}})) == [["5", "EUR", ""]]
 
 
 @pytest.mark.parametrize(
@@ -172,6 +205,20 @@ def test_the_stock_in_the_metas():
     assert offers("<meta property='product:availability' content='oos'>") == [["", "", "oos"]]
     html = "<meta itemprop=price content=5><link itemprop=availability href='https://schema.org/InStock'>"
     assert offers(html) == [["5", "", "https://schema.org/InStock"]]
+
+
+def test_a_price_in_the_metas_that_differs_is_another():
+    regular = "<meta property='product:price:amount' content=1000>"
+    lower = "<meta property='product:sale_price:amount' content=800>"
+    assert [row[0] for row in offers(regular + lower)] == ["1000", "800"]
+    other = "<meta property='og:price:amount' content=900><meta itemprop=price content=5>"
+    assert [row[0] for row in offers(regular + other)] == ["1000", "900"]
+
+
+@pytest.mark.parametrize("main", ["<span itemprop=price>1 299</span>", "<a itemprop=price href=123>x</a>"])
+def test_a_price_that_stands_in_the_text_is_not_read_and_hides_no_other(main):
+    """Else that of a thing beside it would be the only one."""
+    assert [row[0] for row in offers(f"{main}<meta itemprop=price content=499>")] == ["?", "499"]
 
 
 def test_two_prices_in_the_metas_are_two():

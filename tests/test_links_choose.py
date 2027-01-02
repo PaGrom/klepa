@@ -1,5 +1,6 @@
 """#1125: of a long page the run gets what stands at its beginning, and what the question is about."""
 
+import itertools
 import time
 
 from klepa_core.links.choose import GAP, chosen
@@ -16,7 +17,7 @@ def page(*things, at=800, size=1600):
 
 def told(lines, question, most=MOST):
     found = chosen(lines, question, most)
-    assert sum(map(len, found)) <= most
+    assert len("\n".join(found)) <= most
     kept = [line for line in found if line != GAP]
     there = iter(lines)
     assert all(line in there for line in kept)  # in the page's order
@@ -29,9 +30,9 @@ def test_a_short_page_is_given_whole():
 
 
 def test_the_beginning_is_always_there():
-    lines = page("The museum is closed on Mondays")
-    found = told(lines, "is it closed on Mondays?")
-    assert found[:60] == lines[:60]
+    """Also when what is asked about would fill all the room."""
+    lines = [*(f"Filler words stand here, number {n}" for n in range(100)), *["A museum of ours is here"] * 2000]
+    assert told(lines, "a museum?")[:70] == lines[:70]
 
 
 def test_what_is_asked_is_found_far_down_with_what_stands_beside_it():
@@ -63,7 +64,7 @@ def test_a_question_in_another_language_still_finds_prices_and_days():
 def test_what_is_left_of_the_room_goes_to_the_page_from_its_top():
     lines = page("Closed on Mondays")
     found = told(lines, "is it closed on Mondays?")
-    assert sum(map(len, found)) > MOST - 400  # a line costs one more than it has
+    assert sum(map(len, found)) > MOST - 1500  # a line costs more than it has: its end, and a mark
     assert found.count(GAP) == 2  # before the line, and after it
 
 
@@ -73,7 +74,9 @@ def test_a_page_of_prices_alone_does_not_take_the_beginning():
 
 
 def test_a_long_page_is_chosen_from_in_time():
-    lines = [" ".join(f"word{n}x{m}" for m in range(3)) for n in range(3000)]
+    """The loop of Core waits for it."""
+    words = ["".join(three) for three in itertools.product("abcdefghijklmnopqrstuvwxyz", repeat=3)][:15_000]
+    lines = [" ".join(words[at : at + 60]) for at in range(0, len(words), 60)]
     began = time.monotonic()
-    told(lines, "which of these twelve words that were asked here stands on the page?")
+    told(lines, " ".join(words[::300])[:200])
     assert time.monotonic() - began < 1.0

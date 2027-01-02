@@ -13,6 +13,7 @@ from ..rounds.own import bare, said_as
 
 BEGINNING = 3000  # characters: on every page that shows a price the first one stood within these
 BESIDE = (0, 1, -1, 2, -2)
+MOST_ASKED = 12  # words of the question: each is held against every word of the page
 GAP = "\u2026"
 _WORD = re.compile(r"\w+")
 _DAY = re.compile(r"(?<![\d.,])(?:\d{4}-\d\d-\d\d|\d{1,2}[./]\d{1,2}[./](?:\d{4}|\d\d)?)(?!\d)")
@@ -20,7 +21,7 @@ _DAY = re.compile(r"(?<![\d.,])(?:\d{4}-\d\d-\d\d|\d{1,2}[./]\d{1,2}[./](?:\d{4}
 
 def chosen(lines: Sequence[str], question: str, most: int) -> list[str]:
     """In the page's order, `most` characters at most, with a mark where something is left out."""
-    if sum(map(len, lines)) <= most:
+    if sum(len(line) + 1 for line in lines) <= most:
         return list(lines)
     taken, left = set[int](), most
 
@@ -28,10 +29,10 @@ def chosen(lines: Sequence[str], question: str, most: int) -> list[str]:
         nonlocal left
         if at in taken or not 0 <= at < len(lines):
             return True
-        if len(lines[at]) >= left:  # one more, for the mark that may stand before it
+        if (costs := len(lines[at]) + 3) > left:  # with its end, and a mark that may stand beside it
             return False
         taken.add(at)
-        left -= len(lines[at]) + 1
+        left -= costs
         return True
 
     read = 0
@@ -53,13 +54,15 @@ def chosen(lines: Sequence[str], question: str, most: int) -> list[str]:
     for at in sorted(taken):
         found += [GAP, lines[at]] if at > before + 1 else [lines[at]]
         before = at
-    return [*found, GAP] if before < len(lines) - 1 and left else found
+    return [*found, GAP] if before < len(lines) - 1 else found
 
 
 def _about(lines: Sequence[str], question: str) -> list[int]:
     """The lines with words of the question, in any form; those first whose words stand in few others."""
     asked = _words(question) - little_words()
-    asked = {bare(word) for word in asked - common_words() or asked}
+    asked = {
+        bare(word) for word in sorted(asked - common_words() or asked, key=lambda word: (-len(word), word))[:MOST_ASKED]
+    }
     where: dict[str, list[int]] = {}
     for at, line in enumerate(lines):
         for word in _words(line):
