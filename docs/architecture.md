@@ -1245,8 +1245,10 @@ flowchart LR
 ### Bootstrap and releases
 
 Code: `install.sh`, `.github/workflows/release.yml`. A tag `v<version>` on a commit of main, once the tests pass and `uv.lock` is current, publishes a release with
-three assets: the
-source tarball (`git archive`), `install.sh` and `SHA256SUMS` over both, also in the release notes. The workflow
+four assets: the
+source tarball (`git archive`), `install.sh`, `CHANGELOG.md` and `SHA256SUMS` over the three, also in the release notes.
+The changelog is an asset of its own so that an installed Klepa can read what a new version brings before anybody presses
+"Upgrade" (#1267), without the tarball. The workflow
 refuses a tag whose version differs from `pyproject.toml`, `klepa_core.__version__` or `install.sh`'s
 `KLEPA_VERSION`, so a script from release X installs X. It also refuses a version of which `CHANGELOG.md` says nothing:
 that version's part (`.github/changelog_part.py`) opens the release notes, before the install command. The part is written
@@ -1267,7 +1269,7 @@ sequenceDiagram
     participant I as install.sh
     participant K as ~/Library/Application Support/Klepa
     M->>GH: tag v0.2.0 (release.yml: versions match)
-    GH-->>GH: klepa-0.2.0.tar.gz, install.sh, SHA256SUMS
+    GH-->>GH: klepa-0.2.0.tar.gz, install.sh, CHANGELOG.md, SHA256SUMS
     I->>GH: install.sh (latest), then its own v0.2.0's tarball and SHA256SUMS
     I->>K: uv/0.10.2/uv (pinned SHA-256)
     I->>I: tarball SHA-256 == SHA256SUMS?
