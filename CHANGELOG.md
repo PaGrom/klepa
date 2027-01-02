@@ -4,6 +4,11 @@ What a family notices in each version of Klepa. Work inside, on tests and on doc
 
 The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To upgrade, see [Upgrading](docs/upgrading.md). Modules, such as the mail, have versions and news of their own.
 
+## [0.3.121] - 2027-01-02
+
+### Changed
+- Ask about a link, and Klepa finds the answer on more pages: she reads further down a long page, sees a price that a shop writes only for programs, and says why a page did not open. <!-- needs: links -->
+
 ## [0.3.120] - 2027-01-02
 
 ### Fixed
@@ -466,6 +471,7 @@ The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). To
 - Klepa is installed with one command and set up step by step, and you choose the model. <!-- needs: owner -->
 - She learns a family's own routines from examples.
 
+[0.3.121]: https://github.com/PaGrom/klepa/releases/tag/v0.3.121
 [0.3.120]: https://github.com/PaGrom/klepa/releases/tag/v0.3.120
 [0.3.119]: https://github.com/PaGrom/klepa/releases/tag/v0.3.119
 [0.3.118]: https://github.com/PaGrom/klepa/releases/tag/v0.3.118
