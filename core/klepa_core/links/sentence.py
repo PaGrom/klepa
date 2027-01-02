@@ -39,7 +39,7 @@ _NOT_KEPT = re.compile(
 
 def worth_reading(seen: Look) -> bool:
     """False for a page that shows no more than its site's name ("VK"): there is nothing to say of it."""
-    if seen.description or seen.text:
+    if seen.description or seen.text or seen.own:
         return True
     title = _letters(seen.title)
     return title not in {_letters(part) for part in (seen.site, *seen.site.split("."))}
@@ -48,9 +48,19 @@ def worth_reading(seen: Look) -> bool:
 def page_text(seen: Look, question: str | None) -> str:
     """The message of the reader's run."""
     asked = f"Answer from this page: {_line(question)}" if question else "Say what this page is."
-    parts = (("title", seen.title), ("description", seen.description), ("text", seen.text))
-    page = [f"{name}: {_line(words)}" for name, words in parts if words]
+    page = [f"{name}: {_line(words)}" for name, words in _parts(seen) if words]
+    if seen.text:
+        page += ["text:", *(f"- {_line(line)}" for line in seen.text.split("\n"))]
     return "\n".join([asked, "", f"{OPEN}page of {_line(seen.site)}{CLOSE}", *page, f"{OPEN}end of the page{CLOSE}"])
+
+
+def _parts(seen: Look) -> list[tuple[str, str]]:
+    parts = [("title", seen.title), ("description", seen.description)]
+    if seen.own is not None:
+        price = f"{seen.own.price} {seen.own.currency}" if seen.own.price else ""
+        stock = {True: "in stock", False: "sold out", None: ""}[seen.own.there]
+        parts += [("price, by the page's data", price), ("stock, by the page's data", stock)]
+    return parts
 
 
 def checked(text: str, *, names: Collection[str] = (), known: str = "") -> str:

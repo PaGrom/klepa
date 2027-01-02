@@ -87,7 +87,7 @@ FOUND = Said(SAVING, "example.org says: words of the reader")
 
 async def test_the_turn_gets_what_the_page_is(stand):
     assert await stand.ask(2, "how much") == FOUND
-    assert stand.looked == [(B, True)]
+    assert stand.looked == [(B, "how much")]
     assert stand.taken == [(1, "member", "A title", "how much", NOW + 15)]
     columns = ("person_id", "chat_id", "host_message_id", "link", "address", "question", "ended_at", "ending")
     assert stand.rows(*columns) == [("member", MEMBER, 1, 2, B, None, NOW, "ok")]
@@ -97,7 +97,9 @@ async def test_the_turn_gets_what_the_page_is(stand):
     ("ending", "words"),
     [
         ("nothing", "Nothing can be seen there without a sign-in, or nothing that says what it is."),
-        ("unreachable", "The page did not open."),
+        ("shut", "The site did not let Klepa in: it opens this page to no program, or only to who is signed in."),
+        ("gone", "The site says that there is no page at this address, or none any more."),
+        ("unreachable", "The page did not open: no answer came that Klepa can read."),
         ("refused", "The page did not open."),
         ("file", "There is a file at this address, not a page: Klepa does not open these."),
         ("one_time", ONE_TIME),
@@ -219,10 +221,10 @@ async def test_one_page_is_opened_at_a_time(stand):
     asks = [asyncio.create_task(stand.ask(1)), asyncio.create_task(stand.ask(2))]
     await wait_until(lambda: stand.looked)
     await asyncio.sleep(0.02)
-    assert stand.looked == [(A, False)]
+    assert stand.looked == [(A, None)]
     stand.gate.set()
     assert await asyncio.gather(*asks) == [FOUND, FOUND]
-    assert stand.looked == [(A, False), (B, False)]
+    assert stand.looked == [(A, None), (B, None)]
 
 
 async def test_the_time_is_one_for_all_looks_of_a_turn(stand):

@@ -15,9 +15,10 @@ from klepa_core.events import EventLog
 from klepa_core.host.egress import open_tcp
 from klepa_core.links import look as looking
 from klepa_core.links.look import Look, look
+from klepa_core.links.price import Own
 from klepa_core.processing.sandbox import sandbox_available
 
-PAGE = {"title": "T", "description": "D", "text": "words"}
+PAGE = {"title": "T", "description": "D", "lines": ["words", "more"], "offers": []}
 sandboxed = pytest.mark.skipif(not sandbox_available(), reason="sandbox-exec exists on macOS only")
 
 
@@ -36,7 +37,7 @@ def site(monkeypatch, core_db):
                 raise answer
             return answer
 
-        async def look(self, url, question=False):
+        async def look(self, url, question=None):
             return await look(
                 url, question=question, events=self.events, forbidden={"api.telegram.org", "Klepa.Example.org."}
             )
@@ -51,10 +52,12 @@ def site(monkeypatch, core_db):
 async def test_a_page(site):
     assert await site.look("https://www.example.org/a?utm_source=x") == Look("ok", "example.org", "T", "D", "")
     assert site.asked == [("https://www.example.org/a", "page", 1500)]
-    assert await site.look("https://example.org/a", question=True) == Look("ok", "example.org", "T", "D", "words")
-    assert site.asked[1][2] == 6000
+    assert await site.look("https://example.org/a", question="why?") == Look(
+        "ok", "example.org", "T", "D", "words\nmore"
+    )
+    assert site.asked[1][2] == 60_000
     site.answers["https://example.org/a"] = {**PAGE, "description": ""}
-    assert (await site.look("https://example.org/a")).text == "words"
+    assert (await site.look("https://example.org/a")).text == "words\nmore"
 
 
 @pytest.mark.parametrize(
@@ -143,11 +146,43 @@ async def test_what_the_program_says_is_cleaned_again(site):
     site.answers["https://example.org/"] = {
         "title": "a\u202e\u0000b\nc" + "t" * 300,
         "description": "d" * 9000,
-        "text": "w" * 9000,
+        "lines": ["a\nb\u200b", " ", 5, None, *("w" * 9000 for _ in range(5000))],
+        "offers": "none",
     }
-    seen = await site.look("https://example.org/", question=True)
+    seen = await site.look("https://example.org/", question="why?")
     assert seen.title.startswith("ab c")
-    assert [len(part) for part in (seen.title, seen.description, seen.text)] == [200, 500, 6000]
+    assert [len(part) for part in (seen.title, seen.description)] == [200, 500]
+    first, *others, last = seen.text.split("\n")
+    assert (first, last, {len(line) for line in others}) == ("a b", "\u2026", {300})
+    assert 11_500 < len(seen.text) <= 12_000
+    assert len((await site.look("https://example.org/x")).text) == 0  # its description says what it is
+    site.answers["https://example.org/"]["description"] = ""
+    assert sum(map(len, (await site.look("https://example.org/")).text.split("\n"))) == 1500
+
+
+async def test_the_price_of_the_pages_own_data(site):
+    offer = ["249.00", "EUR", "https://schema.org/SoldOut"]
+    site.answers["https://example.org/"] = {**PAGE, "offers": [offer]}
+    for question in (None, "how much?"):
+        assert (await site.look("https://example.org/", question=question)).own == Own("249", "EUR", False)
+    site.answers["https://example.org/"] = {"title": "T", "description": "", "lines": [], "offers": [offer, 5]}
+    assert await site.look("https://example.org/") == Look("ok", "example.org", "T", own=Own("249", "EUR", False))
+
+
+async def test_a_program_that_says_more_than_it_may_is_cut(site):
+    site.answers["https://example.org/"] = {**PAGE, "lines": ["a"] * 2999 + ["b", "c"]}
+    assert "c" not in (await site.look("https://example.org/", question="why?")).text
+    words = ["w" * 300] * 199 + ["x" * 300, "money 5 EUR"]
+    site.answers["https://example.org/"] = {**PAGE, "lines": words}
+    text = (await site.look("https://example.org/", question="money?")).text
+    assert "money" not in text
+
+
+async def test_of_a_long_page_what_is_asked_about(site):
+    lines = [f"Filler words stand here, number {n}" for n in range(1600)]
+    lines[1500] = "Closed on Mondays"
+    site.answers["https://example.org/"] = {**PAGE, "lines": lines}
+    assert "\nClosed on Mondays\n" in (await site.look("https://example.org/", question="closed on Mondays?")).text
 
 
 @pytest.mark.parametrize(
@@ -162,6 +197,7 @@ async def test_what_the_program_says_is_cleaned_again(site):
         {"to": 5},
         {**PAGE, "title": 5},
         {"title": "T"},
+        {**PAGE, "lines": "words"},
         OSError("x"),
     ],
 )
@@ -170,7 +206,7 @@ async def test_a_program_that_says_anything_else_is_unreachable(site, answer):
     assert await site.look("https://example.org/") == Look("unreachable")
 
 
-@pytest.mark.parametrize("end", ["file", "nothing", "unreachable"])
+@pytest.mark.parametrize("end", ["file", "nothing", "shut", "gone", "unreachable"])
 async def test_how_the_program_ends_it(site, end):
     site.answers["https://example.org/"] = {"end": end}
     assert (await site.look("https://example.org/")).ending == end
@@ -230,7 +266,7 @@ async def real(core_db, tmp_path, monkeypatch):
             self.dials.append((address, port))
             return await open_tcp("127.0.0.1", self.port)
 
-        async def look(self, url, question=False):
+        async def look(self, url, question=None):
             return await look(
                 url,
                 question=question,
