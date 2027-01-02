@@ -3877,6 +3877,7 @@ sequenceDiagram
 - `klepa__write_news` (#1148): the turn after an upgrade alone, and its only tool: what is new in Klepa's words, and the ids of the lines it told of. Above under Upgrade.
 - `klepa__write_nudge` (bills PR 2b): a morning's bill nudge's turn alone, and its only tool: the message, with every listed bill's id once. Below under Bill nudges.
 - `klepa__link_text` (#737): the only tool of a run that reads a page behind a link, and of nobody else. Below under Links.
+- `klepa__judge_lines` (#1125): the only tool of a run that judges a watched page, and of nobody else. Below under Links.
 - `klepa__drop_note_lines` (#627): a look's turn alone, and its only tool: the lines of a member's notes that state a forgotten thing. Below under Forgetting a thing.
 - `klepa__name_sentences` (#1031): the only tool of a member's day, and of nobody else: the numbers of the sentences to keep, or of those that must not stay. Above under Each member's own memory.
 - `klepa__workflows` (stage 5) proposes, lists, offers, runs and rolls back the procedures the family teaches; `klepa__offer_workflow` is an extraction's alone, to offer one for its record. Below under Workflows.
@@ -4149,16 +4150,81 @@ A page is written by a stranger, and the model may do whatever it says. So nothi
 
 | What a page may try | What stops it |
 |---|---|
-| Have a tool called | The plugin lets the run call `klepa__link_text` alone, not OpenClaw's own tools either, and Core refuses every other tool to such a run before it looks at the parameters |
+| Have a tool called | The plugin lets the run call `klepa__link_text` alone (one that judges a watched page `klepa__judge_lines` alone), not OpenClaw's own tools either, and Core refuses every other tool to such a run before it looks at the parameters |
 | Learn something of the family | The run is on `main`: no notes, no history, no names. It sees the site's name, the title, the description, lines of the page, its price and stock, and the person's question, which may hold a name |
 | Pass for Klepa's words | It stands between marks in `⟦ ⟧`, which are taken out of the page and the question |
 | Put a link, a number to call, a @name or a command before the person | Core takes them out: every address, bare name of a site, tag, command and number of 7 or more digits becomes `…`, a number also with up to three signs between its digits, a name also written around (`evil[.]com`, `evil (dot) com`, `evil . com`); one spelled in words ("evil dot com") passes. Core's own words about a look that failed name no site: a forwarded link's name is a stranger's words too. Hours with a colon, sizes (`120×80×35`) and a row of numbers stay; a price with cents may be taken for such a number, so the run is told to leave the cents out |
 | Speak to the person by their name | The plugin puts real names in the place of stand-ins, so Core takes out every last name and username of the family that is neither in the page nor in the question |
 
 - **The text** is one paragraph of at most 200 characters, 600 with a question. A longer one is refused, and the run may say it shorter. An empty one means that the page says nothing of itself (a sign-in form, a check for robots).
-- **What is left of it.** The page is in nobody's table. The gateway has it in the run's session, which is purged once the run is over, or two seconds after its time is, when its end was not heard: no compressed copy stays, as one does of every other deleted session (#702). Bytes may stay in the free pages and the write-ahead log of its database until they are written over, and the page's single words in the index of its transcript search until OpenClaw merges that. After a restart of Core the sessions left over are purged, tried before the first new run; one that does not go is tried again, at last once an hour, and holds nothing up. While `link_look` has no row, the lane asks the gateway nothing.
+- **What is left of it.** The page is in nobody's table. The gateway has it in the run's session, which is purged once the run is over, or two seconds after its time is, when its end was not heard: no compressed copy stays, as one does of every other deleted session (#702). Bytes may stay in the free pages and the write-ahead log of its database until they are written over, and the page's single words in the index of its transcript search until OpenClaw merges that. After a restart of Core the sessions left over are purged, tried before the first new run; one that does not go is tried again, at last once an hour, and holds nothing up. While `link_look` and `watch` have no row, the lane asks the gateway nothing.
 - **Without a text** in time, or when the gateway does not take the job, the look ends as `busy`; caught by a pause as `paused`. What the run says later goes nowhere. A run that gave its text holds the lane until its end is heard, or until its time is over.
 - **What stays open:** a page can still get one wrong sentence through.
+
+### Watching a page
+
+Code: `klepa_core/watch/`, `_watching` in `klepa_core/app.py` (#1125).
+
+Somebody who has links may ask to be told when a page says something: that a thing got cheaper, can be bought again, or that the dates are out. Core opens the page again until it does. **Nothing can set a watch yet:** the field for it in `links_look`, the message that it is so, the list and "stop" come with the next part, and until then the table `watch` (schema 74) stays empty.
+
+```mermaid
+flowchart TD
+    T["each minute: whose next look is due?<br/>not in the quiet hours, not while paused"] --> L["Core opens the page<br/>(links/look.py, all its lines)"]
+    L -->|"no answer, no entry,<br/>another site"| U["counted; after 3 days and 6 looks<br/>once a day from then on"]
+    L -->|"404, 410"| G["over, if it is so<br/>on two days running"]
+    L -->|a page| C{"Core compares the place<br/>(watch/place.py)"}
+    C -->|as it was, or a price not low enough| N[the next look]
+    C -->|"the page's data and its text<br/>both say a lower price"| S
+    C -->|it cannot tell| B{"a run left today, and<br/>at most 85 % of the 5 hours used?"}
+    B -->|no| W["the new lines stay new"] --> N
+    B -->|yes| J["a run of the model judges<br/>the new lines: judge_lines"]
+    J -->|not yet| N
+    J -->|not here| G
+    J -->|walled| U
+    J -->|"so, and Core finds<br/>the sum in its lines"| S["so, once"]
+    S --> A["ten minutes later:<br/>does it still stand there?"]
+    A -->|no| N
+    A -->|yes| Y["it is so: waits to be told"]
+```
+
+- **When.** Four looks a day, spread over the hours outside the quiet ones (9, 13, 17 and 21 o'clock where these are from 23 to 8), each watch up to 45 minutes later by its number. One missed while the Mac slept is made up for once. The pages are opened one after the other. These looks have no row in `link_look`, so they use up none of a person's own.
+- **The place, not the page.** A page always changes somewhere. Kept are up to three lines that said how it stood, the marks (short hashes) of five lines before and after each, and the marks of the lines that were judged. For a price or a stock Core asks when a line of the place is gone, when a line never seen stands beside it, or when the stock in the page's data turned; for words also when a line never seen stands anywhere.
+- **The data against the text.** The price a page gives for programs may be old, so Core never says "cheaper" from it alone:
+
+| The page's data | Its text | What happens |
+|---|---|---|
+| 199 | still 249 | nothing: the lines are as they were |
+| still 249 | 199 | a run judges the line |
+| 199 | 199, and it is the only new line beside the place | Core says it by itself |
+| 199 | "199 instead of 249" | a run judges the line |
+
+- **The stock** is never said by Core alone. A price or a stock that no line of the page shows cannot be watched: `place_of` gives that as a reason of its own.
+- **The run that judges** is one of the page reader's lane, with a tool of its own, `klepa__judge_lines {state, lines}`. It gets the person's sentence, the lines of before and up to 6,000 characters of new ones, those beside the place first. For a price Core looks itself whether a line it names gives a sum below the one agreed. A line counts as seen only when a run that answered was shown it, so what had no room comes with the next one.
+- **A person goes first.** A judging run starts only when no page of a person's turn waits, and is let go at once when one comes. It is done again ten minutes later and not counted.
+- **Bounds:** two runs a day for a watch, six for a person, and the watch that has waited longest for one goes first. A page that turned out to be a wall or something else is not judged again while its lines are the same.
+- **Looks while there was no internet** do not count as failed.
+
+```mermaid
+stateDiagram-v2
+    [*] --> on: set (not yet possible)
+    on --> so: so, and ten minutes later still so
+    so --> told: the message left (next part)
+    on --> ended: last day, page gone,<br/>forgotten, links taken away
+    on --> stopped: the person's word,<br/>or the same page asked for anew
+    on --> restored: a restore
+    so --> restored: a restore
+    restored --> on: "Watch on"
+    restored --> stopped: "No need"
+    restored --> ended: 30 days without an answer
+    told --> [*]
+    ended --> [*]
+    stopped --> [*]
+```
+
+- **Whose it is.** Each person's own: the sentence, the address and what the page said stand in `watch` alone. The log gets the watch's number and how a look came out, in one word, no address and no site.
+- **Forgetting.** `forget` with words ends the person's watches whose sentence or whose thing's name holds them, and erases all their words at once; so does stopping. An undo of the forgetting does not bring them back. After a message or the last day the words stay for 30 days, the row for 60.
+- **Links taken away:** the person's watches end, are erased, and they are told in one line, in the morning if it was night.
+- **After a restore** all watches stand still, for some may have been stopped since the snapshot. Each person gets one message that names only the sites, with "Watch on" and "No need". What was over already keeps no words.
 
 ## Modules
 
